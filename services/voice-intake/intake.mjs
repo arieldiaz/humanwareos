@@ -323,7 +323,7 @@ export class Store {
       evidence_path, media_type, bytes, sha256, state, latitude, longitude, location_label, shortcut_version, note, url, file_name, context, client)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(capture.id, capture.kind, capture.deviceName, capture.deviceModel, capture.capturedAt, now, now,
-        evidencePath, capture.mediaType, capture.bytes.length, capture.sha256, capture.latitude, capture.longitude, capture.locationLabel, capture.shortcutVersion ?? null,
+        evidencePath, capture.mediaType, capture.bytes.length, capture.sha256, capture.latitude ?? null, capture.longitude ?? null, capture.locationLabel ?? null, capture.shortcutVersion ?? null,
         capture.note ?? null, capture.url ?? null, capture.fileName ?? null, capture.context ?? null, capture.client ?? null).changes === 1;
   }
   get(id) { return this.db.prepare('SELECT * FROM voice_captures WHERE id=?').get(id); }
