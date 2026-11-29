@@ -186,8 +186,9 @@ def album_assets(library, album_id):
 def share_album(library, name, slug=None, expires_days=None, password=None, download=True, with_location=False, base=None):
     """Create the album's one share link, or bring the link it has to the requested settings.
 
-    A download serves original files, and an original carries its embedded GPS position. So a
-    downloadable share of located photos is refused unless the caller says the places may be public.
+    A download serves original files, and an original carries its embedded GPS position. Until the
+    library can serve a full-quality copy with the position removed, a downloadable share of located
+    photos is refused unless the owner chose to share those places for this album.
     """
     album = library.album(name)
     located = sum(1 for asset in album_assets(library, album["id"]) if (asset.get("exifInfo") or {}).get("latitude") is not None)

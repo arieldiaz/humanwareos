@@ -36,15 +36,16 @@ Derived items are replaceable and name their sources, as [data-plane.md](docs/da
 
 **Albums.** A shoot, a trip, or a day becomes an album when the owner asks or names a rule.
 
-**Cuts.** Video is cut in two passes. The agent makes proxies, a transcript with word timings, and shot boundaries, then proposes an edit decision list: one file naming each clip, its in and out points, the reason, and the target shape. That list is the reviewable item. A render is made only from an accepted list, and always from the originals. Captions come from the word timings. Music comes only from a library whose license has been read.
+**Cuts.** Video is cut in two passes. The agent makes proxies, a transcript with word timings, and shot boundaries, builds an edit decision list (each clip, its in and out points, the reason, the target shape), and renders a quick captioned preview from the proxies. The owner reviews the preview, never the list. The final render uses the list behind the accepted preview and is cut from the originals. Captions come from the word timings. Music comes only from a library whose license has been read. A recap for friends and a public piece are different work: a public piece starts from an idea the owner wants to express, and the footage supports it.
 
 ## Share
 
-A share is one link per album, served by a proxy that can reach only what has been shared.
+A share is one link per album, served by a proxy that can reach only what has been shared. Nothing publishes by default: a capture creates no obligation to share it.
 
 - **The owner names the album.** An agent creates a public link only when asked for that album, and reports the link and the item count. Revoking is one command.
-- **Downloads are on by default** and serve originals, with one button for the whole album.
-- **Location is protected.** A downloaded original carries its embedded position. A downloadable share of located photos is refused until the owner says those places may be public.
+- **Downloads are on by default,** at full quality, with one button for the whole album.
+- **Location stays private.** A download carries no position unless the owner chose that for the album. A file without a position is served as it is; a located photo is served as a full-quality copy with the position removed. Until an instance can make that copy, a downloadable share of located photos is refused.
+- **Shared albums are unlisted.** The proxy asks crawlers not to index, has no home page, and lists nothing.
 - **The gallery shows no metadata** unless the instance turns a field on. Guest upload is off. Expiry and a password are available per link.
 - **A journal entry is private.** Publishing part of one goes through the artifact service like any other artifact.
 
@@ -53,12 +54,12 @@ A share is one link per album, served by a proxy that can reach only what has be
 1. A phone photo reaches the library within a day without the owner opening an app.
 2. A card import ends with every file verified and the card unchanged; a second import adds nothing.
 3. The agent's key is refused when it tries to delete.
-4. From outside the private network, a share link loads and the library does not.
-5. "Download all" returns files byte-identical to the originals.
-6. A downloadable share of located photos is refused without the owner's explicit yes.
+4. From outside the private network, a share link loads and is marked not to be indexed, and the library does not load.
+5. "Download all" returns full-quality files, byte-identical for originals that carry no position.
+6. A located photo downloads without its position, or the share is refused, unless the owner chose otherwise for that album.
 7. A journal entry lists every source it was written from, and names each unavailable input.
 8. A restore of the library's backup opens in a fresh library and shows the same items.
-9. A render matches its accepted edit decision list.
+9. A final render is cut from originals with the edit list behind the preview the owner accepted.
 
 ## Open
 
