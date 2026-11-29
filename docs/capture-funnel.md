@@ -1,16 +1,16 @@
 # Capture funnel
 
-One path from anything the owner captures to something they can keep or share, in four steps: capture, keep, derive, share. The owner's effort belongs only at the two ends: making the capture, and a short taste pass before something is shared.
+One path from anything the owner captures to something they can keep or share, in four steps: capture, keep, derive, share. The owner's effort belongs only at the ends: making the capture, and a short taste pass before something is shared.
 
 Budget: 1,000 words. Over it, consolidate.
 
 ## Capture
 
-Every input has exactly one automatic route, and no route asks the owner to file anything.
+Every input has one automatic route, and no route asks the owner to file anything.
 
 - **Voice** arrives through capture intake, owned by [voice-channel.md](docs/voice-channel.md).
 - **Conversations** arrive as session records, owned by [data-plane.md](docs/data-plane.md).
-- **Phone photos and video** arrive through the media library's phone app, backing up in the background. A wearable camera that syncs to the phone rides that route.
+- **Phone photos and video** arrive through the media library's phone app, backing up in the background. A wearable camera that syncs to the phone rides it.
 - **Camera cards** arrive through an import that starts when the card mounts, only reads it, verifies each copy by checksum, and never erases or formats.
 
 A new kind of input is added by giving it a route into one of the two stores below, never by adding a store.
@@ -30,7 +30,7 @@ Words live in the data plane's evidence. Photos and video live in one **media li
 
 Derived items are replaceable and name their sources, as [data-plane.md](docs/data-plane.md) requires.
 
-**Daily journal.** One entry per local day that has inputs, at `generated/journal/<yyyy>/<yyyy-mm-dd>.md`. [`ops/journal/`](ops/journal/) gathers the day into one bundle: the owner's voice captures, the owner's turns and the delivered replies in that day's conversations, and what the library holds for the day. An agent writes the entry from the bundle and nothing else. The tool, not the model, stamps it with its sources, the bundle's hash, the model, and every unavailable input. The entry keeps the owner's ideas in the owner's terms, separates what was thought, done, decided, and left open, and labels anything it could not verify. A rewritten entry keeps the earlier one beside it. An entry is Tier 1: local, never sent to a channel in full. Memory promotion stays a separate deliberate step.
+**Daily journal.** One entry per local day that has inputs, at `generated/journal/<yyyy>/<yyyy-mm-dd>.md`. [`ops/journal/`](ops/journal/) gathers the day into one bundle: the owner's voice captures, the owner's turns and the delivered replies in that day's conversations, and what the library holds for the day. An agent writes the entry from the bundle alone. The tool, not the model, stamps it with its sources, the bundle's hash, the model, and every unavailable input. The entry keeps the owner's ideas in the owner's terms, separates what was thought, done, decided, and left open, and labels anything it could not verify. A rewritten entry keeps the earlier one beside it. An entry is Tier 1: local, never sent to a channel in full. Memory promotion stays a separate deliberate step.
 
 **Session summary.** A closed session's `summary.md` states what was asked, decided, produced, and left open, above the usage figures. [`ops/session-records/`](ops/session-records/) owns the file.
 
