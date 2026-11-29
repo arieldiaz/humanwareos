@@ -16,9 +16,10 @@ public final class CaptureLaunch {
 /// Control Center control, Siri, and Shortcuts all run. It opens the app on the
 /// Capture screen already recording; stopping sends.
 ///
-/// NOT YET COMPILED FOR iOS. On first build, compare against a recording
-/// intent that keeps the app in the background (`AudioRecordingIntent` with a
-/// Live Activity), which avoids the unlock but needs the Live Activity built.
+/// Compiled for the iPhone simulator and iPhoneOS SDK, never run on a device.
+/// Still to compare on a device: a recording intent that keeps the app in the
+/// background (`AudioRecordingIntent` with a Live Activity), which avoids the
+/// unlock but needs the Live Activity built.
 public struct StartCaptureIntent: AppIntent {
     public static let title: LocalizedStringResource = "Start Capture"
     public static let description = IntentDescription("Opens ready to record a voice note for your inbox.")

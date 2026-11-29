@@ -1,4 +1,4 @@
-// NOT YET COMPILED. This file builds only in the Xcode project (see README.md).
+// Builds only in the Xcode project (see README.md), not in the Swift package.
 import AppIntents
 import SwiftUI
 import WidgetKit
