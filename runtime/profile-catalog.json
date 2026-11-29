@@ -282,6 +282,40 @@
       "reasoning": "high",
       "fastMode": false,
       "responseTargetSeconds": 90
+    },
+    "grok-low": {
+      "executionMode": "general",
+      "runtime": "native",
+      "harness": "openclaw",
+      "family": "xai-grok",
+      "model": "xai/grok-4.7",
+      "aliases": [
+        "grok",
+        "xai/grok"
+      ],
+      "permissions": "standard",
+      "workspace": "isolated-on-write",
+      "dataScope": "tier-2",
+      "reasoning": "low",
+      "fastMode": false,
+      "responseTargetSeconds": 30
+    },
+    "grok-high": {
+      "executionMode": "general",
+      "runtime": "native",
+      "harness": "openclaw",
+      "family": "xai-grok",
+      "model": "xai/grok-4.7",
+      "aliases": [
+        "grok",
+        "xai/grok"
+      ],
+      "permissions": "standard",
+      "workspace": "isolated-on-write",
+      "dataScope": "tier-2",
+      "reasoning": "high",
+      "fastMode": false,
+      "responseTargetSeconds": 90
     }
   }
 }

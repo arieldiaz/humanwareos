@@ -315,6 +315,7 @@ test("resolves Slack DM destinations from the canonical session route", () => {
 
 test("maps Astra to its Slack model tile", () => {
   assert.equal(resolveModelTile("openai/gpt-6-astra"), ":stars:");
+  assert.equal(resolveModelTile("xai/grok-4.7"), ":m_grok:");
 });
 
 test("canonical keyed agents retain their thinking default after migration", () => {
