@@ -78,6 +78,40 @@ class JournalTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "empty"):
             journal.write(bundle, "  \n", "test-model", self.root, now)
 
+    def test_a_day_with_nothing_gathered_files_no_entry(self):
+        bundle = journal.gather("2026-11-20", self.root, ZONE, self.database)
+        with self.assertRaisesRegex(ValueError, "nothing was gathered"):
+            journal.write(bundle, "# A day", "test-model", self.root)
+        self.assertFalse((self.root / "generated").exists())
+
+    def test_a_week_is_written_from_its_daily_entries_and_names_the_missing_days(self):
+        now = dt.datetime(2026, 11, 30, 11, 0, tzinfo=dt.timezone.utc)
+        journal.write(journal.gather("2026-11-27", self.root, ZONE, self.database), "# Friday\n\nBooked the cabin.", "test-model", self.root, now)
+        bundle = journal.gather_week("2026-11-29", self.root, ZONE)
+        self.assertEqual((bundle["week"], bundle["start"], bundle["end"]), ("2026-W48", "2026-11-23", "2026-11-29"))
+        self.assertEqual([(day["id"], day["sources"], day["text"]) for day in bundle["days"]],
+                         [("journal:2026-11-27", 2, "# Friday\n\nBooked the cabin.")])
+        self.assertEqual(len(bundle["unavailable"]), 6)
+        filed = journal.write(bundle, "# Week 48\n\n- One **good** day & a cabin.", "test-model", self.root, now)
+        self.assertEqual(filed.name, "2026-W48.md")
+        self.assertIn("week: 2026-W48\n", filed.read_text())
+        self.assertIn("  - journal:2026-11-27\n", filed.read_text())
+        self.assertIn("  - 2026-11-23: no daily entry\n", filed.read_text())
+
+    def test_stage_renders_an_entry_the_artifact_service_accepts(self):
+        now = dt.datetime(2026, 11, 28, 3, 0, tzinfo=dt.timezone.utc)
+        entry = journal.write(journal.gather("2026-11-27", self.root, ZONE, self.database),
+                              "# Friday, November 27\n\n## Done\n\n- Booked the **cabin** <today>.\n- Ran `photos`.\n\nA line.", "test-model", self.root, now)
+        staged = journal.stage(entry, self.root / "stage")
+        self.assertEqual((staged["title"], staged["key"]), ("Friday, November 27", "2026-11-27"))
+        page = (self.root / "stage" / "index.html").read_text()
+        for expected in ('<meta name="artifact-title" content="Friday, November 27">', '<meta name="artifact-project" content="journal">',
+                         '<meta name="artifact-created" content="2026-11-28">', '<meta name="artifact-updated" content="2026-11-28">',
+                         'src="/artifacts/artifact-shell.js"', "<h1>Friday, November 27</h1>", "<h2>Done</h2>",
+                         "<ul><li>Booked the <strong>cabin</strong> &lt;today&gt;.</li>", "<li>Ran <code>photos</code>.</li>\n</ul>",
+                         "from 2 sources", "Not available when written: photos: no library listing supplied."):
+            self.assertIn(expected, page)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 # Capture funnel
 
-One path from anything the owner captures to something they can keep or share, in four steps: capture, keep, derive, share. The owner's effort belongs only at the ends: making the capture, and a short taste pass before something is shared.
+One path from a capture to something kept or shared, in four steps: capture, keep, derive, share. The owner's effort belongs only at the ends: making the capture, and a short taste pass before sharing.
 
 Budget: 1,000 words. Over it, consolidate.
 
@@ -13,7 +13,7 @@ Every input has one automatic route, and no route asks the owner to file anythin
 - **Phone photos and video** arrive through the media library's phone app, backing up in the background. A wearable camera that syncs to the phone rides it.
 - **Camera cards** arrive through an import that starts when the card mounts, only reads it, verifies each copy by checksum, and never erases or formats.
 
-A new kind of input is added by giving it a route into one of the two stores below, never by adding a store.
+A new input gets a route into one of the two stores below, never a new store.
 
 ## Keep
 
@@ -24,19 +24,19 @@ Words live in the data plane's evidence. Photos and video live in one **media li
 - The library is never exposed to the internet.
 - Its storage has its own backup, outside the daily data-root mirror. No card is erased until that backup has passed a restore.
 
-[`ops/photos/`](ops/photos/) is the agent's only route into the library. Importing the same files twice adds nothing.
+[`ops/photos/`](ops/photos/) is the agent's only route in. Importing the same files twice adds nothing.
 
 ## Derive
 
-Derived items are replaceable and name their sources, as [data-plane.md](docs/data-plane.md) requires.
+Derived items are replaceable and name their sources.
 
-**Daily journal.** One entry per local day that has inputs, at `generated/journal/<yyyy>/<yyyy-mm-dd>.md`. [`ops/journal/`](ops/journal/) gathers the day into one bundle: the owner's voice captures, the owner's turns and the delivered replies in that day's conversations, and what the library holds for the day. An agent writes the entry from the bundle alone. The tool, not the model, stamps it with its sources, the bundle's hash, the model, and every unavailable input. The entry keeps the owner's ideas in the owner's terms, separates what was thought, done, decided, and left open, and labels anything it could not verify. A rewritten entry keeps the earlier one beside it. An entry is Tier 1: local, never sent to a channel in full. Memory promotion stays a separate deliberate step.
+**Journal.** One entry per local day that has inputs, at `generated/journal/<yyyy>/<yyyy-mm-dd>.md`, and one per ISO week (`<yyyy>-W<nn>.md`) written only from that week's daily entries. [`ops/journal/`](ops/journal/) gathers the day into one bundle: the owner's voice captures, the owner's turns and the delivered replies in that day's conversations, and what the library holds for the day. An agent writes the entry from the bundle alone. The tool, not the model, stamps it with its sources, the bundle's hash, the model, and every unavailable input. The entry keeps the owner's ideas in the owner's terms, separates what was thought, done, decided, and left open, and labels anything it could not verify. A rewritten entry keeps the earlier one beside it. An entry is Tier 1: read on the private domain as an artifact, one per day or week, and never sent to a channel in full. Memory promotion stays a separate deliberate step.
 
 **Session summary.** A closed session's `summary.md` states what was asked, decided, produced, and left open, above the usage figures. [`ops/session-records/`](ops/session-records/) owns the file.
 
 **Albums.** A shoot, a trip, or a day becomes an album when the owner asks or names a rule.
 
-**Cuts.** Video is cut in two passes. The agent makes proxies, a transcript with word timings, and shot boundaries, builds an edit decision list (each clip, its in and out points, the reason, the target shape), and renders a quick captioned preview from the proxies. The owner reviews the preview, never the list. The final render uses the list behind the accepted preview and is cut from the originals. Captions come from the word timings. Music comes only from a library whose license has been read. A recap for friends and a public piece are different work: a public piece starts from an idea the owner wants to express, and the footage supports it.
+**Cuts.** Video is cut in two passes. The agent makes proxies, a transcript with word timings, and shot boundaries, builds an edit decision list (each clip, its in and out points, the reason, the target shape), and renders a quick captioned preview from the proxies. The owner reviews the preview, never the list. The final render uses the list behind the accepted preview and is cut from the originals. Captions come from the word timings. Music comes only from a library whose license has been read. A public piece, unlike a recap for friends, starts from an idea the owner wants to express; the footage supports it.
 
 ## Share
 
