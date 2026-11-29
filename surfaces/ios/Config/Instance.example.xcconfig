@@ -1,0 +1,14 @@
+// Copy to Config/Instance.xcconfig (ignored by git) and fill in.
+HW_APP_NAME = Humanware
+HW_BUNDLE_ID = com.example.humanware
+// Apple developer team that signs the app.
+HW_TEAM_ID = ABCDE12345
+// Public capture hostname, behind the per-device edge credential.
+HW_CAPTURE_HOST = intake.example.com
+// Private domain, reachable only on the private network.
+HW_PRIVATE_HOST = os.example.com
+// Page the Today screen shows.
+HW_TODAY_PATH = /
+// Capture contexts as id:Label:LIGHTHEX:DARKHEX, separated by spaces; `_` in a
+// label is a space. Leave empty for a single inbox with no switch.
+HW_CONTEXTS = life:Life:287CC7:6AAFE8 works:Works:E86C2D:FF925C
