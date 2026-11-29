@@ -10,11 +10,13 @@ import {whisperCppTranscriber} from './transcriber.mjs';
 
 const exec = promisify(execFile);
 const HEADERS = {'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff'};
-// What the Shortcut shows for each outcome; reason codes stay in the service log.
+// What the device shows for each outcome; reason codes stay in the service log.
 const MESSAGES = {
   empty_audio: 'Recording was empty', empty_text: 'Recording was empty', audio_or_text_required: 'Recording was empty',
-  audio_not_file: 'Not sent: recording was not attached', oversized: 'Not sent: recording too large',
+  audio_not_file: 'Not sent: recording was not attached', oversized: 'Not sent: too large',
   unsupported_audio: 'Not sent: recording format not supported', text_too_long: 'Not sent: dictation too long',
+  empty_file: 'Not sent: file was empty', file_not_file: 'Not sent: file was not attached', unsupported_file: 'Not sent: only photos and PDFs are accepted',
+  invalid_url: 'Not sent: link unreadable', invalid_note: 'Not sent: note unreadable', note_too_long: 'Not sent: note too long',
   silent_audio: 'Recording was silent: check the Mac\'s input device in System Settings → Sound', too_short: 'Recording was too short',
   form_required: 'Not sent: upload unreadable', invalid_form: 'Not sent: upload unreadable', unavailable: 'Mini unavailable: try again soon',
 };
@@ -102,14 +104,17 @@ export function captureHandler(intake, {maxBytes = 50 * 1024 * 1024, log = (entr
   };
 }
 
-// Audio listener: reached only through the private domain's existing access
-// boundary. It serves stored captures by id with byte ranges for media players.
+// Originals listener: reached only through the private domain's existing access
+// boundary. It serves a stored recording at /audio/<id> and a stored photo or
+// file at /item/<id>, with byte ranges for media players. Only types the
+// capture listener recognized from their bytes are ever stored, and each is
+// served under that type with sniffing disabled.
 export function audioHandler(intake) {
   return async (request, response) => {
     if (request.method === 'GET' && request.url === '/health') return health(intake, response);
-    const id = request.method === 'GET' && /^\/audio\/([0-9a-f]{32})$/.exec(request.url ?? '')?.[1];
+    const [, route, id] = (request.method === 'GET' && /^\/(audio|item)\/([0-9a-f]{32})$/.exec(request.url ?? '')) || [];
     const row = id && intake.store.get(id);
-    if (!row || row.kind !== 'audio') return send(response, 404, {error: 'not_found'});
+    if (!row || !(route === 'audio' ? row.kind === 'audio' : row.kind === 'photo' || row.kind === 'file')) return send(response, 404, {error: 'not_found'});
     const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? '');
     let start = 0, end = row.bytes - 1;
     if (range) {

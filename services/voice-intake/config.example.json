@@ -3,6 +3,8 @@
   "slackChannel": "inbox",
   "privateOrigin": "https://os.example.com",
   "audioPath": "/voice-intake/audio/",
+  "itemPath": "/voice-intake/item/",
+  "contexts": {"works": "max"},
   "capturePort": 8800,
   "audioPort": 8801,
   "maxBytes": 52428800,
