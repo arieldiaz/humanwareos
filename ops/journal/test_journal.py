@@ -1,0 +1,83 @@
+"""Contract tests for the daily journal gatherer and writer."""
+import datetime as dt
+import json
+import pathlib
+import sqlite3
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import journal  # noqa: E402
+
+ZONE = "America/New_York"
+
+
+class JournalTest(unittest.TestCase):
+    def setUp(self):
+        self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        folder = self.root / "evidence" / "sessions" / "2026" / "11" / "slack-C1-100.1"
+        folder.mkdir(parents=True)
+        turns = [
+            ("2026-11-27T04:30:00Z", "user", "late on the 26th, local time"),
+            ("2026-11-27T14:00:00Z", "user", "plan the lake trip"),
+            ("2026-11-27T14:00:02Z", "user", "plan the lake trip"),
+            ("2026-11-27T14:00:30Z", "assistant", "Checking the calendar."),
+            ("2026-11-27T14:01:00Z", "assistant", "Saturday works. Booked the cabin."),
+            ("2026-11-27T14:05:00Z", "user", "[cron:abc check] verify the cutover"),
+            ("2026-11-27T14:05:10Z", "assistant", "NO_REPLY"),
+            ("2026-11-27T15:00:00Z", "user", "Owner voice capture. Read the private request record."),
+            ("2026-11-27T15:00:40Z", "assistant", "Saved the game idea."),
+            ("2026-11-28T06:00:00Z", "user", "one a.m. on the 28th, local time"),
+        ]
+        (folder / "transcript.jsonl").write_text("".join(
+            json.dumps({"ts": ts, "role": role, "text": text, "agent": "liv"}) + "\n" for ts, role, text in turns) + "not json\n")
+        machine = self.root / "evidence" / "sessions" / "2026" / "11" / "slack-C1-200.2"
+        machine.mkdir()
+        (machine / "transcript.jsonl").write_text(json.dumps({"ts": "2026-11-27T16:00:00Z", "role": "user", "text": "[cron:x] nightly"}) + "\n")
+        self.database = self.root / "captures.sqlite3"
+        connection = sqlite3.connect(self.database)
+        connection.execute("create table voice_captures (id, kind, device_name, captured_at, location_label, summary, transcript, session_key)")
+        connection.executemany("insert into voice_captures values (?,?,?,?,?,?,?,?)", [
+            ("v1", "audio", "Phone", "2026-11-27T14:54:22.000Z", "Natick, MA", "Game idea", "an idea for a party game", "s1"),
+            ("v2", "audio", "Watch", "2026-11-28T14:00:00.000Z", None, "Tomorrow", "this is the next day", "s2"),
+            ("v3", "audio", "Phone", "2026-11-27T15:00:00.000Z", None, None, None, None)])
+        connection.commit()
+        connection.close()
+
+    def test_gather_keeps_the_owners_words_for_that_local_day_only(self):
+        bundle = journal.gather("2026-11-27", self.root, ZONE, self.database)
+        self.assertEqual([(item["id"], item["place"], item["at"]) for item in bundle["voice"]],
+                         [("voice:v1", "Natick, MA", "2026-11-27T09:54-05:00")])
+        self.assertEqual([item["id"] for item in bundle["conversations"]], ["session:slack-C1-100.1"])
+        self.assertEqual([(turn["who"], turn["text"]) for turn in bundle["conversations"][0]["turns"]],
+                         [("owner", "plan the lake trip"), ("liv", "Saturday works. Booked the cabin."),
+                          ("owner", "[voice capture; see the voice list]"), ("liv", "Saved the game idea.")])
+        self.assertEqual(bundle["unavailable"], ["photos: no library listing supplied"])
+
+    def test_missing_inputs_are_named_not_silently_empty(self):
+        bundle = journal.gather("2026-11-27", self.root, ZONE, self.root / "absent.sqlite3")
+        self.assertEqual(bundle["voice"], [])
+        self.assertIn("voice captures: store not configured or missing", bundle["unavailable"])
+
+    def test_write_stamps_sources_from_the_bundle_and_keeps_earlier_entries(self):
+        photos = self.root / "photos.json"
+        photos.write_text(json.dumps({"day": "2026-11-27", "count": 12, "assets": []}))
+        bundle = journal.gather("2026-11-27", self.root, ZONE, self.database, photos)
+        now = dt.datetime(2026, 11, 28, 3, 0, tzinfo=dt.timezone.utc)
+        first = journal.write(bundle, "# Friday\n\nBooked the cabin.", "test-model", self.root, now)
+        self.assertEqual(first, self.root / "generated" / "journal" / "2026" / "2026-11-27.md")
+        text = first.read_text()
+        for expected in ("day: 2026-11-27", "model: test-model", "  - voice:v1", "  - session:slack-C1-100.1",
+                         "  - photos:2026-11-27:12", "unavailable:\n  []", "# Friday"):
+            self.assertIn(expected, text)
+        self.assertEqual(first.stat().st_mode & 0o777, 0o600)
+        journal.write(bundle, "# Friday, again", "test-model", self.root, now)
+        self.assertEqual((first.parent / "2026-11-27.v1.md").read_text(), text)
+        self.assertIn("# Friday, again", first.read_text())
+        with self.assertRaisesRegex(ValueError, "empty"):
+            journal.write(bundle, "  \n", "test-model", self.root, now)
+
+
+if __name__ == "__main__":
+    unittest.main()
