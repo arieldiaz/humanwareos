@@ -9,7 +9,7 @@ $HUMANWARE_DATA_ROOT/evidence/stream/YYYY/MM/DD/HHMMSS-short-slug.ext
 $HUMANWARE_DATA_ROOT/evidence/stream/YYYY/MM/DD/HHMMSS-short-slug.md
 ```
 
-The stream is the rawest durable evidence available: recordings, photos, screenshots, imported messages, meeting exports, documents as received, URLs with captured content, and decisions as made. A sidecar may add provenance and context without modifying the event.
+The stream is the rawest durable evidence available: recordings, photos, screenshots, imported messages, meeting exports, documents as received, URLs with captured content, and decisions as made. A sidecar may add provenance and context without modifying the event. An instance that keeps a media library holds its photo and video volume there under the same rules; [docs/capture-funnel.md](docs/capture-funnel.md) owns that store.
 
 ## Rules
 
