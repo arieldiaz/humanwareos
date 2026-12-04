@@ -12,8 +12,11 @@ public struct RootView: View {
 
     enum Tab { case capture, today, threads }
 
-    public init(environment: CaptureEnvironment, watchInbox: WatchInbox? = nil) {
-        _center = State(initialValue: CaptureCenter(environment: environment, watchInbox: watchInbox))
+    /// `center` lives as long as the app, so a recording started from the
+    /// Lock Screen before this screen existed is the one it shows.
+    public init(center: CaptureCenter) {
+        let environment = center.environment
+        _center = State(initialValue: center)
         _threads = State(initialValue: ThreadsModel(endpoint: environment.configuration.threadsURL, cache: environment.threadCache))
         today = environment.configuration.todayURL
     }
@@ -24,13 +27,13 @@ public struct RootView: View {
             TodayView(threads: threads, page: today).tabItem { Label("Today", systemImage: "sun.max") }.tag(Tab.today)
             ThreadsView(model: threads).tabItem { Label("Threads", systemImage: "list.bullet") }.tag(Tab.threads)
         }
-        .onChange(of: CaptureLaunch.shared.recordingRequested, initial: true) { _, requested in
-            if requested { tab = .capture }
+        .onChange(of: center.recorder.isRecording, initial: true) { _, recording in
+            if recording { tab = .capture }
         }
         .onChange(of: phase, initial: true) { _, phase in
-            // Coming forward is the moment to hand over recordings and send what the share sheet or an intent queued.
+            // Coming forward: hand over recordings, and send now what waits, including retries in their backoff.
             guard phase == .active else { return }
-            center.handOverRecordings()
+            center.handOverRecordings(now: true)
         }
     }
 }

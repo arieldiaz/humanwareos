@@ -111,8 +111,11 @@ public protocol WatchFileLink: Sendable {
 
 /// The phone's side of WatchConnectivity.
 public protocol WatchReceiptLink: Sendable {
-    /// Queues a receipt on a durable channel (`transferUserInfo`), not a reachable-only message.
-    func send(_ receipt: WatchReceipt) async
+    /// Queues a receipt on a durable channel (`transferUserInfo`), not a
+    /// reachable-only message, and returns whether the system took it (it
+    /// cannot before the session is activated, as at a background launch).
+    @discardableResult
+    func send(_ receipt: WatchReceipt) async -> Bool
 }
 
 enum FileDigest {
@@ -342,7 +345,8 @@ public actor WatchInbox {
                 continue
             }
             guard case .delivered = record.state, !entry.deliveryReported else { continue }
-            await link.send(WatchReceipt(.delivered, sequenceKey: key, sha256: entry.sha256))
+            // Not taken (the session is not activated yet): tried again on the next report, as activation runs one.
+            guard await link.send(WatchReceipt(.delivered, sequenceKey: key, sha256: entry.sha256)) else { continue }
             entry.deliveryReported = true
             try? save(entry, key)
         }

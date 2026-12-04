@@ -17,32 +17,6 @@ public struct StaticCredentials: CaptureCredentialProvider {
     }
 }
 
-/// Sends one HTTP request whose body is a file, so a long recording is never
-/// held in memory. Swapped for a fake in tests.
-public protocol CaptureTransport: Sendable {
-    func send(_ request: URLRequest, bodyFile: URL) async throws -> (Data, HTTPURLResponse)
-}
-
-/// The production transport. Redirects are not followed: a redirect from the
-/// edge means the credential was refused, and following it would only fetch a
-/// login page.
-public struct URLSessionTransport: CaptureTransport {
-    public let session: URLSession
-    public init(session: URLSession = .shared) { self.session = session }
-
-    public func send(_ request: URLRequest, bodyFile: URL) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.upload(for: request, fromFile: bodyFile, delegate: NoRedirect())
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        return (data, http)
-    }
-}
-
-private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest) async -> URLRequest? { nil }
-}
-
 /// How one delivery attempt ended, as the queue needs to act on it.
 public enum DeliveryOutcome: Sendable, Equatable {
     /// Accepted now or earlier (`duplicate`): the record is marked delivered.
@@ -55,52 +29,45 @@ public enum DeliveryOutcome: Sendable, Equatable {
     case retry(String)
 }
 
-/// Delivers queued captures to the capture endpoint and classifies the result.
+/// Builds the request for a queued capture and reads the service's answer.
+/// The upload itself is the system's (`UploadSession`); this type never
+/// touches the network, so the same classification serves every path.
 public struct CaptureClient: Sendable {
     public let endpoint: URL
     let credentials: any CaptureCredentialProvider
-    let transport: any CaptureTransport
 
-    public init(endpoint: URL, credentials: any CaptureCredentialProvider,
-                transport: any CaptureTransport = URLSessionTransport()) {
+    public init(endpoint: URL, credentials: any CaptureCredentialProvider) {
         self.endpoint = endpoint
         self.credentials = credentials
-        self.transport = transport
     }
 
-    /// Sends one capture. The multipart body is streamed from `payloadFile`
-    /// into a temporary file, uploaded, and removed.
-    public func deliver(_ item: QueuedCapture, payloadFile: URL?) async -> DeliveryOutcome {
-        let headers: [String: String]
+    /// This device's credential headers, or the outcome that applies without
+    /// sending: `.unauthorized` when not enrolled, `.retry` when the credential
+    /// cannot be read now (for example the Keychain before first unlock).
+    func headers() async -> Result<[String: String], Failure> {
         do {
-            headers = try await credentials.headers()
+            return .success(try await credentials.headers())
         } catch CaptureError.notEnrolled {
-            return .unauthorized
+            return .failure(Failure(outcome: .unauthorized))
         } catch {
-            return .retry("Credential unavailable: \(error.localizedDescription)")
+            return .failure(Failure(outcome: .retry("Credential unavailable: \(error.localizedDescription)")))
         }
+    }
 
+    struct Failure: Error { let outcome: DeliveryOutcome }
+
+    /// Writes the multipart body for `item` to `body`, streaming the payload
+    /// from its file, and returns the request that uploads it. Only the
+    /// boundary differs between attempts.
+    func prepare(_ item: QueuedCapture, payloadFile: URL?, headers: [String: String], body: URL) throws -> URLRequest {
         let form = CaptureForm(item)
-        let body = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capture-body-\(UUID().uuidString)", isDirectory: false)
-        defer { try? FileManager.default.removeItem(at: body) }
-        do {
-            try form.write(payloadFile: payloadFile, to: body)
-        } catch {
-            return .retry("Could not read the capture: \(error.localizedDescription)") // e.g. protected data unavailable
-        }
+        try form.write(payloadFile: payloadFile, to: body)
         var request = URLRequest(url: endpoint, timeoutInterval: 120)
         request.httpMethod = "POST"
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         request.setValue(form.contentType, forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        do {
-            let (data, response) = try await transport.send(request, bodyFile: body)
-            return Self.classify(data, response)
-        } catch {
-            return .retry(error.localizedDescription)
-        }
+        return request
     }
 
     private struct Reply: Decodable {
@@ -110,16 +77,29 @@ public struct CaptureClient: Sendable {
         var error: String?
     }
 
-    static func classify(_ data: Data, _ response: HTTPURLResponse) -> DeliveryOutcome {
-        let code = response.statusCode
+    /// How an upload ended, as the queue acts on it.
+    public static func classify(_ result: UploadResult) -> DeliveryOutcome {
+        let code: Int, contentType: String?, data: Data
+        switch result {
+        case .failed(let message): return .retry(message)
+        case .response(let status, let type, let body): (code, contentType, data) = (status, type, body)
+        }
         let reply = try? JSONDecoder().decode(Reply.self, from: data)
         switch code {
         case 200..<300:
             if let reply, let status = reply.status, status == "accepted" || status == "duplicate" {
                 return .delivered(captureId: reply.captureId, duplicate: status == "duplicate", message: reply.message)
             }
-            // A 2xx HTML page is the edge's login page reached some other way.
-            return isHTML(data, response) ? .unauthorized : .retry("Unexpected response (HTTP \(code))")
+            // A 2xx HTML page is the edge's login page: a background session follows redirects itself.
+            if isHTML(data, contentType) { return .unauthorized }
+            // The service answers 202 (accepted) or 200 (duplicate) in JSON only after it has stored the
+            // capture. If the system hands back that answer without its body (a task that finished while
+            // no process held the session), the status is the receipt; uploading the recording again
+            // every few minutes would not make it more delivered.
+            if data.isEmpty, code == 200 || code == 202, contentType?.lowercased().contains("json") == true {
+                return .delivered(captureId: nil, duplicate: code == 200, message: nil)
+            }
+            return .retry("Unexpected response (HTTP \(code))")
         case 300..<400, 401, 403:
             return .unauthorized
         case 400, 413, 415:
@@ -129,8 +109,8 @@ public struct CaptureClient: Sendable {
         }
     }
 
-    private static func isHTML(_ data: Data, _ response: HTTPURLResponse) -> Bool {
-        if response.value(forHTTPHeaderField: "Content-Type")?.lowercased().contains("html") == true { return true }
+    private static func isHTML(_ data: Data, _ contentType: String?) -> Bool {
+        if contentType?.lowercased().contains("html") == true { return true }
         return data.first(where: { ![0x20, 0x09, 0x0A, 0x0D].contains($0) }) == UInt8(ascii: "<")
     }
 }

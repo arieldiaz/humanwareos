@@ -59,10 +59,11 @@ public final class WatchReceiver: NSObject, WCSessionDelegate, Sendable {
 
 /// Acknowledgements and delivery reports, queued by the system until the Watch app runs.
 struct ReceiptLink: WatchReceiptLink {
-    func send(_ receipt: WatchReceipt) async {
+    func send(_ receipt: WatchReceipt) async -> Bool {
         let session = WCSession.default
-        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return false }
         session.transferUserInfo(receipt.userInfo)
+        return true
     }
 }
 #endif

@@ -7,11 +7,15 @@ import Observation
 import UIKit
 #endif
 
-/// The app's view of capture: the recorder, recordings still on this side of
-/// the queue, what is waiting, refused or sent, and whether this device can
-/// send at all. Every capture is saved on the device first and delivered from
-/// there, so the screen never waits on the network. Recordings from the Watch
-/// arrive through `watchInbox` and join the same queue.
+/// The app's capture: the recorder, recordings still on this side of the
+/// queue, what is waiting, refused or sent, and whether this device can send
+/// at all. One exists per app process, created at launch whether the app
+/// opens on screen or in the background (an intent, a finished upload, a
+/// Watch transfer), so a recording started from the Lock Screen is the one the
+/// Capture screen shows. Every capture is saved on the device first and
+/// delivered from there by the background upload session, which carries on
+/// while the app is suspended. Recordings from the Watch arrive through
+/// `watchInbox` and join the same queue.
 @MainActor @Observable
 public final class CaptureCenter {
     public enum Status: Equatable {
@@ -37,22 +41,27 @@ public final class CaptureCenter {
 
     public let environment: CaptureEnvironment
     public let recorder: VoiceRecorder
-    private let watchInbox: WatchInbox?
-    private var runner: Task<Void, Never>?
-    private var generation = 0
-    /// Set when `send` is called during a pass, so a capture queued just as the pass ends is not left waiting.
-    private var askedAgain = false
-    private var handingOver = false
-    private var handOverAgain = false
-    private let monitor = NWPathMonitor()
-    private var arrivals: (any NSObjectProtocol)?
+    @ObservationIgnored private let watchInbox: WatchInbox?
+    @ObservationIgnored private var uploads: BackgroundUploadSession!
+    @ObservationIgnored private var delivery: CaptureDelivery!
+    /// Other processes' sessions (the share extension's) the system woke this app for.
+    @ObservationIgnored private var adopted: [String: (BackgroundUploadSession, CaptureDelivery)] = [:]
+    @ObservationIgnored private var unauthorized = false
+    @ObservationIgnored private var handingOver = false
+    @ObservationIgnored private var handOverAgain = false
+    @ObservationIgnored private let monitor = NWPathMonitor()
+    @ObservationIgnored private var arrivals: (any NSObjectProtocol)?
+    @ObservationIgnored private let activity = RecordingActivity()
 
     public init(environment: CaptureEnvironment, watchInbox: WatchInbox? = nil) {
         self.environment = environment
         self.watchInbox = watchInbox
         recorder = VoiceRecorder(store: environment.recordings)
         enrolledDevice = (try? environment.credentials.load())?.device
+        (uploads, delivery) = environment.delivery(.app, afterDelivery: { await watchInbox?.reportDeliveries() },
+                                                   onChange: { [weak self] in await self?.delivered($0) })
         recorder.onEnd = { [weak self] manifest in
+            self?.activity.end()
             self?.notice = manifest.state == .saved ? "Saved on this device" : "Recording interrupted. What was recorded is saved on this device."
             self?.handOverRecordings()
         }
@@ -64,7 +73,12 @@ public final class CaptureCenter {
         arrivals = NotificationCenter.default.addObserver(forName: .watchRecordingArrived, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.handOverRecordings() }
         }
-        // Recovery at launch: anything a crash, a kill or a reboot left behind is reconciled and sent.
+        // A Live Activity left by a process that died while recording: that
+        // recording is recovered below, as interrupted.
+        activity.endAll()
+        // Recovery at launch, on screen or in the background: anything a crash,
+        // a kill or a reboot left behind is reconciled, encoded and sent, and
+        // the upload session is reconciled with the tasks the system still holds.
         handOverRecordings()
     }
 
@@ -72,12 +86,17 @@ public final class CaptureCenter {
 
     // MARK: - Recording
 
-    /// Starts recording into the store. Throws with a message for the owner
-    /// when the microphone or storage refuses; nothing shows as recording then.
+    /// Starts recording into the store and shows the Live Activity with the
+    /// elapsed time and Stop. Throws with a message for the owner when the
+    /// microphone or storage refuses; nothing shows as recording then. The
+    /// app's button and the recording intent (Action button, Lock Screen,
+    /// Control Center, Siri) both come here, on screen or not.
     public func startRecording() async throws {
+        guard !recorder.isRecording else { return }
         let identity = environment.newRecording(context: context)
         try await recorder.start(identity)
         notice = nil
+        if let startedAt = recorder.startedAt { activity.start(startedAt: startedAt) }
         // The place is looked up only after the recording is committed, and it
         // never delays saving or delivery: if it arrives after the recording
         // was handed to the queue, it is dropped.
@@ -91,12 +110,18 @@ public final class CaptureCenter {
 
     /// Stop means saved on this device; delivery starts after (see `init`).
     public func stopRecording() async {
-        if await recorder.stop() == nil { notice = "Nothing was recorded." }
+        if await recorder.stop() == nil {
+            activity.end()
+            notice = "Nothing was recorded."
+        }
     }
 
     /// Encodes and hands finished recordings to the queue, adopts what arrived
-    /// from the Watch, then sends.
-    public func handOverRecordings() {
+    /// from the Watch, then sends. Run at launch (including a background
+    /// launch), after a recording ends, on each background wake for uploads,
+    /// and when the app comes forward: an encode cut short by suspension or a
+    /// kill starts again from the saved audio.
+    public func handOverRecordings(now: Bool = false) {
         if handingOver { handOverAgain = true; return }
         handingOver = true
         Task {
@@ -106,10 +131,10 @@ public final class CaptureCenter {
                 await environment.reconcileRecordings()
                 await watchInbox?.process()
             } while handOverAgain
-            work.end()
             handingOver = false
             await refresh()
-            send()
+            await deliver(now: now)
+            work.end()
         }
     }
 
@@ -130,53 +155,58 @@ public final class CaptureCenter {
         return true
     }
 
-    /// Delivers until the queue is empty, backing off while offline. Safe to
-    /// call often: a call while a retry is waiting (the network came back, the
-    /// app came forward) retries at once.
-    public func send() {
-        if runner != nil {
-            guard status == .waiting else { askedAgain = true; return }
-            runner?.cancel()
-        }
-        generation += 1
-        let mine = generation
-        runner = Task { [weak self] in await self?.deliver(generation: mine) }
+    /// Hands waiting captures to the background session. `now` is for the
+    /// owner's presence (the app came forward, Retry, enrollment): a retry
+    /// waiting out its backoff goes at once and a refused credential is tried
+    /// again. Without it nothing is sent while the credential stands refused.
+    public func send(now: Bool = false) {
+        Task { await deliver(now: now) }
     }
 
-    private func deliver(generation mine: Int) async {
-        let policy = RetryPolicy()
-        var attempt = 0, sent = 0
-        while !Task.isCancelled, mine == generation {
-            status = .sending
-            askedAgain = false
-            let result = await environment.queue.drain()
-            await watchInbox?.reportDeliveries()
-            await refresh()
-            guard mine == generation else { return }
-            sent += result.delivered
-            switch result.stopped {
-            case .transient:
-                status = .waiting
-                attempt += 1
-                try? await Task.sleep(for: .seconds(policy.delay(attempt: attempt, random: .random(in: 0..<1))))
-                continue
-            case .unauthorized: status = .needsEnrollment
-            case .busy: status = pending.isEmpty ? .idle : .waiting
-            case .empty: status = .idle
-            }
-            if askedAgain { continue }
-            if sent > 0 { notice = sent == 1 ? "Sent" : "Sent \(sent)" }
-            runner = nil
+    private func deliver(now: Bool) async {
+        await delivery.send(now: now) // reports through `delivered`
+    }
+
+    /// After every dispatch, in the foreground or on a background wake.
+    private func delivered(_ result: DispatchResult) async {
+        unauthorized = result.unauthorized
+        await refresh()
+    }
+
+    /// The system woke the app for a background session's events. The app's
+    /// own session is already listening; the share extension's is opened here
+    /// so its events are recorded. `done` is the system's handler, called once
+    /// they are.
+    public func handleBackgroundEvents(session identifier: String, done: @escaping @Sendable () -> Void) {
+        handOverRecordings()
+        if identifier == uploads.identifier {
+            uploads.whenEventsFinish(done)
             return
         }
+        guard let uploader = environment.uploader(forSession: identifier) else { done(); return }
+        if adopted[identifier] == nil {
+            let opened = environment.delivery(uploader, afterDelivery: { [watchInbox] in await watchInbox?.reportDeliveries() },
+                                              onChange: { [weak self] in await self?.delivered($0) })
+            adopted[identifier] = opened
+            Task { await opened.1.start() }
+        }
+        adopted[identifier]?.0.whenEventsFinish(done)
     }
 
     public func refresh() async {
         let active = recorder.current?.id
+        let before = Set(delivered.map(\.id)), waiting = Set(pending.map(\.id))
         recordings = await environment.recordings.list().filter { $0.id != active }
         pending = (try? await environment.queue.pending()) ?? []
         rejected = (try? await environment.queue.rejected()) ?? []
         delivered = (try? await environment.queue.delivered()) ?? []
+        // Only what this screen saw waiting, so the backup list never reads as news.
+        let sent = delivered.filter { !before.contains($0.id) && waiting.contains($0.id) }.count
+        if sent > 0 { notice = sent == 1 ? "Sent" : "Sent \(sent)" }
+        status = unauthorized ? .needsEnrollment
+            : pending.isEmpty ? .idle
+            : pending.contains { $0.lastError != nil } ? .waiting
+            : .sending
     }
 
     /// Retry from the list: a refused item goes back in line; anything waiting is tried now.
@@ -186,7 +216,7 @@ public final class CaptureCenter {
         case .queued(let id):
             if rejected.contains(where: { $0.id == id }) { try? await environment.queue.retry(id) }
             await refresh()
-            send()
+            send(now: true)
         }
     }
 
@@ -231,7 +261,7 @@ public final class CaptureCenter {
         try environment.credentials.save(DeviceCredential(payload))
         enrolledDevice = payload.device
         status = .idle
-        send()
+        send(now: true)
     }
 
     /// Removes the credential from this device. Revoking it at the edge is the owner's separate step.
@@ -241,6 +271,9 @@ public final class CaptureCenter {
         status = .needsEnrollment
     }
 }
+
+/// The recording intents reach the recorder through this.
+extension CaptureCenter: CaptureControlling {}
 
 extension Notification.Name {
     /// Posted when a recording from the Watch was staged on this phone.

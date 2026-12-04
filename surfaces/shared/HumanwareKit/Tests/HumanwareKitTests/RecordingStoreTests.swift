@@ -9,12 +9,12 @@ struct RecordingFixture {
     let dir = TempDir()
     let store: RecordingStore
     let queue: CaptureQueue
-    let transport = FakeTransport()
+    let uploads = FakeUploads()
 
     init(freeSpace: RecordingStore.FreeSpace? = { 10_000_000_000 }) {
         store = RecordingStore(directory: dir.url.deletingLastPathComponent().appendingPathComponent("recordings"),
                                freeSpace: freeSpace)
-        queue = makeQueue(dir, transport)
+        queue = makeQueue(dir)
     }
 
     func cleanup() { dir.cleanup() }
@@ -88,8 +88,8 @@ func audioFormat(_ url: URL) throws -> (channels: Int, rate: Double, seconds: Do
         let bytes = try Data(contentsOf: media)
         #expect(await f.reconcile().isEmpty)
         #expect(try await f.queue.pending().count == 1)
-        #expect(await f.queue.drain().delivered == 1)
-        #expect(await f.transport.forms().first?.file("audio")?.data == bytes)
+        #expect(await deliverAll(f.queue, f.uploads).delivered == 1)
+        #expect(f.uploads.forms().first?.file("audio")?.data == bytes)
     }
 
     @Test func monoInputIsSentAsStereo() async throws {
@@ -133,6 +133,19 @@ func audioFormat(_ url: URL) throws -> (channels: Int, rate: Double, seconds: Do
             _ = try await f.store.begin(identity, sampleRate: 44_100, channels: 2)
         }
         #expect(await f.store.list().isEmpty)
+    }
+
+    /// Stands in for the files before the first unlock after a restart, which
+    /// macOS cannot reproduce: a directory nothing can be written to.
+    @Test func anUnwritableStoreRefusesBeforeTheMicrophoneAndLeavesNothing() async throws {
+        let f = RecordingFixture(); defer { f.cleanup() }
+        try await f.store.checkWritable()
+        #expect(f.recordingFiles().isEmpty, "the probe leaves nothing behind")
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: f.store.directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: f.store.directory.path) }
+        await #expect(throws: RecordingStoreError.storageLocked) { try await f.store.checkWritable() }
+        #expect(VoiceRecorder.Failure.storageLocked.errorDescription?.contains("unlock it once") == true)
+        #expect(await f.store.list().isEmpty && f.recordingFiles().isEmpty)
     }
 
     @Test func audioWithoutAManifestIsRecoveredAsInterrupted() async throws {

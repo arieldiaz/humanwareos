@@ -76,11 +76,6 @@ public struct CaptureView: View {
                     await sendPhoto(data, fileName: "Photo.jpg")
                 }
             }
-            .onChange(of: CaptureLaunch.shared.recordingRequested, initial: true) { _, requested in
-                guard requested else { return }
-                CaptureLaunch.shared.recordingRequested = false
-                if !recorder.isRecording { toggleRecording() }
-            }
         }
     }
 

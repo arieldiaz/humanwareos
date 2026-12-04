@@ -16,12 +16,12 @@ public struct CaptureEnvironment: Sendable {
     public enum Failure: Error, Sendable { case noSharedContainer(String) }
 
     public init(configuration: AppConfiguration, device: CaptureDevice, credentials: (any CredentialStore)? = nil,
-                container: URL? = nil, transport: any CaptureTransport = URLSessionTransport()) throws {
+                container: URL? = nil) throws {
         guard let container = container
             ?? FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: configuration.appGroup)
         else { throw Failure.noSharedContainer(configuration.appGroup) }
         let store = credentials ?? KeychainCredentialStore(accessGroup: configuration.keychainGroup)
-        let client = CaptureClient(endpoint: configuration.captureURL, credentials: StoredCredentials(store: store), transport: transport)
+        let client = CaptureClient(endpoint: configuration.captureURL, credentials: StoredCredentials(store: store))
         self.configuration = configuration
         self.credentials = store
         self.device = device
@@ -32,6 +32,32 @@ public struct CaptureEnvironment: Sendable {
     }
 
     public var threadCache: URL { container.appendingPathComponent("threads.json") }
+
+    /// Who holds a background upload session. Each process kind has its own,
+    /// because two processes must never hold one session at the same time.
+    public enum Uploader: String, Sendable, CaseIterable {
+        case app, share
+    }
+
+    /// The background session's identifier for `uploader`.
+    public func uploadSessionIdentifier(_ uploader: Uploader) -> String {
+        configuration.appGroup + ".uploads." + uploader.rawValue
+    }
+
+    /// The process kind that owns a session identifier, if it is one of ours.
+    public func uploader(forSession identifier: String) -> Uploader? {
+        Uploader.allCases.first { uploadSessionIdentifier($0) == identifier }
+    }
+
+    /// Delivery for `uploader` over its background session. Call
+    /// `session.activate` with the delivery's `handle` before `start`.
+    public func delivery(_ uploader: Uploader, afterDelivery: @escaping @Sendable () async -> Void = {},
+                         onChange: @escaping @Sendable (DispatchResult) async -> Void = { _ in }) -> (BackgroundUploadSession, CaptureDelivery) {
+        let session = BackgroundUploadSession(identifier: uploadSessionIdentifier(uploader), sharedContainer: configuration.appGroup)
+        let delivery = CaptureDelivery(queue: queue, session: session, afterDelivery: afterDelivery, onChange: onChange)
+        session.activate { await delivery.handle($0) }
+        return (session, delivery)
+    }
 
     /// A new recording's identity: this device, this build, now, and the chosen context.
     public func newRecording(context: String?) -> CaptureIdentity {

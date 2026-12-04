@@ -42,7 +42,11 @@ actor FakeWatchConnectivity: WatchFileLink, WatchReceiptLink {
 
     func outstanding() -> Set<String> { Set(files.map(\.transfer.identity.sequenceKey)) }
 
-    func send(_ receipt: WatchReceipt) { receipts.append(receipt) }
+    func send(_ receipt: WatchReceipt) -> Bool {
+        guard activated else { return false }
+        receipts.append(receipt)
+        return true
+    }
 
     var pendingReceipts: [WatchReceipt] { receipts }
 
@@ -87,7 +91,7 @@ struct RelayFixture {
     private(set) var outbox: WatchOutbox
     let queue: CaptureQueue
     private(set) var inbox: WatchInbox
-    let transport = FakeTransport()
+    let uploads = FakeUploads()
     let tone = SyntheticTone()
 
     init() {
@@ -95,7 +99,7 @@ struct RelayFixture {
         link = FakeWatchConnectivity(wire: root.appendingPathComponent("wire"))
         recordings = RecordingStore(directory: root.appendingPathComponent("watch-recordings"), freeSpace: { 10_000_000_000 })
         outbox = WatchOutbox(directory: root.appendingPathComponent("outbox"), link: link, now: { [clock] in clock.now })
-        queue = makeQueue(dir, transport)
+        queue = makeQueue(dir)
         inbox = WatchInbox(directory: root.appendingPathComponent("watch-inbox"), queue: queue, link: link)
     }
 
@@ -169,8 +173,8 @@ struct RelayFixture {
         // Not sent yet: nothing to report.
         await f.inbox.reportDeliveries()
         #expect(await f.link.pendingReceipts.isEmpty)
-        #expect(await f.queue.drain().delivered == 1)
-        #expect(await f.transport.forms().first?.file("audio")?.data == original)
+        #expect(await deliverAll(f.queue, f.uploads).delivered == 1)
+        #expect(f.uploads.forms().first?.file("audio")?.data == original)
         await f.inbox.reportDeliveries()
         await f.inbox.reportDeliveries() // once each
         #expect(await f.link.pendingReceipts == [WatchReceipt(.delivered, sequenceKey: key, sha256: digest)])
@@ -178,6 +182,35 @@ struct RelayFixture {
         #expect(await f.statuses() == [.sent])
         #expect(f.files(f.outbox.directory) == [key + ".json", key + ".m4a"]) // kept for the window
         #expect(await f.link.transfers == 1)
+    }
+
+    /// The phone confirms in the background: the Watch hears "Sent" without either app being opened.
+    @Test func aBackgroundDeliveryOfAWatchRecordingIsReportedToTheWatch() async throws {
+        let f = RelayFixture(); defer { f.cleanup() }
+        let identity = try await f.record(1.5)
+        await f.handOver()
+        await f.link.deliverFiles(to: f.inbox)
+        await f.link.deliverReceipts(to: f.outbox)
+        let inbox = f.inbox
+        let delivery = CaptureDelivery(queue: f.queue, session: f.uploads.session(),
+                                       afterDelivery: { await inbox.reportDeliveries() })
+        await f.uploads.attach { await delivery.handle($0) }
+        await delivery.start()
+        #expect(await f.link.pendingReceipts.isEmpty)
+        // Relaunched in the background for the upload, before WatchConnectivity has activated.
+        await f.link.setActivated(false)
+        await f.uploads.finish(1)
+        #expect(await f.link.pendingReceipts.isEmpty)
+        await f.link.setActivated(true)
+        await f.inbox.reportDeliveries() // what activation runs
+        let digest = try FileDigest.sha256(f.outbox.mediaURL(identity.sequenceKey)).hex
+        #expect(await f.link.pendingReceipts == [WatchReceipt(.delivered, sequenceKey: identity.sequenceKey, sha256: digest)])
+        await f.link.deliverReceipts(to: f.outbox)
+        #expect(await f.statuses() == [.sent])
+        // The Watch's identity went to the service, not the phone's.
+        let form = try #require(f.uploads.forms().first)
+        #expect(form.field("deviceName") == watchDevice.name && form.field("client") == watchClient)
+        #expect(form.field("capturedAt") == identity.capturedAt)
     }
 
     @Test func statusLabels() {
@@ -390,7 +423,7 @@ extension CaptureQueueTests.KillTests {
         #expect((try? FileManager.default.contentsOfDirectory(atPath: run.directory.path)) == [])
 
         let dir = TempDir(); defer { dir.cleanup() }
-        let queue = makeQueue(dir, FakeTransport())
+        let queue = makeQueue(dir)
         let link = FakeWatchConnectivity(wire: root.appendingPathComponent("wire-phone"))
         let inbox = WatchInbox(directory: root.appendingPathComponent("watch-inbox"), queue: queue, link: link)
         try WatchInbox.stage(wire.appendingPathComponent(transfer.identity.sequenceKey + ".m4a"), transfer: transfer, in: inbox.directory)
