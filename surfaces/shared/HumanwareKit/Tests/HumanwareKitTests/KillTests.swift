@@ -34,9 +34,10 @@ final class HelperRun: @unchecked Sendable {
         }
         let arguments = [try Self.helper().path, mode, directory.path, String(seconds)]
         var argv = arguments.map { strdup($0) } + [nil]
-        defer { argv.forEach { free($0) } }
+        var envp = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { (argv + envp).forEach { free($0) } }
         var child: pid_t = 0
-        let status = posix_spawn(&child, arguments[0], &actions, &attributes, &argv, environ)
+        let status = posix_spawn(&child, arguments[0], &actions, &attributes, &argv, &envp)
         guard status == 0 else { close(fds[0]); throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EIO) }
         pid = child
         // A plain blocking reader that owns the descriptor and closes it once,
