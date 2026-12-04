@@ -110,16 +110,28 @@ migrations() {
 # A local service loads its code once, so switching `current` does not reach a
 # running one. Restart each running keepalive service whose own files differ
 # between the two builds; a scheduled job picks the build up on its next run.
+# The runtime carries the declared job list (services.json); each job's real
+# definition is the installed LaunchAgent launchd reports, whose arguments name
+# the service directory under `<runtime root>/current`.
+same_tree() { { [ ! -e "$1" ] && [ ! -e "$2" ]; } || /usr/bin/diff -rq "$1" "$2" >/dev/null 2>&1; }
 services() {
   [ "$#" -eq 2 ] || usage
-  local previous=$1 runtime=$2 domain plist dir label state program failed=0
+  local previous=$1 runtime=$2 domain declared root label state plist definition program dir arg examined=0 failed=0
   domain="gui/$(id -u)"
-  while IFS= read -r plist; do
-    dir=${plist#"$runtime/config/services/"}
-    dir=${dir%%/*}
-    [ "$(/usr/bin/plutil -extract KeepAlive raw -o - "$plist" 2>/dev/null)" = true ] || continue
-    label=$(/usr/bin/plutil -extract Label raw -o - "$plist")
+  declared="$runtime/config/services/services.json"
+  root=$(dirname "$(dirname "$runtime")")/current
+  [ -f "$declared" ] || { echo "no services declaration in $runtime; examined 0 candidate jobs"; return 0; }
+  while IFS= read -r label; do
     state=$("$LAUNCHCTL" print "$domain/$label" 2>/dev/null) || continue
+    plist=$(printf '%s\n' "$state" | sed -n 's/^[[:space:]]*path = //p' | head -1)
+    definition=$(/usr/bin/plutil -extract ProgramArguments json -o - "$plist" 2>/dev/null | "$JQ" -r '.[]' 2>/dev/null) || continue
+    dir=""
+    while IFS= read -r arg; do
+      case "$arg" in "$root"/config/services/*/*|"$root"/framework/services/*/*) dir=${arg#"$root"/*/services/}; dir=${dir%%/*}; break ;; esac
+    done <<< "$definition"
+    [ -n "$dir" ] || continue
+    examined=$((examined + 1))
+    [ "$(/usr/bin/plutil -extract KeepAlive raw -o - "$plist" 2>/dev/null)" = true ] || continue
     program=$(printf '%s\n' "$state" | sed -n 's/^[[:space:]]*program = //p' | head -1)
     # Validate even unchanged or crashed jobs; otherwise a broken definition
     # disappears behind the restart-selection filters.
@@ -128,8 +140,8 @@ services() {
       failed=1
       continue
     fi
-    if /usr/bin/diff -rq "$previous/config/services/$dir" "$runtime/config/services/$dir" >/dev/null 2>&1 &&
-      { [ ! -e "$runtime/framework/services/$dir" ] || /usr/bin/diff -rq "$previous/framework/services/$dir" "$runtime/framework/services/$dir" >/dev/null 2>&1; }; then
+    if same_tree "$previous/config/services/$dir" "$runtime/config/services/$dir" &&
+      same_tree "$previous/framework/services/$dir" "$runtime/framework/services/$dir"; then
       continue
     fi
     printf '%s\n' "$state" | grep -q '^[[:space:]]*pid = ' || continue
@@ -139,7 +151,8 @@ services() {
       echo "restart failed: $label" >&2
       failed=1
     fi
-  done < <(find "$runtime/config/services" -name '*.plist' 2>/dev/null | sort)
+  done < <("$JQ" -er '.labelPrefix as $p | .services[].name | "\($p).\(.)"' "$declared" | sort)
+  echo "examined $examined candidate jobs"
   return "$failed"
 }
 
