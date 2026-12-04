@@ -67,10 +67,10 @@ public enum CaptureError: Error, Sendable, Equatable {
     case notFound(UUID)
 }
 
-/// What a caller hands to `CaptureQueue.enqueue`.
+/// What a caller hands to `CaptureQueue.enqueue`. Recordings do not come
+/// through here: the queue adopts them by file (`CaptureQueue.adopt`).
 public struct CaptureDraft: Sendable {
     public enum Content: Sendable, Equatable {
-        case audio(Data, fileName: String)
         case dictation(String)
         case file(Data, fileName: String)
         case link(URL)
@@ -103,6 +103,8 @@ public struct QueuedCapture: Codable, Sendable, Identifiable, Equatable {
         case pending
         /// The service will never accept this item; kept so the owner can see why.
         case rejected(reason: String, message: String?)
+        /// The service confirmed it; kept as a backup for `CaptureQueue.retention`.
+        case delivered(at: Date, captureId: String?)
     }
 
     public let id: UUID
@@ -118,6 +120,8 @@ public struct QueuedCapture: Codable, Sendable, Identifiable, Equatable {
     public let payloadFile: String?
     public let context: String?
     public let location: CaptureLocation?
+    /// For a recording: its duration and any interruption, for display only.
+    public let recording: RecordingSummary?
     public var attempts: Int
     public var lastError: String?
     public var state: State
@@ -143,7 +147,7 @@ public struct QueuedCapture: Codable, Sendable, Identifiable, Equatable {
 
     init(id: UUID, sequenceKey: String, capturedAt: String, device: CaptureDevice, client: String,
          payload: CapturePayload, note: String?, payloadFile: String?, context: String?,
-         location: CaptureLocation?) {
+         location: CaptureLocation?, recording: RecordingSummary?) {
         self.id = id
         self.sequenceKey = sequenceKey
         self.capturedAt = capturedAt
@@ -154,6 +158,7 @@ public struct QueuedCapture: Codable, Sendable, Identifiable, Equatable {
         self.payloadFile = payloadFile
         self.context = context
         self.location = location
+        self.recording = recording
         self.attempts = 0
         self.lastError = nil
         self.state = .pending
@@ -163,7 +168,7 @@ public struct QueuedCapture: Codable, Sendable, Identifiable, Equatable {
     // readable on disk and by tools outside Swift.
     private enum CodingKeys: String, CodingKey {
         case id, sequenceKey, capturedAt, device, client, kind, text, url, fileName, note,
-             payloadFile, context, location, attempts, lastError, state
+             payloadFile, context, location, recording, attempts, lastError, state
     }
 
     public init(from decoder: any Decoder) throws {
@@ -184,6 +189,7 @@ public struct QueuedCapture: Codable, Sendable, Identifiable, Equatable {
         payloadFile = try c.decodeIfPresent(String.self, forKey: .payloadFile)
         context = try c.decodeIfPresent(String.self, forKey: .context)
         location = try c.decodeIfPresent(CaptureLocation.self, forKey: .location)
+        recording = try c.decodeIfPresent(RecordingSummary.self, forKey: .recording)
         attempts = try c.decode(Int.self, forKey: .attempts)
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         state = try c.decode(State.self, forKey: .state)
@@ -204,6 +210,7 @@ public struct QueuedCapture: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(payloadFile, forKey: .payloadFile)
         try c.encodeIfPresent(context, forKey: .context)
         try c.encodeIfPresent(location, forKey: .location)
+        try c.encodeIfPresent(recording, forKey: .recording)
         try c.encode(attempts, forKey: .attempts)
         try c.encodeIfPresent(lastError, forKey: .lastError)
         try c.encode(state, forKey: .state)

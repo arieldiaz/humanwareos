@@ -3,7 +3,7 @@ import Foundation
 import HumanwareKit
 
 /// A best-effort place for a capture. It never delays one: it is asked for
-/// after the capture is made and gives up after two seconds.
+/// after the capture is committed and gives up after the timeout.
 public enum LocationProvider {
     public static func current(timeout: Duration = .seconds(2)) async -> CaptureLocation? {
         await withTaskGroup(of: CaptureLocation?.self) { group in

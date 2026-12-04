@@ -17,9 +17,10 @@ public struct StaticCredentials: CaptureCredentialProvider {
     }
 }
 
-/// Sends one HTTP request. Swapped for a fake in tests.
+/// Sends one HTTP request whose body is a file, so a long recording is never
+/// held in memory. Swapped for a fake in tests.
 public protocol CaptureTransport: Sendable {
-    func send(_ request: URLRequest, body: Data) async throws -> (Data, HTTPURLResponse)
+    func send(_ request: URLRequest, bodyFile: URL) async throws -> (Data, HTTPURLResponse)
 }
 
 /// The production transport. Redirects are not followed: a redirect from the
@@ -29,8 +30,8 @@ public struct URLSessionTransport: CaptureTransport {
     public let session: URLSession
     public init(session: URLSession = .shared) { self.session = session }
 
-    public func send(_ request: URLRequest, body: Data) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.upload(for: request, from: body, delegate: NoRedirect())
+    public func send(_ request: URLRequest, bodyFile: URL) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.upload(for: request, fromFile: bodyFile, delegate: NoRedirect())
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         return (data, http)
     }
@@ -44,7 +45,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
 
 /// How one delivery attempt ended, as the queue needs to act on it.
 public enum DeliveryOutcome: Sendable, Equatable {
-    /// Accepted now or earlier (`duplicate`): the record can be deleted.
+    /// Accepted now or earlier (`duplicate`): the record is marked delivered.
     case delivered(captureId: String?, duplicate: Bool, message: String?)
     /// The service will never accept this capture (400, 413, 415).
     case rejected(reason: String, message: String?)
@@ -67,7 +68,9 @@ public struct CaptureClient: Sendable {
         self.transport = transport
     }
 
-    public func deliver(_ item: QueuedCapture, payload: Data?) async -> DeliveryOutcome {
+    /// Sends one capture. The multipart body is streamed from `payloadFile`
+    /// into a temporary file, uploaded, and removed.
+    public func deliver(_ item: QueuedCapture, payloadFile: URL?) async -> DeliveryOutcome {
         let headers: [String: String]
         do {
             headers = try await credentials.headers()
@@ -77,7 +80,15 @@ public struct CaptureClient: Sendable {
             return .retry("Credential unavailable: \(error.localizedDescription)")
         }
 
-        let form = CaptureForm(item, payload: payload)
+        let form = CaptureForm(item)
+        let body = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capture-body-\(UUID().uuidString)", isDirectory: false)
+        defer { try? FileManager.default.removeItem(at: body) }
+        do {
+            try form.write(payloadFile: payloadFile, to: body)
+        } catch {
+            return .retry("Could not read the capture: \(error.localizedDescription)") // e.g. protected data unavailable
+        }
         var request = URLRequest(url: endpoint, timeoutInterval: 120)
         request.httpMethod = "POST"
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
@@ -85,7 +96,7 @@ public struct CaptureClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         do {
-            let (data, response) = try await transport.send(request, body: form.body)
+            let (data, response) = try await transport.send(request, bodyFile: body)
             return Self.classify(data, response)
         } catch {
             return .retry(error.localizedDescription)

@@ -35,7 +35,8 @@ actor FakeTransport: CaptureTransport {
 
     func setHook(_ hook: @escaping @Sendable (Int) async -> Void) { self.hook = hook }
 
-    func send(_ request: URLRequest, body: Data) async throws -> (Data, HTTPURLResponse) {
+    func send(_ request: URLRequest, bodyFile: URL) async throws -> (Data, HTTPURLResponse) {
+        let body = try Data(contentsOf: bodyFile)
         requests.append(request)
         bodies.append(body)
         let number = requests.count
@@ -103,6 +104,34 @@ func makeQueue(_ dir: TempDir, _ transport: FakeTransport,
 
 func dictation(_ text: String, at offset: TimeInterval = 0) -> CaptureDraft {
     CaptureDraft(.dictation(text), capturedAt: baseDate.addingTimeInterval(offset))
+}
+
+/// The whole multipart body for a record, as the client would upload it.
+func formBody(_ item: QueuedCapture, payload: Data?, boundary: String = "test-boundary") throws -> (CaptureForm, Data) {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("HumanwareKitTests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var payloadFile: URL?
+    if let payload {
+        payloadFile = dir.appendingPathComponent("payload")
+        try payload.write(to: payloadFile!)
+    }
+    let form = CaptureForm(item, boundary: boundary)
+    try form.write(payloadFile: payloadFile, to: dir.appendingPathComponent("body"))
+    return (form, try Data(contentsOf: dir.appendingPathComponent("body")))
+}
+
+/// Puts bytes in a recording store's directory as a finished recording's media
+/// and adopts them, as `RecordingStore.reconcile` does.
+@discardableResult
+func adoptAudio(_ bytes: Data, into queue: CaptureQueue, dir: TempDir, at offset: TimeInterval = 0,
+                device: CaptureDevice = testDevice, context: String? = nil) async throws -> QueuedCapture {
+    let identity = CaptureIdentity(capturedAt: baseDate.addingTimeInterval(offset), device: device,
+                                   client: "ios/1.0 (12)", context: context)
+    let media = dir.url.deletingLastPathComponent().appendingPathComponent("recordings/\(identity.sequenceKey).m4a")
+    try FileManager.default.createDirectory(at: media.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try bytes.write(to: media)
+    return try await queue.adopt(identity, media: media, recording: RecordingSummary(duration: 1, interruption: nil), location: nil)
 }
 
 // MARK: - A minimal multipart parser, independent of the encoder.

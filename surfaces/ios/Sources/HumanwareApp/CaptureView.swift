@@ -1,21 +1,26 @@
+import AVFoundation
 import HumanwareKit
 import HumanwareShared
 import PhotosUI
 import SwiftUI
 
 /// The Capture screen: opens ready to record, with text, photo and camera
-/// beside it. A switch picks the context; the default is the inbox.
+/// beside it, and below, the recordings this device holds. A switch picks the
+/// context; the default is the inbox.
 public struct CaptureView: View {
     @Bindable var center: CaptureCenter
-    @State private var recorder = AudioRecorder()
+    @State private var player = RecordingPlayer()
     @State private var text = ""
     @State private var picked: PhotosPickerItem?
     @State private var showingCamera = false
     @State private var showingEnrollment = false
+    @State private var starting = false
     @State private var problem: String?
     @Environment(\.colorScheme) private var scheme
 
     public init(center: CaptureCenter) { self.center = center }
+
+    private var recorder: VoiceRecorder { center.recorder }
 
     private var tint: Color {
         center.contexts.first { $0.id == center.context }?.color(scheme) ?? .accentColor
@@ -23,17 +28,16 @@ public struct CaptureView: View {
 
     public var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
+            VStack(spacing: 16) {
                 if !center.contexts.isEmpty {
                     Picker("Context", selection: $center.context) {
                         Text("Inbox").tag(String?.none)
                         ForEach(center.contexts) { Text($0.label).tag(String?.some($0.id)) }
                     }
                     .pickerStyle(.segmented)
+                    .disabled(recorder.isRecording)
                 }
-                Spacer()
                 recordButton
-                Spacer()
                 HStack(spacing: 12) {
                     TextField("Type a note", text: $text, axis: .vertical).lineLimit(1...4).textFieldStyle(.roundedBorder)
                     Button("Send", systemImage: "arrow.up.circle.fill") { sendText() }
@@ -46,8 +50,9 @@ public struct CaptureView: View {
                     #endif
                 }
                 QueueStatusView(center: center, showingEnrollment: $showingEnrollment)
+                RecordingList(center: center, player: player)
             }
-            .padding()
+            .padding([.horizontal, .top])
             .tint(tint)
             .navigationTitle("Capture")
             .toolbar { Button("Device", systemImage: "key") { showingEnrollment = true } }
@@ -83,33 +88,34 @@ public struct CaptureView: View {
         VStack(spacing: 12) {
             Button(action: toggleRecording) {
                 Image(systemName: recorder.isRecording ? "stop.fill" : "mic.fill")
-                    .font(.system(size: 56)).frame(width: 160, height: 160)
+                    .font(.system(size: 48)).frame(width: 132, height: 132)
                     .background(recorder.isRecording ? Color.red : tint, in: Circle()).foregroundStyle(.white)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(recorder.isRecording ? "Stop and send" : "Record")
+            .disabled(starting)
+            .accessibilityLabel(recorder.isRecording ? "Stop and save" : "Record")
             if let startedAt = recorder.startedAt {
+                // Elapsed time from when the microphone started, so it is right after the screen was off.
                 Text(startedAt, style: .timer).monospacedDigit().font(.title3)
-                Button("Discard", role: .destructive) { recorder.cancel() }
             } else {
-                Text("Tap to record. Stopping sends.").foregroundStyle(.secondary)
+                Text("Stopping saves it on this device, then sends it.").font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
 
     private func toggleRecording() {
         if recorder.isRecording {
-            guard let recording = recorder.stop() else { problem = "Nothing was recorded."; return }
-            Task {
-                // The capture is queued first; the place is looked up after and never delays it.
-                let location = await LocationProvider.current()
-                await center.capture(.audio(recording.data, fileName: recording.fileName), location: location)
-            }
-        } else {
-            Task {
-                do { try await recorder.start() } catch AudioRecorder.Failure.microphoneDenied {
-                    problem = "Allow the microphone in Settings to record."
-                } catch { problem = "Recording could not start." }
+            Task { await center.stopRecording() }
+            return
+        }
+        starting = true
+        player.stop()
+        Task {
+            defer { starting = false }
+            do {
+                try await center.startRecording()
+            } catch {
+                problem = (error as? LocalizedError)?.errorDescription ?? "Recording could not start."
             }
         }
     }
@@ -128,10 +134,126 @@ public struct CaptureView: View {
     }
 }
 
-/// What is waiting, what was refused, and whether this device can send.
+/// The recordings this device holds: saved, waiting, refused, or sent within
+/// the backup window. Play, retry, and delete with a warning; nothing more.
+struct RecordingList: View {
+    @Bindable var center: CaptureCenter
+    let player: RecordingPlayer
+    @State private var deleting: RecordingRow?
+
+    var body: some View {
+        List(center.recordingRows) { row in
+            HStack(spacing: 12) {
+                if let audio = row.audio {
+                    Button(player.playing == audio ? "Stop" : "Play", systemImage: player.playing == audio ? "stop.circle" : "play.circle") {
+                        player.toggle(audio)
+                    }
+                    .labelStyle(.iconOnly).font(.title2).buttonStyle(.borderless)
+                    .disabled(center.recorder.isRecording)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.title).font(.subheadline)
+                    Text(row.detail).font(.caption).foregroundStyle(row.isWarning ? .orange : .secondary)
+                }
+                Spacer()
+                if row.canRetry {
+                    Button("Retry", systemImage: "arrow.clockwise") { Task { await center.retry(row) } }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                }
+            }
+            .swipeActions {
+                if row.isUndelivered {
+                    Button("Delete", role: .destructive) { deleting = row }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .overlay {
+            if center.recordingRows.isEmpty {
+                Text("Recordings stay on this device until your inbox has them, and for 30 days after.")
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+        }
+        .confirmationDialog("Delete this recording?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible, presenting: deleting) { row in
+            Button("Delete Recording", role: .destructive) {
+                if player.playing == row.audio { player.stop() }
+                Task { await center.delete(row.source) }
+            }
+            Button("Keep", role: .cancel) {}
+        } message: { _ in
+            Text("It has not reached your inbox. Deleting removes the only copy, and it cannot be recovered.")
+        }
+    }
+}
+
+extension RecordingRow {
+    var title: String {
+        let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(capturedAt)
+        let when = date?.formatted(date: .abbreviated, time: .shortened) ?? capturedAt
+        guard let duration else { return when }
+        return when + " · " + Duration.seconds(duration.rounded()).formatted(.time(pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
+    }
+
+    var detail: String {
+        let state = switch self.state {
+        case .saved: "Saved on this device · preparing to send"
+        case .problem(let message): "Saved on this device · not sent yet: \(message)"
+        case .waiting(let error?): "Saved on this device · waiting to send (\(error))"
+        case .waiting(nil): "Saved on this device · waiting to send"
+        case .refused(let message): "Not sent: \(message)"
+        case .sent: "Sent · kept here for 30 days"
+        }
+        return interruption.map { "Interrupted: \($0) " + state } ?? state
+    }
+
+    var isWarning: Bool {
+        switch state {
+        case .problem, .refused: true
+        default: interruption != nil
+        }
+    }
+}
+
+/// Plays one recording at a time.
+@MainActor @Observable
+final class RecordingPlayer: NSObject, AVAudioPlayerDelegate {
+    private(set) var playing: URL?
+    @ObservationIgnored private var player: AVAudioPlayer?
+
+    func toggle(_ url: URL) {
+        if playing == url { stop(); return }
+        stop()
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setCategory(.playback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
+        // A queued recording's file is named `.payload`; say what it holds.
+        let hint = url.pathExtension == "payload" ? AVFileType.m4a.rawValue : nil
+        guard let player = try? AVAudioPlayer(contentsOf: url, fileTypeHint: hint) else { return }
+        player.delegate = self
+        player.play()
+        self.player = player
+        playing = url
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
+        playing = nil
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor in self.stop() }
+    }
+}
+
+/// What is waiting and whether this device can send; captures other than
+/// recordings that were refused, each removable after a warning.
 struct QueueStatusView: View {
     @Bindable var center: CaptureCenter
     @Binding var showingEnrollment: Bool
+    @State private var removing: QueuedCapture?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -145,17 +267,24 @@ struct QueueStatusView: View {
             default:
                 if let notice = center.notice { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.secondary) }
             }
-            ForEach(center.rejected) { item in
+            ForEach(center.refusedNotes) { item in
                 HStack {
                     Label(item.rejectionMessage, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     Spacer()
-                    Button("Remove") { Task { await center.discard(item) } }
+                    Button("Remove") { removing = item }
                 }
             }
         }
         .font(.footnote)
         .frame(maxWidth: .infinity, alignment: .leading)
         .task { await center.refresh() }
+        .confirmationDialog("Remove this capture?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible, presenting: removing) { item in
+            Button("Remove", role: .destructive) { Task { await center.delete(.queued(item.id)) } }
+            Button("Keep", role: .cancel) {}
+        } message: { _ in
+            Text("It was not accepted by your inbox. Removing deletes it from this device.")
+        }
     }
 }
 

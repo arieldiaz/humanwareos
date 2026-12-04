@@ -6,7 +6,7 @@ private func record(_ payload: CapturePayload, note: String? = nil, payloadFile:
                     location: CaptureLocation? = nil, context: String? = nil) -> QueuedCapture {
     QueuedCapture(id: UUID(), sequenceKey: "000000000000001-x", capturedAt: "2026-11-06T16:03:12.345Z",
                   device: testDevice, client: "ios/1.0 (12)", payload: payload, note: note,
-                  payloadFile: payloadFile, context: context, location: location)
+                  payloadFile: payloadFile, context: context, location: location, recording: nil)
 }
 
 @Suite struct CaptureFormTests {
@@ -17,8 +17,8 @@ private func record(_ payload: CapturePayload, note: String? = nil, payloadFile:
                           location: CaptureLocation(latitude: 40.7128, longitude: -74.006, city: "Example City",
                                                     state: "EX", name: "Example Park"),
                           context: "works")
-        let form = CaptureForm(item, payload: bytes)
-        let parsed = try #require(ParsedForm.parse(form.body, contentType: form.contentType))
+        let (form, body) = try formBody(item, payload: bytes)
+        let parsed = try #require(ParsedForm.parse(body, contentType: form.contentType))
 
         #expect(parsed.field("deviceName") == "Test iPhone")
         #expect(parsed.field("deviceModel") == "iPhone")
@@ -35,13 +35,13 @@ private func record(_ payload: CapturePayload, note: String? = nil, payloadFile:
         #expect(file.data == bytes)
         #expect(file.fileName == #"Café "summit" \ notes.jpg"#)
         #expect(file.contentType == "image/jpeg")
-        #expect(form.body.range(of: Data("notes\r\n".utf8)) == nil)
+        #expect(body.range(of: Data("notes\r\n".utf8)) == nil)
     }
 
     @Test func nilFieldsAreOmittedAndPrimaryPartsMatchKind() throws {
         func parse(_ item: QueuedCapture, _ payload: Data? = nil) throws -> ParsedForm {
-            let form = CaptureForm(item, payload: payload)
-            return try #require(ParsedForm.parse(form.body, contentType: form.contentType))
+            let (form, body) = try formBody(item, payload: payload)
+            return try #require(ParsedForm.parse(body, contentType: form.contentType))
         }
         let dictation = try parse(record(.dictation("buy milk ✓")))
         #expect(dictation.parts.map(\.name) == ["deviceName", "deviceModel", "capturedAt", "client", "text"])
@@ -99,7 +99,7 @@ struct OutcomeCase: Sendable, CustomTestStringConvertible {
     func classifiesOutcome(_ c: OutcomeCase) async {
         let client = CaptureClient(endpoint: testEndpoint, credentials: StaticCredentials(testHeaders),
                                    transport: FakeTransport([c.reply]))
-        let outcome = await client.deliver(record(.note("hello")), payload: nil)
+        let outcome = await client.deliver(record(.note("hello")), payloadFile: nil)
         let actual: OutcomeCase.Expect? = switch outcome {
         case .delivered(_, let duplicate, _): .delivered(duplicate: duplicate)
         case .rejected(let reason, _): .rejected(reason)
@@ -112,14 +112,14 @@ struct OutcomeCase: Sendable, CustomTestStringConvertible {
     @Test func acceptedCarriesServiceFields() async {
         let client = CaptureClient(endpoint: testEndpoint, credentials: StaticCredentials(testHeaders),
                                    transport: FakeTransport([.http(202, accepted(7))]))
-        #expect(await client.deliver(record(.note("hi")), payload: nil)
+        #expect(await client.deliver(record(.note("hi")), payloadFile: nil)
                 == .delivered(captureId: "cap-7", duplicate: false, message: "Sent ✓"))
     }
 
     @Test func requestCarriesCredentialHeadersAndMultipart() async throws {
         let transport = FakeTransport()
         let client = CaptureClient(endpoint: testEndpoint, credentials: StaticCredentials(testHeaders), transport: transport)
-        _ = await client.deliver(record(.note("hi")), payload: nil)
+        _ = await client.deliver(record(.note("hi")), payloadFile: nil)
         let request = try #require(await transport.requests.first)
         #expect(request.httpMethod == "POST")
         #expect(request.url == testEndpoint)
@@ -131,10 +131,10 @@ struct OutcomeCase: Sendable, CustomTestStringConvertible {
     @Test func notEnrolledIsUnauthorizedWithoutSending() async {
         let transport = FakeTransport()
         let client = CaptureClient(endpoint: testEndpoint, credentials: NotEnrolled(), transport: transport)
-        #expect(await client.deliver(record(.note("hi")), payload: nil) == .unauthorized)
+        #expect(await client.deliver(record(.note("hi")), payloadFile: nil) == .unauthorized)
         #expect(await transport.requests.isEmpty)
         #expect(await CaptureClient(endpoint: testEndpoint, credentials: StaticCredentials([:]), transport: transport)
-            .deliver(record(.note("hi")), payload: nil) == .unauthorized)
+            .deliver(record(.note("hi")), payloadFile: nil) == .unauthorized)
     }
 }
 

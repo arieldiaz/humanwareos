@@ -4,10 +4,12 @@ import Foundation
 /// differs between attempts; every field comes from the frozen record.
 public struct CaptureForm: Sendable {
     public let boundary: String
-    public let body: Data
     public var contentType: String { "multipart/form-data; boundary=\(boundary)" }
+    /// Everything before the file's bytes, and everything after them.
+    let head: Data
+    let tail: Data
 
-    public init(_ item: QueuedCapture, payload: Data?, boundary: String = "HumanwareKit-\(UUID().uuidString)") {
+    public init(_ item: QueuedCapture, boundary: String = "HumanwareKit-\(UUID().uuidString)") {
         self.boundary = boundary
         var fields: [(String, String?)] = [
             ("deviceName", item.device.name),
@@ -37,24 +39,42 @@ public struct CaptureForm: Sendable {
             fields.append(("note", item.note))
         }
 
-        var body = Data()
-        func line(_ string: String) { body.append(Data((string + "\r\n").utf8)) }
+        var head = Data(), tail = Data()
+        func line(_ string: String, _ data: inout Data) { data.append(Data((string + "\r\n").utf8)) }
         for case let (name, value?) in fields {
-            line("--\(boundary)")
-            line("Content-Disposition: form-data; name=\"\(name)\"")
-            line("")
-            line(value)
+            line("--\(boundary)", &head)
+            line("Content-Disposition: form-data; name=\"\(name)\"", &head)
+            line("", &head)
+            line(value, &head)
         }
         if let filePart {
-            line("--\(boundary)")
-            line("Content-Disposition: form-data; name=\"\(filePart.name)\"; filename=\"\(Self.quoted(filePart.fileName))\"")
-            line("Content-Type: \(Self.mimeType(forFileName: filePart.fileName))")
-            line("")
-            body.append(payload ?? Data())
-            line("")
+            line("--\(boundary)", &head)
+            line("Content-Disposition: form-data; name=\"\(filePart.name)\"; filename=\"\(Self.quoted(filePart.fileName))\"", &head)
+            line("Content-Type: \(Self.mimeType(forFileName: filePart.fileName))", &head)
+            line("", &head)
+            line("", &tail)
         }
-        line("--\(boundary)--")
-        self.body = body
+        line("--\(boundary)--", &tail)
+        self.head = head
+        self.tail = tail
+    }
+
+    /// Writes the body to `url`, copying the payload in 1 MiB pieces.
+    public func write(payloadFile: URL?, to url: URL) throws {
+        guard FileManager.default.createFile(atPath: url.path, contents: head, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let output = try FileHandle(forWritingTo: url)
+        defer { try? output.close() }
+        try output.seekToEnd()
+        if let payloadFile {
+            let input = try FileHandle(forReadingFrom: payloadFile)
+            defer { try? input.close() }
+            while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
+                try output.write(contentsOf: chunk)
+            }
+        }
+        try output.write(contentsOf: tail)
     }
 
     /// Escapes a value for a quoted header parameter: backslash and quote are

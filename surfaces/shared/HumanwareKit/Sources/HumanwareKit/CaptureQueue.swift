@@ -33,8 +33,15 @@ public struct DrainResult: Sendable, Equatable {
 /// Each capture is a JSON record named `<ms>-<uuid>.json`, with any bytes in
 /// `<ms>-<uuid>.payload`. File names give the delivery order, so writers need
 /// no shared counter; an advisory lock lets exactly one process drain.
+///
+/// The queue keeps the original after delivery: a delivered record stays,
+/// with its payload, for `retention`, then both are removed. Nothing pending
+/// or rejected is ever removed except by `discard`.
 public actor CaptureQueue {
     public typealias Sleeper = @Sendable (TimeInterval) async throws -> Void
+
+    /// How long an original stays on the device after the service confirmed it.
+    public static let retention: TimeInterval = 30 * 24 * 3600
 
     private let store: CaptureStore
     private let client: CaptureClient
@@ -68,8 +75,6 @@ public actor CaptureQueue {
         let payload: CapturePayload
         var bytes: Data?
         switch draft.content {
-        case .audio(let data, let fileName):
-            payload = .audio(fileName: try Self.validName(fileName)); bytes = try Self.nonEmpty(data)
         case .file(let data, let fileName):
             payload = .file(fileName: try Self.validName(fileName)); bytes = try Self.nonEmpty(data)
         case .dictation(let text):
@@ -88,12 +93,40 @@ public actor CaptureQueue {
             client: clientLabel, payload: payload,
             note: payload.kind == .file || payload.kind == .link ? note : nil,
             payloadFile: bytes == nil ? nil : key + ".payload",
-            context: draft.context, location: draft.location)
+            context: draft.context, location: draft.location, recording: nil)
         try store.prepare()
         if let bytes, let file = record.payloadFile { try store.write(bytes, to: file) }
         try store.save(record)
         return record
     }
+
+    /// Takes ownership of a finished recording's media by hard link (a copy
+    /// only if the file is on another volume), never through memory. The
+    /// identity is the one fixed when recording started. The record's rename
+    /// is the commit point; until then the recording store still owns the
+    /// file, so a failure here leaves the recording where it was. Adopting the
+    /// same recording twice returns the first record.
+    @discardableResult
+    public func adopt(_ identity: CaptureIdentity, media: URL, recording: RecordingSummary,
+                      location: CaptureLocation?) throws -> QueuedCapture {
+        try store.prepare()
+        let key = identity.sequenceKey
+        if let existing = try store.records().first(where: { $0.sequenceKey == key }) { return existing }
+        guard (try? media.checkResourceIsReachable()) == true else { throw CocoaError(.fileReadNoSuchFile) }
+        let record = QueuedCapture(
+            id: identity.id, sequenceKey: key, capturedAt: identity.capturedAt, device: identity.device,
+            client: identity.client, payload: .audio(fileName: "Capture.m4a"), note: nil, payloadFile: key + ".payload",
+            context: identity.context, location: location, recording: recording)
+        try store.link(media, as: key + ".payload")
+        try store.save(record)
+        return record
+    }
+
+    /// Whether a record with this key exists, readable or not.
+    public func holds(sequenceKey key: String) -> Bool { store.exists(key + ".json") }
+
+    /// Where a record's bytes are, for playback.
+    public nonisolated func payloadURL(_ item: QueuedCapture) -> URL? { item.payloadFile.map(store.url) }
 
     /// Items still to be delivered, oldest first.
     public func pending() throws -> [QueuedCapture] {
@@ -102,10 +135,22 @@ public actor CaptureQueue {
 
     /// Items the service refused, oldest first; they no longer block the queue.
     public func rejected() throws -> [QueuedCapture] {
-        try store.records().filter { $0.state != .pending }
+        try store.records().filter { if case .rejected = $0.state { true } else { false } }
     }
 
-    /// Removes a record and its payload, normally a rejected item the owner dismissed.
+    /// Items the service confirmed, kept as a backup until `retention` passes.
+    public func delivered() throws -> [QueuedCapture] {
+        try store.records().filter { if case .delivered = $0.state { true } else { false } }
+    }
+
+    /// Puts a refused item back in line, for the owner's explicit Retry.
+    public func retry(_ id: UUID) throws {
+        guard let record = try store.records().first(where: { $0.id == id }) else { throw CaptureError.notFound(id) }
+        update(record) { $0.state = .pending; $0.attempts = 0; $0.lastError = nil }
+    }
+
+    /// Removes a record and its payload. Only an explicit owner action calls
+    /// this; for an undelivered original the app asks first.
     public func discard(_ id: UUID) throws {
         guard let record = try store.records().first(where: { $0.id == id }) else {
             throw CaptureError.notFound(id)
@@ -133,6 +178,7 @@ public actor CaptureQueue {
         }
         defer { lock.release() }
         store.sweepOrphans(olderThan: now().addingTimeInterval(-3600))
+        store.removeDelivered(before: now().addingTimeInterval(-Self.retention))
 
         while true {
             if Task.isCancelled { return finish(.transient("Cancelled")) }
@@ -145,27 +191,20 @@ public actor CaptureQueue {
                 return finish(.transient(error.localizedDescription))
             }
 
-            var payload: Data?
+            var payload: URL?
             if let file = head.payloadFile {
-                do {
-                    payload = try store.read(file)
-                } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                guard store.exists(file) else {
                     update(head) { $0.state = .rejected(reason: "payloadMissing", message: "The file for this capture is missing.") }
                     rejected += 1
                     continue
-                } catch {
-                    return finish(.transient(error.localizedDescription)) // e.g. protected data unavailable
                 }
+                payload = store.url(file)
             }
 
-            switch await client.deliver(head, payload: payload) {
-            case .delivered:
-                do {
-                    try store.remove(head.recordFile)
-                    if let file = head.payloadFile { try store.remove(file) }
-                } catch {
-                    return finish(.transient(error.localizedDescription)) // next pass re-sends; the service answers duplicate
-                }
+            switch await client.deliver(head, payloadFile: payload) {
+            case .delivered(let captureId, _, _):
+                // If this write fails the record stays pending; the next pass re-sends and the service answers duplicate.
+                update(head) { $0.state = .delivered(at: now(), captureId: captureId); $0.lastError = nil }
                 delivered += 1
             case .rejected(let reason, let message):
                 update(head) { $0.state = .rejected(reason: reason, message: message) }
@@ -249,17 +288,46 @@ struct CaptureStore: Sendable {
     func prepare() throws {
         guard !FileManager.default.fileExists(atPath: directory.path) else { return }
         var attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
-        #if os(iOS)
+        #if os(iOS) || os(watchOS)
         attributes[.protectionKey] = FileProtectionType.completeUntilFirstUserAuthentication
         #endif
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: attributes)
+        try Self.excludeFromBackup(directory)
+    }
+
+    /// Originals stay out of device backups until the owner decides otherwise.
+    static func excludeFromBackup(_ directory: URL) throws {
+        var url = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+    }
+
+    /// Gives `source` a second name here, replacing a link left by an earlier
+    /// attempt. Falls back to a file copy across volumes.
+    func link(_ source: URL, as name: String) throws {
+        try remove(name)
+        let target = url(name)
+        if Foundation.link(source.path, target.path) == 0 { return }
+        guard errno == EXDEV else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let temp = url(".tmp-\(UUID().uuidString)")
+        do {
+            try FileManager.default.copyItem(at: source, to: temp)
+            let handle = try FileHandle(forUpdating: temp)
+            try handle.synchronize()
+            try handle.close()
+            guard rename(temp.path, target.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            throw error
+        }
     }
 
     /// Writes to a hidden temp name, flushes, then renames into place.
     func write(_ data: Data, to name: String) throws {
         let temp = url(".tmp-\(UUID().uuidString)")
         var options: Data.WritingOptions = [.withoutOverwriting]
-        #if os(iOS)
+        #if os(iOS) || os(watchOS)
         // Writable and readable while locked after the first unlock, so a
         // Lock Screen capture can be stored and sent.
         options.insert(.completeFileProtectionUntilFirstUserAuthentication)
@@ -313,17 +381,34 @@ struct CaptureStore: Sendable {
             }
     }
 
-    /// Removes payloads with no record, and abandoned temp files, older than
-    /// `cutoff`. A newer one may belong to an enqueue still in progress.
+    /// Removes abandoned temp files older than `cutoff` (a newer one may
+    /// belong to a write in progress), and payloads with no record only when
+    /// another name for the same file exists: such a payload is the link left
+    /// by an adoption that did not commit, and the recording store still has
+    /// the recording. A payload that is the only copy of its bytes is never
+    /// removed, so recoverable audio cannot be swept.
     func sweepOrphans(olderThan cutoff: Date) {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
         let present = Set(names)
         for name in names {
-            let orphan = name.hasSuffix(".payload")
-                && !present.contains(String(name.dropLast(".payload".count)) + ".json")
-            guard orphan || name.hasPrefix(".tmp-") else { continue }
-            let modified = (try? FileManager.default.attributesOfItem(atPath: url(name).path))?[.modificationDate] as? Date
-            if let modified, modified < cutoff { try? remove(name) }
+            let attributes = try? FileManager.default.attributesOfItem(atPath: url(name).path)
+            guard let modified = attributes?[.modificationDate] as? Date, modified < cutoff else { continue }
+            if name.hasPrefix(".tmp-") {
+                try? remove(name)
+            } else if name.hasSuffix(".payload"), !present.contains(String(name.dropLast(".payload".count)) + ".json"),
+                      let links = attributes?[.referenceCount] as? Int, links > 1 {
+                try? remove(name)
+            }
+        }
+    }
+
+    /// Removes delivered records, and their payloads, confirmed before `cutoff`.
+    func removeDelivered(before cutoff: Date) {
+        for record in (try? records()) ?? [] {
+            guard case .delivered(let at, _) = record.state, at < cutoff else { continue }
+            // Payload first, record last: a crash between leaves a record whose payload is gone, which the next pass removes.
+            if let file = record.payloadFile { try? remove(file) }
+            try? remove(record.recordFile)
         }
     }
 }
