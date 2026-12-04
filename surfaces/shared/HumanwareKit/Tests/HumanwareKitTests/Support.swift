@@ -13,12 +13,18 @@ struct TempDir {
         .appendingPathComponent("queue", isDirectory: true)
     func cleanup() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
     func files() -> [String] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).filter { $0 != ".drain.lock" }.sorted()
+        ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).filter { $0 != ".queue.lock" && $0 != "uploads" }.sorted()
+    }
+    func bodies() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: url.appendingPathComponent("uploads").path)) ?? []).sorted()
     }
 }
 
-/// Records requests and plays scripted replies; unscripted requests are accepted.
-actor FakeTransport: CaptureTransport {
+/// The system's upload daemon, faked. It outlives the queue instances that
+/// stand for app processes: tasks stay here across a "kill", finish while no
+/// process listens, and are reported to whichever process attaches next. It
+/// plays scripted replies in order; unscripted uploads are accepted.
+final class FakeUploads: @unchecked Sendable {
     enum Reply: Sendable {
         case http(Int, String, contentType: String = "application/json")
         case failure(URLError.Code)
@@ -26,37 +32,173 @@ actor FakeTransport: CaptureTransport {
         case acceptedThenLost
     }
 
+    struct Upload {
+        let session: String
+        let task: Int
+        let label: String
+        let request: URLRequest
+        let body: Data
+        let bodyFile: URL
+        let notBefore: Date?
+    }
+
+    /// One process's handle on a session.
+    struct Session: UploadSession {
+        let identifier: String
+        let daemon: FakeUploads
+        func upload(_ request: URLRequest, body: URL, label: String, notBefore: Date?) throws -> Int {
+            try daemon.start(identifier, request, body: body, label: label, notBefore: notBefore)
+        }
+        func outstanding() async -> [Int: String] { daemon.outstanding(identifier) }
+        func cancel(_ task: Int) { daemon.cancel(task, in: identifier) }
+    }
+
+    typealias Handler = @Sendable (UploadCompletion) async -> Void
+
+    private let lock = NSLock()
     private var script: [Reply]
-    private(set) var requests: [URLRequest] = []
-    private(set) var bodies: [Data] = []
-    private var hook: (@Sendable (Int) async -> Void)?
+    private var nextTask = 1
+    private var accepted = 0
+    private var all: [Upload] = []
+    private var running: [Int: Upload] = [:]
+    /// Finished while no process listened, in order.
+    private var unreported: [UploadCompletion] = []
+    private var handlers: [String: Handler] = [:]
+    private var cancelledTasks: [Int] = []
+    /// Whether tasks that finished unheard are still listed as outstanding
+    /// until reported. Apple documents neither way, so both are tested.
+    var listsUnreported = true
+    /// Makes `upload` throw, as a session that cannot take a task would.
+    var refuseUploads = false
 
     init(_ script: [Reply] = []) { self.script = script }
 
-    func setHook(_ hook: @escaping @Sendable (Int) async -> Void) { self.hook = hook }
+    func session(_ identifier: String = "app") -> Session { Session(identifier: identifier, daemon: self) }
 
-    func send(_ request: URLRequest, bodyFile: URL) async throws -> (Data, HTTPURLResponse) {
-        let body = try Data(contentsOf: bodyFile)
-        requests.append(request)
-        bodies.append(body)
-        let number = requests.count
-        let reply = script.isEmpty ? Reply.http(202, accepted(number)) : script.removeFirst()
-        if let hook { await hook(number) }
-        switch reply {
-        case .http(let code, let body, let contentType):
-            return (Data(body.utf8), response(code, contentType))
-        case .failure(let code):
-            throw URLError(code)
-        case .acceptedThenLost:
-            throw URLError(.networkConnectionLost)
+    var uploads: [Upload] { lock.withLock { all } }
+    var cancelled: [Int] { lock.withLock { cancelledTasks } }
+    func open(_ session: String = "app") -> [Upload] {
+        lock.withLock { running.values.filter { $0.session == session }.sorted { $0.task < $1.task } }
+    }
+
+    func script(_ replies: [Reply]) { lock.withLock { script += replies } }
+
+    fileprivate func start(_ session: String, _ request: URLRequest, body: URL, label: String, notBefore: Date?) throws -> Int {
+        let data = try Data(contentsOf: body)
+        return try lock.withLock {
+            if refuseUploads { throw URLError(.cancelled) }
+            let upload = Upload(session: session, task: nextTask, label: label, request: request, body: data,
+                                bodyFile: body, notBefore: notBefore)
+            nextTask += 1
+            all.append(upload)
+            running[upload.task] = upload
+            return upload.task
         }
     }
 
+    fileprivate func outstanding(_ session: String) -> [Int: String] {
+        lock.withLock {
+            var tasks = Dictionary(uniqueKeysWithValues: running.values.filter { $0.session == session }.map { ($0.task, $0.label) })
+            if listsUnreported {
+                for done in unreported where done.session == session { tasks[done.task] = done.label }
+            }
+            return tasks
+        }
+    }
+
+    /// Cancelling a running task finishes it with a cancellation error, as URLSession does.
+    fileprivate func cancel(_ task: Int, in session: String) {
+        lock.withLock {
+            guard let upload = running.removeValue(forKey: task), upload.session == session else { return }
+            cancelledTasks.append(task)
+            unreported.append(UploadCompletion(session: session, task: task, label: upload.label,
+                                               result: .failed(URLError(.cancelled).localizedDescription)))
+        }
+    }
+
+    /// A process attaches a handler, as creating the background session does;
+    /// everything that finished unheard is reported to it first.
+    func attach(_ session: String = "app", _ handler: @escaping Handler) async {
+        let pending = lock.withLock {
+            handlers[session] = handler
+            let mine = unreported.filter { $0.session == session }
+            unreported.removeAll { $0.session == session }
+            return mine
+        }
+        for completion in pending { await handler(completion) }
+    }
+
+    /// The system forgets a task without reporting it, as when the owner
+    /// force-quits the app: its uploads are cancelled and never reported.
+    func drop(_ task: Int) { lock.withLock { _ = running.removeValue(forKey: task) } }
+
+    /// The process died: nothing listens until the next `attach`.
+    func detach(_ session: String = "app") { lock.withLock { handlers[session] = nil } }
+
+    /// Reports cancellations to the attached process (URLSession reports them asynchronously).
+    func flush(_ session: String = "app") async {
+        let (handler, pending) = lock.withLock { () -> (Handler?, [UploadCompletion]) in
+            guard let handler = handlers[session] else { return (nil, []) }
+            let mine = unreported.filter { $0.session == session }
+            unreported.removeAll { $0.session == session }
+            return (handler, mine)
+        }
+        for completion in pending { await handler?(completion) }
+    }
+
+    /// Finishes a running task with the next scripted reply (or `reply`), and
+    /// reports it to the attached process, or keeps it for the next one.
+    @discardableResult
+    func finish(_ task: Int, with reply: Reply? = nil) async -> UploadCompletion? {
+        let (completion, handler) = lock.withLock { () -> (UploadCompletion?, Handler?) in
+            guard let upload = running.removeValue(forKey: task) else { return (nil, nil) }
+            let reply = reply ?? (script.isEmpty ? nil : script.removeFirst()) ?? {
+                accepted += 1
+                return .http(202, HumanwareKitTests.accepted(accepted))
+            }()
+            let result: UploadResult = switch reply {
+            case .http(let code, let body, let contentType): .response(status: code, contentType: contentType, body: Data(body.utf8))
+            case .failure(let code): .failed(URLError(code).localizedDescription)
+            case .acceptedThenLost: .failed(URLError(.networkConnectionLost).localizedDescription)
+            }
+            let completion = UploadCompletion(session: upload.session, task: task, label: upload.label, result: result)
+            guard let handler = handlers[upload.session] else {
+                unreported.append(completion)
+                return (completion, nil)
+            }
+            return (completion, handler)
+        }
+        if let completion, let handler { await handler(completion) }
+        return completion
+    }
+
     func forms() -> [ParsedForm] {
-        zip(requests, bodies).compactMap { ParsedForm.parse($1, contentType: $0.value(forHTTPHeaderField: "Content-Type") ?? "") }
+        uploads.compactMap { ParsedForm.parse($0.body, contentType: $0.request.value(forHTTPHeaderField: "Content-Type") ?? "") }
     }
 
     func texts() -> [String] { forms().compactMap { $0.field("text") } }
+}
+
+extension Array where Element == DeliveryOutcome? {
+    var delivered: Int { filter { if case .delivered? = $0 { true } else { false } }.count }
+}
+
+/// What the app does, driven to the end: hands everything to the session,
+/// then lets the fake system finish each task in order with the script,
+/// recording each result and refilling, ignoring backoff, until no task is
+/// left. Returns each completion's outcome.
+@discardableResult
+func deliverAll(_ queue: CaptureQueue, _ uploads: FakeUploads, session name: String = "app",
+                limit: Int = 50) async -> [DeliveryOutcome?] {
+    let session = uploads.session(name)
+    await queue.dispatch(session, now: true)
+    var outcomes: [DeliveryOutcome?] = []
+    while outcomes.count < limit, let next = uploads.open(name).first {
+        guard let completion = await uploads.finish(next.task) else { break }
+        outcomes.append(await queue.complete(completion, session: session))
+        await queue.dispatch(session)
+    }
+    return outcomes
 }
 
 func accepted(_ number: Int) -> String { #"{"status":"accepted","captureId":"cap-\#(number)","message":"Sent ✓"}"# }
@@ -81,25 +223,18 @@ actor Gate {
     }
 }
 
-actor SleepLog {
-    private(set) var delays: [TimeInterval] = []
-    func record(_ delay: TimeInterval) { delays.append(delay) }
-}
-
 struct NotEnrolled: CaptureCredentialProvider {
     func headers() async throws -> [String: String] { throw CaptureError.notEnrolled }
 }
 
-func makeQueue(_ dir: TempDir, _ transport: FakeTransport,
-               credentials: any CaptureCredentialProvider = StaticCredentials(testHeaders),
+func makeQueue(_ dir: TempDir, credentials: any CaptureCredentialProvider = StaticCredentials(testHeaders),
                device: CaptureDevice = testDevice, clientLabel: String = "ios/1.0 (12)",
-               sleeps: SleepLog = SleepLog(), now: Date = baseDate) -> CaptureQueue {
+               now: Date = baseDate, random: Double = 0.5) -> CaptureQueue {
     CaptureQueue(
         directory: dir.url,
-        client: CaptureClient(endpoint: testEndpoint, credentials: credentials, transport: transport),
+        client: CaptureClient(endpoint: testEndpoint, credentials: credentials),
         device: device, clientLabel: clientLabel,
-        sleep: { await sleeps.record($0) },
-        now: { now })
+        now: { now }, random: { random })
 }
 
 func dictation(_ text: String, at offset: TimeInterval = 0) -> CaptureDraft {

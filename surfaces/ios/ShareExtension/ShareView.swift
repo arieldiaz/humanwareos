@@ -3,8 +3,9 @@ import HumanwareShared
 import SwiftUI
 
 /// The share sheet: what is being sent, an optional note, the context switch,
-/// and Send. Everything is queued durably first; the sheet then tries to
-/// deliver for a few seconds and leaves the rest to the app.
+/// and Send. Everything is queued durably first, then handed to the
+/// extension's own background upload session, which finishes after the sheet
+/// closes; if the extension is gone by then, iOS hands the result to the app.
 struct ShareView: View {
     enum Phase: Equatable { case loading, ready, sending, finished(String), failed(String) }
 
@@ -77,21 +78,27 @@ struct ShareView: View {
             phase = .failed("Not saved: \(error.localizedDescription)")
             return
         }
-        // Saved. Try to deliver now, briefly; the app delivers whatever remains.
-        let result = await withTaskGroup(of: DrainResult?.self) { group in
-            group.addTask { await environment.queue.drain() }
-            group.addTask { try? await Task.sleep(for: .seconds(8)); return nil }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
-        switch result?.stopped {
-        case .empty?:
-            done()
-        case .unauthorized?:
+        // Saved. The system carries the upload from here.
+        let result = await ShareUploads.delivery(environment).send(now: true)
+        if result.unauthorized {
             phase = .finished("Saved. This device is not enrolled yet: open the app and scan its code, and this will send.")
-        default:
+        } else if result.uploading > 0 || result.pending == 0 {
+            done()
+        } else {
             phase = .finished("Saved. It sends when the connection returns.")
         }
+    }
+}
+
+/// The extension's one background session, created once per extension process.
+@MainActor
+enum ShareUploads {
+    private static var current: CaptureDelivery?
+
+    static func delivery(_ environment: CaptureEnvironment) -> CaptureDelivery {
+        if let current { return current }
+        let delivery = environment.delivery(.share).1
+        current = delivery
+        return delivery
     }
 }

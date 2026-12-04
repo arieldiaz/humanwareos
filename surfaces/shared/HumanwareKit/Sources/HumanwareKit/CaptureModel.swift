@@ -125,6 +125,8 @@ public struct QueuedCapture: Codable, Sendable, Identifiable, Equatable {
     public var attempts: Int
     public var lastError: String?
     public var state: State
+    /// The upload carrying this item now, if any; only the queue sets it.
+    public internal(set) var upload: UploadClaim?
 
     public var kind: CaptureKind { payload.kind }
     public var text: String? {
@@ -162,13 +164,14 @@ public struct QueuedCapture: Codable, Sendable, Identifiable, Equatable {
         self.attempts = 0
         self.lastError = nil
         self.state = .pending
+        self.upload = nil
     }
 
     // The record is stored flat (kind plus text/url/fileName) so it stays
     // readable on disk and by tools outside Swift.
     private enum CodingKeys: String, CodingKey {
         case id, sequenceKey, capturedAt, device, client, kind, text, url, fileName, note,
-             payloadFile, context, location, recording, attempts, lastError, state
+             payloadFile, context, location, recording, attempts, lastError, state, upload
     }
 
     public init(from decoder: any Decoder) throws {
@@ -193,6 +196,7 @@ public struct QueuedCapture: Codable, Sendable, Identifiable, Equatable {
         attempts = try c.decode(Int.self, forKey: .attempts)
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         state = try c.decode(State.self, forKey: .state)
+        upload = try c.decodeIfPresent(UploadClaim.self, forKey: .upload)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -214,7 +218,20 @@ public struct QueuedCapture: Codable, Sendable, Identifiable, Equatable {
         try c.encode(attempts, forKey: .attempts)
         try c.encodeIfPresent(lastError, forKey: .lastError)
         try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(upload, forKey: .upload)
     }
+}
+
+/// One upload task carrying a queued item: which session holds it, the
+/// task's identifier there, and the multipart body file it reads, in the
+/// queue's `uploads/` directory.
+public struct UploadClaim: Codable, Sendable, Equatable {
+    public let session: String
+    public let task: Int
+    public let body: String
+    public let since: Date
+    /// A retry's backoff: the system starts the task no earlier than this.
+    public let notBefore: Date?
 }
 
 /// Millisecond timestamps for record names and the wire `capturedAt`, built

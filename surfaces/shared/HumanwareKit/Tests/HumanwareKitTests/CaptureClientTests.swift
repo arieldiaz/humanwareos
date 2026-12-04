@@ -70,37 +70,39 @@ private func record(_ payload: CapturePayload, note: String? = nil, payloadFile:
 struct OutcomeCase: Sendable, CustomTestStringConvertible {
     enum Expect: Sendable, Equatable { case delivered(duplicate: Bool), rejected(String), unauthorized, retry }
     let label: String
-    let reply: FakeTransport.Reply
+    let result: UploadResult
     let expect: Expect
     var testDescription: String { label }
+
+    static func http(_ code: Int, _ body: String, contentType: String = "application/json") -> UploadResult {
+        .response(status: code, contentType: contentType, body: Data(body.utf8))
+    }
 }
 
 @Suite struct CaptureClientTests {
     static let cases: [OutcomeCase] = [
-        .init(label: "202 accepted", reply: .http(202, accepted(1)), expect: .delivered(duplicate: false)),
-        .init(label: "200 duplicate", reply: .http(200, duplicateBody), expect: .delivered(duplicate: true)),
-        .init(label: "400 json", reply: .http(400, #"{"error":"invalidField","message":"Missing deviceName"}"#), expect: .rejected("invalidField")),
-        .init(label: "413 json", reply: .http(413, #"{"error":"tooLarge","message":"Too big"}"#), expect: .rejected("tooLarge")),
-        .init(label: "415 json", reply: .http(415, #"{"error":"unsupportedType"}"#), expect: .rejected("unsupportedType")),
-        .init(label: "401", reply: .http(401, ""), expect: .unauthorized),
-        .init(label: "403 html", reply: .http(403, "<html>Forbidden</html>", contentType: "text/html"), expect: .unauthorized),
-        .init(label: "302", reply: .http(302, "", contentType: "text/plain"), expect: .unauthorized),
-        .init(label: "200 html login page", reply: .http(200, "\n <!DOCTYPE html><html>Sign in</html>", contentType: "text/plain"), expect: .unauthorized),
-        .init(label: "408", reply: .http(408, ""), expect: .retry),
-        .init(label: "429", reply: .http(429, ""), expect: .retry),
-        .init(label: "500", reply: .http(500, "oops", contentType: "text/plain"), expect: .retry),
-        .init(label: "503", reply: .http(503, #"{"error":"unavailable"}"#), expect: .retry),
-        .init(label: "URLError", reply: .failure(.notConnectedToInternet), expect: .retry),
-        .init(label: "2xx garbage", reply: .http(202, "garbage"), expect: .retry),
-        .init(label: "2xx unknown status", reply: .http(200, #"{"status":"maybe"}"#), expect: .retry),
+        .init(label: "202 accepted", result: OutcomeCase.http(202, accepted(1)), expect: .delivered(duplicate: false)),
+        .init(label: "200 duplicate", result: OutcomeCase.http(200, duplicateBody), expect: .delivered(duplicate: true)),
+        .init(label: "400 json", result: OutcomeCase.http(400, #"{"error":"invalidField","message":"Missing deviceName"}"#), expect: .rejected("invalidField")),
+        .init(label: "413 json", result: OutcomeCase.http(413, #"{"error":"tooLarge","message":"Too big"}"#), expect: .rejected("tooLarge")),
+        .init(label: "415 json", result: OutcomeCase.http(415, #"{"error":"unsupportedType"}"#), expect: .rejected("unsupportedType")),
+        .init(label: "401", result: OutcomeCase.http(401, ""), expect: .unauthorized),
+        .init(label: "403 html", result: OutcomeCase.http(403, "<html>Forbidden</html>", contentType: "text/html"), expect: .unauthorized),
+        .init(label: "302", result: OutcomeCase.http(302, "", contentType: "text/plain"), expect: .unauthorized),
+        .init(label: "200 html login page", result: OutcomeCase.http(200, "\n <!DOCTYPE html><html>Sign in</html>", contentType: "text/plain"), expect: .unauthorized),
+        .init(label: "200 login page reached by a followed redirect", result: .response(status: 200, contentType: "text/html; charset=utf-8", body: Data()), expect: .unauthorized),
+        .init(label: "408", result: OutcomeCase.http(408, ""), expect: .retry),
+        .init(label: "429", result: OutcomeCase.http(429, ""), expect: .retry),
+        .init(label: "500", result: OutcomeCase.http(500, "oops", contentType: "text/plain"), expect: .retry),
+        .init(label: "503", result: OutcomeCase.http(503, #"{"error":"unavailable"}"#), expect: .retry),
+        .init(label: "network failure", result: .failed(URLError(.notConnectedToInternet).localizedDescription), expect: .retry),
+        .init(label: "2xx garbage", result: OutcomeCase.http(202, "garbage"), expect: .retry),
+        .init(label: "2xx unknown status", result: OutcomeCase.http(200, #"{"status":"maybe"}"#), expect: .retry),
     ]
 
     @Test(arguments: cases)
-    func classifiesOutcome(_ c: OutcomeCase) async {
-        let client = CaptureClient(endpoint: testEndpoint, credentials: StaticCredentials(testHeaders),
-                                   transport: FakeTransport([c.reply]))
-        let outcome = await client.deliver(record(.note("hello")), payloadFile: nil)
-        let actual: OutcomeCase.Expect? = switch outcome {
+    func classifiesOutcome(_ c: OutcomeCase) {
+        let actual: OutcomeCase.Expect? = switch CaptureClient.classify(c.result) {
         case .delivered(_, let duplicate, _): .delivered(duplicate: duplicate)
         case .rejected(let reason, _): .rejected(reason)
         case .unauthorized: .unauthorized
@@ -109,32 +111,35 @@ struct OutcomeCase: Sendable, CustomTestStringConvertible {
         #expect(actual == c.expect)
     }
 
-    @Test func acceptedCarriesServiceFields() async {
-        let client = CaptureClient(endpoint: testEndpoint, credentials: StaticCredentials(testHeaders),
-                                   transport: FakeTransport([.http(202, accepted(7))]))
-        #expect(await client.deliver(record(.note("hi")), payloadFile: nil)
+    @Test func acceptedCarriesServiceFields() {
+        #expect(CaptureClient.classify(OutcomeCase.http(202, accepted(7)))
                 == .delivered(captureId: "cap-7", duplicate: false, message: "Sent ✓"))
     }
 
-    @Test func requestCarriesCredentialHeadersAndMultipart() async throws {
-        let transport = FakeTransport()
-        let client = CaptureClient(endpoint: testEndpoint, credentials: StaticCredentials(testHeaders), transport: transport)
-        _ = await client.deliver(record(.note("hi")), payloadFile: nil)
-        let request = try #require(await transport.requests.first)
+    @Test func requestCarriesCredentialHeadersAndMultipartFromAFile() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        try FileManager.default.createDirectory(at: dir.url, withIntermediateDirectories: true)
+        let client = CaptureClient(endpoint: testEndpoint, credentials: StaticCredentials(testHeaders))
+        guard case .success(let headers) = await client.headers() else { Issue.record("no headers"); return }
+        let body = dir.url.appendingPathComponent("body")
+        let request = try client.prepare(record(.note("hi")), payloadFile: nil, headers: headers, body: body)
         #expect(request.httpMethod == "POST")
         #expect(request.url == testEndpoint)
+        #expect(request.httpBody == nil && request.httpBodyStream == nil)
         #expect(request.value(forHTTPHeaderField: "CF-Access-Client-Id") == "test-id")
         #expect(request.value(forHTTPHeaderField: "CF-Access-Client-Secret") == "test-secret")
-        #expect(request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
+        let contentType = try #require(request.value(forHTTPHeaderField: "Content-Type"))
+        #expect(contentType.hasPrefix("multipart/form-data; boundary="))
+        #expect(ParsedForm.parse(try Data(contentsOf: body), contentType: contentType)?.field("note") == "hi")
     }
 
     @Test func notEnrolledIsUnauthorizedWithoutSending() async {
-        let transport = FakeTransport()
-        let client = CaptureClient(endpoint: testEndpoint, credentials: NotEnrolled(), transport: transport)
-        #expect(await client.deliver(record(.note("hi")), payloadFile: nil) == .unauthorized)
-        #expect(await transport.requests.isEmpty)
-        #expect(await CaptureClient(endpoint: testEndpoint, credentials: StaticCredentials([:]), transport: transport)
-            .deliver(record(.note("hi")), payloadFile: nil) == .unauthorized)
+        for credentials in [NotEnrolled(), StaticCredentials([:])] as [any CaptureCredentialProvider] {
+            guard case .failure(let failure) = await CaptureClient(endpoint: testEndpoint, credentials: credentials).headers() else {
+                Issue.record("headers without a credential"); continue
+            }
+            #expect(failure.outcome == .unauthorized)
+        }
     }
 }
 

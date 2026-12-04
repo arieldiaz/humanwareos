@@ -98,9 +98,13 @@ private func info(_ overrides: [String: Any] = [:], remove: [String] = []) -> [S
     let queued = try await environment.queue.enqueue(CaptureDraft(.note("Buy stamps")))
     #expect(queued.client == "ios/1.2 (34)")
     #expect(FileManager.default.fileExists(atPath: container.appendingPathComponent("capture-queue/\(queued.sequenceKey).json").path))
-    let result = await environment.queue.drain()
-    #expect(result.stopped == .unauthorized, "with no credential nothing is sent and nothing is lost")
+    let result = await environment.queue.dispatch(NoUploads(), now: true)
+    #expect(result.unauthorized && result.started == 0, "with no credential nothing is sent and nothing is lost")
     #expect(try await environment.queue.pending().count == 1)
+    // One background session per process kind, named from the App Group.
+    let app = environment.uploadSessionIdentifier(.app), share = environment.uploadSessionIdentifier(.share)
+    #expect(app != share && app.hasPrefix(environment.configuration.appGroup + "."))
+    #expect(environment.uploader(forSession: share) == .share && environment.uploader(forSession: "other") == nil)
     #expect(environment.threadCache.lastPathComponent == "threads.json")
     #expect(environment.recordings.directory == container.appendingPathComponent("recordings", isDirectory: true))
     let identity = environment.newRecording(context: "life")
@@ -121,4 +125,12 @@ private func info(_ overrides: [String: Any] = [:], remove: [String] = []) -> [S
     #expect(items.links == [URL(string: "https://example.com/article")])
     #expect(items.texts == ["Article title"])
     #expect(items.skipped == 1)
+}
+
+/// A session that is never asked to upload in these tests.
+private struct NoUploads: UploadSession {
+    let identifier = "test"
+    func upload(_ request: URLRequest, body: URL, label: String, notBefore: Date?) throws -> Int { throw URLError(.cancelled) }
+    func outstanding() async -> [Int: String] { [:] }
+    func cancel(_ task: Int) {}
 }

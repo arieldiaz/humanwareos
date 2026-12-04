@@ -1,67 +1,82 @@
 import Foundation
 
-/// The result of one `drain` pass.
-public struct DrainResult: Sendable, Equatable {
-    public enum Stop: Sendable, Equatable {
-        /// No pending items remain.
-        case empty
-        /// The credential was refused; nothing was retried or changed.
-        case unauthorized
-        /// The head item failed transiently; later items wait behind it.
-        case transient(String)
-        /// Another process (or task) is draining this directory.
-        case busy
-    }
+/// Where the queue stands after a dispatch.
+public struct DispatchResult: Sendable, Equatable {
+    /// Uploads handed to the session in this pass.
+    public var started: Int
+    /// Items with an upload the system is carrying, or waiting out a retry's backoff.
+    public var uploading: Int
+    /// Items not yet confirmed or refused, including those uploading.
+    public var pending: Int
+    /// No credential on this device, or the service refused it: nothing more
+    /// is sent until the owner is back (`dispatch(now: true)`).
+    public var unauthorized: Bool
+    /// Why nothing could be sent at all, when that is the case (for example
+    /// storage still locked after a restart).
+    public var problem: String?
 
-    public var delivered: Int
-    public var rejected: Int
-    public var remaining: Int
-    public var stopped: Stop
-
-    public init(delivered: Int, rejected: Int, remaining: Int, stopped: Stop) {
-        self.delivered = delivered
-        self.rejected = rejected
-        self.remaining = remaining
-        self.stopped = stopped
+    public init(started: Int, uploading: Int, pending: Int, unauthorized: Bool, problem: String? = nil) {
+        self.started = started
+        self.uploading = uploading
+        self.pending = pending
+        self.unauthorized = unauthorized
+        self.problem = problem
     }
 }
 
-/// A durable, ordered capture queue in one directory, safe to share between
-/// processes (an iOS app, its share extension, and its App Intent all writing
-/// one App Group directory).
+/// A durable capture queue in one directory, safe to share between processes
+/// (an iOS app, its share extension, and its App Intents all writing one App
+/// Group directory).
 ///
 /// Each capture is a JSON record named `<ms>-<uuid>.json`, with any bytes in
-/// `<ms>-<uuid>.payload`. File names give the delivery order, so writers need
-/// no shared counter; an advisory lock lets exactly one process drain.
+/// `<ms>-<uuid>.payload`. File names give the order, so writers need no shared
+/// counter.
+///
+/// Delivery goes through an `UploadSession` (a background `URLSession` in
+/// production). Handing an item to the session writes its multipart body to
+/// `uploads/` and records a claim (session, task, body) in the item; an item
+/// with a claim is never handed to another task, by this process or any other,
+/// until the claim's task has finished or is known to be gone. Every claim and
+/// release happens under one advisory lock, never across an `await`. Up to
+/// `maximumUploads` items travel at once, oldest first, so a long recording
+/// does not hold back a note behind it; each retries on its own backoff.
 ///
 /// The queue keeps the original after delivery: a delivered record stays,
 /// with its payload, for `retention`, then both are removed. Nothing pending
 /// or rejected is ever removed except by `discard`.
 public actor CaptureQueue {
-    public typealias Sleeper = @Sendable (TimeInterval) async throws -> Void
-
     /// How long an original stays on the device after the service confirmed it.
     public static let retention: TimeInterval = 30 * 24 * 3600
+    /// Items handed to upload sessions at once. Each holds a copy of its
+    /// payload as a body file until its task ends.
+    public static let maximumUploads = 4
+    /// A claim from a session this process does not hold (the share
+    /// extension's, seen from the app) is released after this long: its
+    /// process is gone and the system would have reported it by now. A
+    /// release can at worst send the item again, which the service answers as
+    /// a duplicate.
+    public static let foreignClaimLimit: TimeInterval = 24 * 3600
 
     private let store: CaptureStore
+    private let bodies: CaptureStore
     private let client: CaptureClient
     private let device: CaptureDevice
     private let clientLabel: String
     private let policy: RetryPolicy
-    private let sleep: Sleeper
     private let now: @Sendable () -> Date
+    private let random: @Sendable () -> Double
 
     public init(directory: URL, client: CaptureClient, device: CaptureDevice, clientLabel: String,
-                policy: RetryPolicy = .init(),
-                sleep: @escaping Sleeper = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                policy: RetryPolicy = .init(), now: @escaping @Sendable () -> Date = { Date() },
+                random: @escaping @Sendable () -> Double = { Double.random(in: 0...1) }) {
         self.store = CaptureStore(directory: directory)
+        self.bodies = CaptureStore(directory: directory.appendingPathComponent("uploads", isDirectory: true))
         self.client = client
         self.device = device
         self.clientLabel = clientLabel
         self.policy = policy
-        self.sleep = sleep
         self.now = now
+        self.random = random
     }
 
     /// Persists a capture and returns its record. When this returns, the
@@ -165,80 +180,178 @@ public actor CaptureQueue {
         if let file = record.payloadFile { try store.remove(file) }
     }
 
-    /// Delivers pending items oldest first until the queue is empty, the
-    /// credential is refused, or the head item fails transiently.
-    public func drain() async -> DrainResult {
-        var delivered = 0, rejected = 0
-        func finish(_ stop: DrainResult.Stop) -> DrainResult {
-            let remaining = (try? store.records().filter { $0.state == .pending }.count) ?? 0
-            return DrainResult(delivered: delivered, rejected: rejected, remaining: remaining, stopped: stop)
-        }
+    // MARK: - Delivery
 
-        let lock: DrainLock
-        do {
-            try store.prepare()
-            guard let acquired = try DrainLock(store.url(".drain.lock")) else { return finish(.busy) }
-            lock = acquired
-        } catch {
-            return finish(.transient(error.localizedDescription))
-        }
-        defer { lock.release() }
-        store.sweepOrphans(olderThan: now().addingTimeInterval(-3600))
-        store.removeDelivered(before: now().addingTimeInterval(-Self.retention))
-
-        while true {
-            if Task.isCancelled { return finish(.transient("Cancelled")) }
-            // Re-scan every time so items another process enqueued mid-drain go out in this pass.
-            let head: QueuedCapture
-            do {
-                guard let first = try pending().first else { return finish(.empty) }
-                head = first
-            } catch {
-                return finish(.transient(error.localizedDescription))
-            }
-
-            var payload: URL?
-            if let file = head.payloadFile {
-                guard store.exists(file) else {
-                    update(head) { $0.state = .rejected(reason: "payloadMissing", message: "The file for this capture is missing.") }
-                    rejected += 1
-                    continue
+    /// Reconciles this session's claims with the tasks the system still holds
+    /// for it. Run once per process, before its first dispatch: a claim whose
+    /// task is gone (the owner force-quit the app, the system dropped it) is
+    /// released so the item is sent again; a task no claim knows (a crash
+    /// between starting it and recording the claim) is cancelled.
+    public func reconcile(_ session: any UploadSession) async {
+        let tasks = await session.outstanding()
+        locked {
+            var claimed = Set<Int>()
+            for record in (try? store.records()) ?? [] {
+                guard let claim = record.upload, claim.session == session.identifier else { continue }
+                if tasks[claim.task] == record.sequenceKey, record.state == .pending {
+                    claimed.insert(claim.task)
+                } else {
+                    release(record)
                 }
-                payload = store.url(file)
             }
+            for task in tasks.keys where !claimed.contains(task) { session.cancel(task) }
+            sweepBodies()
+        }
+    }
 
-            switch await client.deliver(head, payloadFile: payload) {
+    /// Hands waiting items to `session`, oldest first, up to `maximumUploads`
+    /// in flight. `now` means the owner is here: a refused credential is
+    /// tried again and a retry waiting out its backoff starts at once.
+    @discardableResult
+    public func dispatch(_ session: any UploadSession, now owner: Bool = false) async -> DispatchResult {
+        let headers = await client.headers()
+        let result = locked { () -> DispatchResult in
+            let at = now()
+            store.sweepOrphans(olderThan: at.addingTimeInterval(-3600))
+            store.removeDelivered(before: at.addingTimeInterval(-Self.retention))
+            for record in (try? pending()) ?? [] {
+                guard let claim = record.upload else { continue }
+                if claim.session == session.identifier {
+                    // The owner is here: a retry waiting out its backoff goes now.
+                    if owner, let notBefore = claim.notBefore, notBefore > at {
+                        session.cancel(claim.task)
+                        release(record)
+                    }
+                } else if at.timeIntervalSince(claim.since) > Self.foreignClaimLimit {
+                    release(record)
+                }
+            }
+            sweepBodies()
+            if owner { try? store.remove(Self.pauseMarker) }
+
+            var started = 0
+            var unauthorized = store.exists(Self.pauseMarker)
+            var problem: String?
+            switch headers {
+            case .failure(let failure):
+                if failure.outcome == .unauthorized { unauthorized = true }
+                if case .retry(let message) = failure.outcome { problem = message }
+            case .success(let headers) where !unauthorized:
+                var inFlight = ((try? pending()) ?? []).filter { $0.upload != nil }.count
+                for record in (try? pending()) ?? [] where record.upload == nil && inFlight < Self.maximumUploads {
+                    if start(record, through: session, headers: headers, notBefore: nil) { started += 1; inFlight += 1 }
+                }
+            case .success:
+                break
+            }
+            let waiting = (try? pending()) ?? []
+            return DispatchResult(started: started, uploading: waiting.filter { $0.upload != nil }.count,
+                                  pending: waiting.count, unauthorized: unauthorized, problem: problem)
+        }
+        return result ?? DispatchResult(started: 0, uploading: 0, pending: 0, unauthorized: false,
+                                        problem: "The capture queue cannot be opened yet.")
+    }
+
+    /// Records the end of an upload task and returns how it ended, or nil when
+    /// it was not this item's current upload and changed nothing. Accepted or
+    /// duplicate: delivered. Refused: kept with the reason. Unauthorized: kept
+    /// as it was, and the queue pauses. Anything else: retried on the same
+    /// session after a backoff that the system observes while the app is
+    /// suspended. A confirmation is honored even from a task the queue had
+    /// already given up on.
+    @discardableResult
+    public func complete(_ completion: UploadCompletion, session: any UploadSession) async -> DeliveryOutcome? {
+        let headers = await client.headers()
+        let outcome: DeliveryOutcome?? = locked { () -> DeliveryOutcome? in
+            guard let key = completion.label, var record = record(sequenceKey: key) else { return nil }
+            let outcome = CaptureClient.classify(completion.result)
+            let current = record.upload.map { $0.session == completion.session && $0.task == completion.task } ?? false
+            guard current else {
+                guard case .delivered(let captureId, _, _) = outcome, record.state == .pending else { return nil }
+                if let claim = record.upload, claim.session == session.identifier { session.cancel(claim.task) }
+                release(record)
+                update(record) { $0.upload = nil; $0.state = .delivered(at: now(), captureId: captureId); $0.lastError = nil }
+                return outcome
+            }
+            release(record)
+            record.upload = nil
+            switch outcome {
             case .delivered(let captureId, _, _):
-                // If this write fails the record stays pending; the next pass re-sends and the service answers duplicate.
-                update(head) { $0.state = .delivered(at: now(), captureId: captureId); $0.lastError = nil }
-                delivered += 1
+                update(record) { $0.state = .delivered(at: now(), captureId: captureId); $0.lastError = nil }
             case .rejected(let reason, let message):
-                update(head) { $0.state = .rejected(reason: reason, message: message) }
-                rejected += 1
+                update(record) { $0.state = .rejected(reason: reason, message: message) }
             case .unauthorized:
-                return finish(.unauthorized)
+                try? store.write(Data(), to: Self.pauseMarker)
             case .retry(let message):
-                update(head) { $0.attempts += 1; $0.lastError = message }
-                return finish(.transient(message))
+                record.attempts += 1
+                record.lastError = message
+                update(record) { $0.attempts = record.attempts; $0.lastError = message }
+                if case .success(let headers) = headers, !store.exists(Self.pauseMarker) {
+                    let delay = policy.delay(attempt: record.attempts, random: random())
+                    start(record, through: session, headers: headers, notBefore: now().addingTimeInterval(delay))
+                }
             }
+            return outcome
+        }
+        return outcome ?? nil
+    }
+
+    /// Writes the body, starts the task, then commits the claim. A failure at
+    /// any step leaves the item unclaimed, its body removed.
+    @discardableResult
+    private func start(_ record: QueuedCapture, through session: any UploadSession, headers: [String: String],
+                       notBefore: Date?) -> Bool {
+        var payload: URL?
+        if let file = record.payloadFile {
+            guard store.exists(file) else {
+                update(record) { $0.state = .rejected(reason: "payloadMissing", message: "The file for this capture is missing.") }
+                return false
+            }
+            payload = store.url(file)
+        }
+        let body = record.sequenceKey + "-" + UUID().uuidString.lowercased().prefix(8) + ".body"
+        var task: Int?
+        do {
+            try bodies.prepare()
+            let request = try client.prepare(record, payloadFile: payload, headers: headers, body: bodies.url(body))
+            task = try session.upload(request, body: bodies.url(body), label: record.sequenceKey, notBefore: notBefore)
+            var claimed = record
+            claimed.upload = UploadClaim(session: session.identifier, task: task!, body: body, since: now(), notBefore: notBefore)
+            try store.save(claimed)
+            return true
+        } catch {
+            if let task { session.cancel(task) }
+            try? bodies.remove(body)
+            update(record) { $0.lastError = "Could not prepare the upload: \(error.localizedDescription)" }
+            return false
         }
     }
 
-    /// Drains, backing off after transient failures, until the queue is
-    /// empty, the credential is refused, another drainer is active, or the
-    /// task is cancelled.
-    public func run() async {
-        while !Task.isCancelled {
-            let result = await drain()
-            guard case .transient = result.stopped else { return }
-            let attempts = (try? pending().first?.attempts) ?? 1
-            do {
-                try await sleep(policy.delay(attempt: attempts, random: Double.random(in: 0...1)))
-            } catch {
-                return
-            }
-        }
+    /// Drops an item's claim and its body file. Its task, if any, is no longer listened to.
+    private func release(_ record: QueuedCapture) {
+        guard let claim = record.upload else { return }
+        try? bodies.remove(claim.body)
+        update(record) { $0.upload = nil }
     }
+
+    /// Removes body files no claim refers to: the task they fed has ended,
+    /// or a pass stopped between writing one and committing its claim.
+    private func sweepBodies() {
+        let referenced = Set(((try? store.records()) ?? []).compactMap { $0.upload?.body })
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: bodies.directory.path)) ?? []
+        for name in names where !referenced.contains(name) { try? bodies.remove(name) }
+    }
+
+    /// Runs `body` holding the queue's lock, shared with every process using
+    /// this directory. Nil when the directory cannot be opened.
+    private func locked<T>(_ body: () -> T) -> T? {
+        guard (try? store.prepare()) != nil, let lock = try? QueueLock(store.url(".queue.lock")) else { return nil }
+        defer { lock.release() }
+        return body()
+    }
+
+    /// Present after the service refused the credential; removed when the owner is back.
+    static let pauseMarker = ".unauthorized"
 
     /// Rewrites a record unless it was discarded meanwhile. A failed write
     /// leaves the old record, which is still correct, just less informative.
@@ -275,18 +388,20 @@ extension CaptureQueue: RecordingCustodian {
     }
 }
 
-/// A non-blocking `flock` on a lock file. Closing the descriptor releases it,
+/// An exclusive `flock` on a lock file, waiting for any other holder, which
+/// holds it only for file operations. Closing the descriptor releases it,
 /// including when the process dies.
-private final class DrainLock: Sendable {
+private final class QueueLock: Sendable {
     private let fd: Int32
 
-    /// Returns nil when another holder has the lock.
-    init?(_ url: URL) throws {
+    init(_ url: URL) throws {
         let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-            close(fd)
-            return nil
+        while flock(fd, LOCK_EX) != 0 {
+            guard errno == EINTR else {
+                close(fd)
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
         }
         self.fd = fd
     }

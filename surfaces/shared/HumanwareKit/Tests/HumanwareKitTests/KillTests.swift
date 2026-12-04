@@ -152,7 +152,7 @@ extension CaptureQueueTests {
 
                 // Recovery surfaces it as interrupted at its real duration, and it can be sent.
                 let dir = TempDir(); defer { dir.cleanup() }
-                let queue = makeQueue(dir, FakeTransport())
+                let queue = makeQueue(dir)
                 let store = RecordingStore(directory: run.directory)
                 #expect(await store.reconcile(into: queue, device: testDevice, client: "c").isEmpty)
                 let item = try #require(try await queue.pending().first)
@@ -161,7 +161,7 @@ extension CaptureQueueTests {
                 #expect(item.device == CaptureDevice(name: "Kill Test", model: "Mac"))
                 let media = try audioFormat(try #require(queue.payloadURL(item)))
                 #expect(media.channels == 2 && abs(media.seconds - Double(recovered) / SyntheticTone.sampleRate) < 0.01)
-                #expect(await queue.drain().delivered == 1)
+                #expect(await deliverAll(queue, FakeUploads()).delivered == 1)
             }
         }
         let sorted = losses.sorted()
@@ -181,11 +181,43 @@ extension CaptureQueueTests {
         #expect(try SyntheticTone.firstMismatch(in: run.directory.appendingPathComponent(key + ".caf"), frames: saved) == nil)
 
         let dir = TempDir(); defer { dir.cleanup() }
-        let queue = makeQueue(dir, FakeTransport())
+        let queue = makeQueue(dir)
         let store = RecordingStore(directory: run.directory)
         #expect(await store.list().map(\.state) == [.saved])
         _ = await store.reconcile(into: queue, device: testDevice, client: "c")
         #expect(try await queue.pending().first?.recording == RecordingSummary(duration: 2.5, interruption: nil))
+    }
+
+    /// Stop, then the app is suspended or killed before a long note's M4A is
+    /// made: the next launch, or the next background wake that relaunches the
+    /// app, encodes it again from the saved audio and hands it over once.
+    @Test(.timeLimit(.minutes(2))) func killWhileEncodingALongNoteResumesAtNextLaunch() async throws {
+        let run = try HelperRun("encoding", seconds: 900)
+        defer { run.cleanup() }
+        let saved = try #require(Int64(try await run.waitFor("saved", timeout: 60)))
+        _ = try await run.waitFor("encoding")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        run.kill()
+        let key = try #require(run.recordingKey)
+        try #require(run.last("encoded") == nil, "the encode finished before the kill; the test did not exercise it")
+        let names = try FileManager.default.contentsOfDirectory(atPath: run.directory.path)
+        #expect(!names.contains(key + ".m4a"))
+        #expect(names.contains { $0.hasPrefix(".tmp-") }, "a partial encode was left behind")
+
+        let dir = TempDir(); defer { dir.cleanup() }
+        let queue = makeQueue(dir)
+        let store = RecordingStore(directory: run.directory)
+        #expect(await store.reconcile(into: queue, device: testDevice, client: "c").isEmpty)
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: run.directory.path)) == [])
+        let item = try #require(try await queue.pending().first)
+        #expect(try await queue.pending().count == 1)
+        #expect(item.recording == RecordingSummary(duration: Double(saved) / SyntheticTone.sampleRate, interruption: nil))
+        let media = try audioFormat(try #require(queue.payloadURL(item)))
+        #expect(media.channels == 2 && abs(media.seconds - 900) < 0.05)
+        // A second pass, as the next wake would run, finds nothing more to do.
+        #expect(await store.reconcile(into: queue, device: testDevice, client: "c").isEmpty)
+        #expect(await deliverAll(queue, FakeUploads()).delivered == 1)
+        #expect(try await queue.delivered().count == 1)
     }
 
     @Test(.timeLimit(.minutes(1))) func killBetweenStopAndAdoptionSendsTheMediaAlreadyMade() async throws {
@@ -197,12 +229,12 @@ extension CaptureQueueTests {
         let encoded = try Data(contentsOf: run.directory.appendingPathComponent(key + ".m4a"))
 
         let dir = TempDir(); defer { dir.cleanup() }
-        let transport = FakeTransport()
-        let queue = makeQueue(dir, transport)
+        let uploads = FakeUploads()
+        let queue = makeQueue(dir)
         #expect(await RecordingStore(directory: run.directory).reconcile(into: queue, device: testDevice, client: "c").isEmpty)
         #expect((try? FileManager.default.contentsOfDirectory(atPath: run.directory.path)) == [])
-        #expect(await queue.drain().delivered == 1)
-        #expect(await transport.forms().first?.file("audio")?.data == encoded)
+        #expect(await deliverAll(queue, uploads).delivered == 1)
+        #expect(uploads.forms().first?.file("audio")?.data == encoded)
     }
 }
 }

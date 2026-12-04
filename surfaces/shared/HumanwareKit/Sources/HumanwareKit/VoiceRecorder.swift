@@ -21,12 +21,15 @@ public final class VoiceRecorder {
     public enum Failure: Error, Equatable, LocalizedError {
         case microphoneDenied
         case lowStorage
+        /// Nothing can be saved yet, as before the first unlock after a restart.
+        case storageLocked
         case couldNotStart(String)
 
         public var errorDescription: String? {
             switch self {
             case .microphoneDenied: "Allow the microphone in Settings to record."
             case .lowStorage: RecordingStoreError.lowStorage.errorDescription
+            case .storageLocked: RecordingStoreError.storageLocked.errorDescription
             case .couldNotStart(let detail): "Recording could not start: \(detail)"
             }
         }
@@ -60,6 +63,9 @@ public final class VoiceRecorder {
 
     public func start(_ identity: CaptureIdentity) async throws {
         guard current == nil, engine == nil else { return }
+        // Storage first: before the first unlock nothing can be saved, and the
+        // microphone (and its indicator) must not start for a recording that cannot be kept.
+        do { try await store.checkWritable() } catch { throw Failure.storageLocked }
         guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
         if let free = store.freeBytes(), free < RecordingStore.minimumFreeToStart { throw Failure.lowStorage }
         do {

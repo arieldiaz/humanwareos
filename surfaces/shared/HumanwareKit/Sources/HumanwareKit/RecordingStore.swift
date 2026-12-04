@@ -122,6 +122,21 @@ public actor RecordingStore {
 
     // MARK: - Recording lifecycle
 
+    /// Proves a recording could be saved here now, by writing and removing a
+    /// small file, before anything touches the microphone. Before the first
+    /// unlock after a restart the files are still encrypted and this fails, so
+    /// a Lock Screen start says why instead of showing a recording indicator.
+    public func checkWritable() throws {
+        do {
+            try prepare()
+            let probe = ".tmp-probe-" + UUID().uuidString
+            try CaptureStore(directory: directory).write(Data(), to: probe)
+            try CaptureStore(directory: directory).remove(probe)
+        } catch {
+            throw RecordingStoreError.storageLocked
+        }
+    }
+
     /// Commits the manifest, then creates the audio file. When this returns
     /// the recording survives a kill; only then may the UI show "recording".
     public func begin(_ identity: CaptureIdentity, sampleRate: Double, channels: Int) throws -> RecordingFile {
@@ -337,7 +352,15 @@ public actor RecordingStore {
 
 public enum RecordingStoreError: Error, Sendable, Equatable, LocalizedError {
     case lowStorage
-    public var errorDescription: String? { "This device is almost out of storage, so recording did not start." }
+    /// The store cannot be written, as before the first unlock after a restart.
+    case storageLocked
+
+    public var errorDescription: String? {
+        switch self {
+        case .lowStorage: "This device is almost out of storage, so recording did not start."
+        case .storageLocked: "Recording did not start because this device's storage is locked. After a restart, unlock it once, then try again."
+        }
+    }
 }
 
 /// Takes finished recordings from a `RecordingStore`: on the phone the capture
