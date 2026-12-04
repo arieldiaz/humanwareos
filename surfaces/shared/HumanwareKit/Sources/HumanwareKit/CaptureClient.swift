@@ -91,7 +91,15 @@ public struct CaptureClient: Sendable {
                 return .delivered(captureId: reply.captureId, duplicate: status == "duplicate", message: reply.message)
             }
             // A 2xx HTML page is the edge's login page: a background session follows redirects itself.
-            return isHTML(data, contentType) ? .unauthorized : .retry("Unexpected response (HTTP \(code))")
+            if isHTML(data, contentType) { return .unauthorized }
+            // The service answers 202 (accepted) or 200 (duplicate) in JSON only after it has stored the
+            // capture. If the system hands back that answer without its body (a task that finished while
+            // no process held the session), the status is the receipt; uploading the recording again
+            // every few minutes would not make it more delivered.
+            if data.isEmpty, code == 200 || code == 202, contentType?.lowercased().contains("json") == true {
+                return .delivered(captureId: nil, duplicate: code == 200, message: nil)
+            }
+            return .retry("Unexpected response (HTTP \(code))")
         case 300..<400, 401, 403:
             return .unauthorized
         case 400, 413, 415:
