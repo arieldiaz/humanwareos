@@ -1,9 +1,11 @@
-# XcodeGen definition of the iOS app. Generates a project that builds the app,
-# widgets and share extension for the simulator and the iPhoneOS SDK. See README.md.
+# XcodeGen definition of the iOS app and its Watch app. Generates a project that
+# builds the app, widgets, share extension, Watch app and Watch complication for
+# the simulators and the device SDKs. See README.md and ../watch/README.md.
 name: Humanware
 options:
   deploymentTarget:
     iOS: "18.0"
+    watchOS: "11.0"
 configFiles:
   Debug: Config/Base.xcconfig
   Release: Config/Base.xcconfig
@@ -41,6 +43,7 @@ targets:
         product: HumanwareShared
       - target: HumanwareShareExtension
       - target: HumanwareWidgets
+      - target: HumanwareWatch
   HumanwareShareExtension:
     type: app-extension
     platform: iOS
@@ -68,6 +71,35 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(HW_BUNDLE_ID).widgets
         INFOPLIST_FILE: Widgets/Info.plist
+  HumanwareWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: ../watch/App
+        excludes: [Info.plist]
+      - path: ../watch/Sources
+      - path: ../watch/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HW_BUNDLE_ID).watchkitapp
+        INFOPLIST_FILE: ../watch/App/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "4"
+    dependencies:
+      - package: HumanwareKit
+      - target: HumanwareWatchComplication
+  HumanwareWatchComplication:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - path: ../watch/Complication
+        excludes: [Info.plist]
+      - path: ../watch/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HW_BUNDLE_ID).watchkitapp.complication
+        INFOPLIST_FILE: ../watch/Complication/Info.plist
+        TARGETED_DEVICE_FAMILY: "4"
 schemes:
   Humanware:
     build:
@@ -75,3 +107,7 @@ schemes:
         Humanware: all
     archive:
       config: Release
+  HumanwareWatch:
+    build:
+      targets:
+        HumanwareWatch: all

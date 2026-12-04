@@ -1,6 +1,9 @@
 #!/bin/sh
 # Generates the project and builds the app, widgets and share extension for the
-# iPhone simulator, then optionally installs and launches it.
+# iPhone simulator, with the Watch app and complication embedded (built for the
+# watchOS simulator SDK), then optionally installs and launches the iPhone app.
+# There is no -sdk flag: it would force the iOS SDK onto the Watch targets, and
+# the destination already selects each target's simulator SDK.
 #
 # Usage: build-simulator.sh <instance xcconfig> [simulator name or UDID]
 # Without a simulator argument it only builds. The build is ad-hoc signed
@@ -15,7 +18,7 @@ DERIVED="${HW_DERIVED_DATA:-$HERE/.build/derived}"
 cp "$CONFIG" "$HERE/Config/Instance.xcconfig"
 cd "$HERE"
 xcodegen generate --spec project.yml
-xcodebuild -project Humanware.xcodeproj -scheme Humanware -sdk iphonesimulator \
+xcodebuild -project Humanware.xcodeproj -scheme Humanware \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath "$DERIVED" \
   CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES DEVELOPMENT_TEAM= build
 

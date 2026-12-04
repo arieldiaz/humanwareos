@@ -125,6 +125,12 @@ public actor CaptureQueue {
     /// Whether a record with this key exists, readable or not.
     public func holds(sequenceKey key: String) -> Bool { store.exists(key + ".json") }
 
+    /// The record with this key, if it is here and readable.
+    public func record(sequenceKey key: String) -> QueuedCapture? {
+        guard let data = try? store.read(key + ".json") else { return nil }
+        return try? JSONDecoder().decode(QueuedCapture.self, from: data)
+    }
+
     /// Where a record's bytes are, for playback.
     public nonisolated func payloadURL(_ item: QueuedCapture) -> URL? { item.payloadFile.map(store.url) }
 
@@ -257,6 +263,15 @@ public actor CaptureQueue {
 
     private static func validName(_ name: String) throws -> String {
         try nonBlank(name)
+    }
+}
+
+/// On the phone the queue is where a finished recording goes.
+extension CaptureQueue: RecordingCustodian {
+    public func takeCustody(of recording: RecordingManifest, media: URL) throws {
+        try adopt(recording.identity, media: media,
+                  recording: RecordingSummary(duration: recording.duration, interruption: recording.interruption),
+                  location: recording.location)
     }
 }
 

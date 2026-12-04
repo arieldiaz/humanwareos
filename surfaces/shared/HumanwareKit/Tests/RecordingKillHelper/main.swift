@@ -5,9 +5,14 @@
 //   RecordingKillHelper record <dir> <seconds>   record in real time, then wait
 //   RecordingKillHelper stop   <dir> <seconds>   record, Stop, then wait
 //   RecordingKillHelper encode <dir> <seconds>   record, Stop, encode the upload media, then wait
+//   RecordingKillHelper transfer <dir> <seconds> record as the Watch, Stop, hand over to the
+//                                                outbox beside <dir>, queue the transfer, then wait
 //
 // Lines: "started <uptime ns>", "frames <n>" after every buffer is handed to
-// the writer, then "saved <frames>" and "encoded" where the mode does that.
+// the writer, then "saved <frames>", "encoded" and "transferred" where the mode
+// does that. In transfer mode the "system" carrying the file is the directory
+// `wire` beside <dir>: the file and its transfer, as WatchConnectivity would
+// hold them for the phone.
 import Foundation
 import HumanwareKit
 import SyntheticAudio
@@ -16,14 +21,17 @@ func say(_ line: String) { FileHandle.standardOutput.write(Data((line + "\n").ut
 func waitToBeKilled() -> Never { while true { sleep(60) } }
 
 let arguments = CommandLine.arguments
-guard arguments.count == 4, ["record", "stop", "encode"].contains(arguments[1]), let seconds = Double(arguments[3]) else {
-    FileHandle.standardError.write(Data("usage: RecordingKillHelper record|stop|encode <dir> <seconds>\n".utf8))
+guard arguments.count == 4, ["record", "stop", "encode", "transfer"].contains(arguments[1]), let seconds = Double(arguments[3]) else {
+    FileHandle.standardError.write(Data("usage: RecordingKillHelper record|stop|encode|transfer <dir> <seconds>\n".utf8))
     exit(2)
 }
 let mode = arguments[1]
-let store = RecordingStore(directory: URL(fileURLWithPath: arguments[2], isDirectory: true))
-let identity = CaptureIdentity(capturedAt: Date(), device: CaptureDevice(name: "Kill Test", model: "Mac"),
-                               client: "kill-test", context: nil)
+let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
+let store = RecordingStore(directory: directory)
+let device = mode == "transfer" ? CaptureDevice(name: "Kill Test Watch", model: "Apple Watch")
+                                : CaptureDevice(name: "Kill Test", model: "Mac")
+let identity = CaptureIdentity(capturedAt: Date(), device: device, client: mode == "transfer" ? "watchos-kill-test" : "kill-test",
+                               context: nil)
 let tone = SyntheticTone()
 let file = try await store.begin(identity, sampleRate: SyntheticTone.sampleRate, channels: 2)
 try await store.markRecording(identity.id)
@@ -52,4 +60,24 @@ if mode == "encode" {
     try UploadEncoder.encode(store.audioURL(key), to: store.mediaURL(key))
     say("encoded")
 }
+if mode == "transfer" {
+    let parent = directory.deletingLastPathComponent()
+    let outbox = WatchOutbox(directory: parent.appendingPathComponent("outbox"),
+                             link: WireLink(directory: parent.appendingPathComponent("wire")))
+    _ = await store.reconcile(into: outbox, device: device, client: "watchos-kill-test")
+    say("transferred")
+}
 waitToBeKilled()
+
+/// Holds a transfer as the system would: a copy of the file and its transfer record.
+struct WireLink: WatchFileLink {
+    let directory: URL
+    func transfer(_ file: URL, _ transfer: WatchTransfer) async -> Bool {
+        let key = transfer.identity.sequenceKey
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? FileManager.default.copyItem(at: file, to: directory.appendingPathComponent(key + ".m4a"))
+        try? JSONEncoder().encode(transfer).write(to: directory.appendingPathComponent(key + ".json"), options: .atomic)
+        return true
+    }
+    func outstanding() async -> Set<String> { [] }
+}

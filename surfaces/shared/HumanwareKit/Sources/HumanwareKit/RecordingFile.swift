@@ -93,7 +93,8 @@ public final class RecordingFile: @unchecked Sendable {
                   let made = AVAudioConverter(from: buffer.format, to: format)
             else { throw RecordingError.unsupportedFormat }
             if buffer.format.channelCount == 1, format.channelCount == 2 { made.channelMap = [0, 0] }
-            if buffer.format.channelCount > 2 { made.channelMap = [0, 1] }
+            if buffer.format.channelCount > 1, format.channelCount == 1 { made.channelMap = [0] }
+            if buffer.format.channelCount > 2, format.channelCount == 2 { made.channelMap = [0, 1] }
             converter = made
         }
         if (scratch?.frameCapacity ?? 0) < buffer.frameLength {
