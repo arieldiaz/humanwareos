@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import {audioHandler, captureHandler, parseForm} from './server.mjs';
+import {existsSync, mkdtempSync, readdirSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {audioHandler, captureHandler, clearSpool, parseForm} from './server.mjs';
 import {M4A, captureForm, fixture} from './fixture.mjs';
 
 async function serve(handler, run) {
@@ -127,4 +130,90 @@ test('capture listener accepts Shortcuts uploads, explains each rejection, and l
     assert.deepEqual([response.status, (await response.json()).message], [503, 'Mini unavailable: try again soon']);
     assert.deepEqual([brokenLogs[0].reason, brokenLogs[0].detail], ['unavailable', 'disk full']);
   });
+});
+
+// Raw upload helper: sends a multipart body in pieces so a test controls pacing and aborts.
+const spoolDir = () => mkdtempSync(join(tmpdir(), 'voice-spool-'));
+const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+function rawUpload(base, body, type, {pieces = 1, gap = 0, stall = false, abort = false} = {}) {
+  return new Promise((resolve, reject) => {
+    const request = http.request(`${base}/capture`, {method: 'POST', headers: {'content-type': type, 'content-length': body.length + (stall ? 1000 : 0)}}, async (response) => {
+      resolve([response.statusCode, JSON.parse(await new Promise(done => { let text = ''; response.on('data', c => { text += c; }).on('end', () => done(text)); }))]);
+    });
+    request.on('error', () => resolve(['closed']));
+    (async () => {
+      const size = Math.ceil(body.length / pieces);
+      for (let at = 0; at < body.length; at += size) { request.write(body.subarray(at, at + size)); if (gap) await wait(gap); }
+      if (abort) request.destroy(); else if (!stall) request.end();
+    })().catch(reject);
+  });
+}
+const form = async () => { const request = new Request('http://x/', {method: 'POST', body: captureForm()}); return [Buffer.from(await request.arrayBuffer()), request.headers.get('content-type')]; };
+
+test('a slow upload that never goes idle is accepted, however long it takes', async () => {
+  const {intake} = fixture(); const dir = spoolDir(); const logs = [];
+  const [body, type] = await form();
+  await serve(captureHandler(intake, {idleMs: 80, spoolDir: dir, log: (entry) => logs.push(entry)}), async (base) => {
+    const started = Date.now();
+    const [status, reply] = await rawUpload(base, body, type, {pieces: 12, gap: 40});
+    assert.ok(Date.now() - started > 3 * 80, 'total time is several idle windows');
+    assert.deepEqual([status, reply.status], [202, 'accepted']);
+    await intake.serial;
+  });
+  assert.deepEqual([logs, readdirSync(dir)], [[], []]);
+});
+
+test('a stalled upload is cut as idle_timeout with its elapsed time and bytes, and leaves no spool file', async () => {
+  const {intake} = fixture(); const dir = spoolDir(); const logs = [];
+  const [body, type] = await form();
+  await serve(captureHandler(intake, {idleMs: 60, spoolDir: dir, log: (entry) => logs.push(entry)}), async (base) => {
+    assert.deepEqual(await rawUpload(base, body, type, {stall: true}), ['closed']);
+    await wait(30);
+  });
+  assert.equal(logs.length, 1);
+  assert.deepEqual([logs[0].event, logs[0].reason, logs[0].status, logs[0].receivedBytes], ['capture_rejected', 'idle_timeout', 408, body.length]);
+  assert.ok(logs[0].elapsedMs >= 50 && logs[0].elapsedMs < 1000, `elapsedMs ${logs[0].elapsedMs}`);
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test('a client abort is logged as aborted and leaves no spool file', async () => {
+  const {intake} = fixture(); const dir = spoolDir(); const logs = [];
+  const [body, type] = await form();
+  await serve(captureHandler(intake, {idleMs: 5000, spoolDir: dir, log: (entry) => logs.push(entry)}), async (base) => {
+    await rawUpload(base, body, type, {pieces: 4, gap: 10, stall: true, abort: true});
+    await wait(50);
+  });
+  assert.deepEqual([logs.length, logs[0].reason, logs[0].receivedBytes > 0], [1, 'aborted', true]);
+  assert.equal(typeof logs[0].elapsedMs, 'number');
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test('an oversize upload answers 413 and leaves no spool file', async () => {
+  const {intake} = fixture(); const dir = spoolDir(); const logs = [];
+  await serve(captureHandler(intake, {maxBytes: 4096, spoolDir: dir, log: (entry) => logs.push(entry)}), async (base) => {
+    const response = await fetch(`${base}/capture`, {method: 'POST', body: captureForm({audio: Buffer.alloc(200 * 1024, 1)})});
+    assert.equal(response.status, 413);
+  });
+  assert.deepEqual([logs[0].reason, logs[0].receivedBytes > 4096], ['oversized', true]);
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test('a spooled upload gives intake.accept the same form as parsing the body directly, and startup clears stale spool files', async () => {
+  const {intake} = fixture(); const dir = spoolDir();
+  const [body, type] = await form();
+  let seen;
+  intake.accept = async (value) => { seen = value; assert.deepEqual(readdirSync(dir), [], 'spool file is gone before intake runs'); return {status: 'accepted', captureId: 'c1', shortcutVersion: 5}; };
+  await serve(captureHandler(intake, {spoolDir: dir, log: () => {}}), async (base) => {
+    assert.equal((await rawUpload(base, body, type, {pieces: 3}))[0], 202);
+  });
+  const direct = parseForm(body, type);
+  assert.deepEqual([...seen.keys()], [...direct.keys()]);
+  for (const key of direct.keys()) {
+    const [a, b] = [seen.get(key), direct.get(key)];
+    assert.deepEqual(a instanceof File ? [a.name, a.type, Buffer.from(await a.arrayBuffer())] : a, b instanceof File ? [b.name, b.type, Buffer.from(await b.arrayBuffer())] : b, key);
+  }
+  const stale = ['upload-0b7c1c0e-3c2a-4a3e-9d2b-5a1d7e9f0a11.part', 'keep.txt'];
+  for (const name of stale) writeFileSync(join(dir, name), 'x');
+  await clearSpool(dir);
+  assert.deepEqual([existsSync(join(dir, stale[0])), existsSync(join(dir, stale[1]))], [false, true]);
 });

@@ -2,6 +2,8 @@ import http from 'node:http';
 import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {createReadStream, readFileSync} from 'node:fs';
+import {mkdir, open, readFile, readdir, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {SlackPoster, Store, VoiceIntake, audioGuard, ollamaFormatter, ollamaSummarizer, sentMessage} from './intake.mjs';
@@ -18,7 +20,7 @@ const MESSAGES = {
   empty_file: 'Not sent: file was empty', file_not_file: 'Not sent: file was not attached', unsupported_file: 'Not sent: only photos and PDFs are accepted',
   invalid_url: 'Not sent: link unreadable', invalid_note: 'Not sent: note unreadable', note_too_long: 'Not sent: note too long',
   silent_audio: 'Recording was silent: check the Mac\'s input device in System Settings → Sound', too_short: 'Recording was too short',
-  form_required: 'Not sent: upload unreadable', invalid_form: 'Not sent: upload unreadable', unavailable: 'Mini unavailable: try again soon',
+  form_required: 'Not sent: upload unreadable', invalid_form: 'Not sent: upload unreadable', unavailable: 'Mini unavailable: try again soon', idle_timeout: 'Not sent: upload stalled', aborted: 'Not sent: upload interrupted',
 };
 
 function send(response, status, value) {
@@ -77,29 +79,65 @@ export function parseForm(body, type = '') {
   return form;
 }
 
+// Uploads are spooled to <spoolDir>/upload-<id>.part, so memory never holds the body twice.
+const SPOOL = /^upload-[0-9a-f-]{36}\.part$/;
+const MAX_UPLOAD_MS = 30 * 60 * 1000;
+
+// Removes spool files a crash left behind. Call once at startup, before listening.
+export async function clearSpool(dir) {
+  await mkdir(dir, {recursive: true, mode: 0o700});
+  await Promise.all((await readdir(dir)).filter(name => SPOOL.test(name)).map(name => rm(join(dir, name), {force: true})));
+}
+
 // Capture listener: the only target of the edge tunnel, which enforces the
 // Cloudflare Access service token before a request reaches loopback. Every
-// rejection is logged with its reason and request framing, never the body or
-// the Access headers.
-export function captureHandler(intake, {maxBytes = 50 * 1024 * 1024, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
+// rejection is logged with its reason, request framing, elapsed time, and bytes
+// received, never the body or the Access headers. A body may take as long as it
+// likes while bytes keep arriving; it is cut only after idleMs without any.
+export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60000, spoolDir = join(tmpdir(), 'voice-intake-spool'),
+  log = (entry) => console.error(JSON.stringify(entry))} = {}) {
   return async (request, response) => {
     const requestId = randomUUID();
-    const fail = (status, reason, detail) => {
+    const started = Date.now();
+    let received = 0;
+    const path = join(spoolDir, `upload-${requestId}.part`);
+    let file, idle = false, timer;
+    const cleanup = async () => { clearTimeout(timer); await file?.close().catch(() => {}); file = undefined; await rm(path, {force: true}).catch(() => {}); };
+    // The spool file is gone before the device hears the rejection.
+    const fail = async (status, reason, detail) => {
+      await cleanup();
       log({at: new Date().toISOString(), event: 'capture_rejected', requestId, status, reason, contentType: request.headers['content-type'] ?? null,
-        contentLength: request.headers['content-length'] ?? null, ...(detail ? {detail} : {})});
+        contentLength: request.headers['content-length'] ?? null, elapsedMs: Date.now() - started, receivedBytes: received, ...(detail ? {detail} : {})});
       send(response, status, {error: reason, requestId, message: MESSAGES[reason] ?? 'Not sent: bad request'});
     };
     try {
       if (request.method === 'GET' && request.url === '/health') return health(intake, response);
       if (request.method !== 'POST' || request.url !== '/capture') return send(response, 404, {error: 'not_found'});
-      const chunks = []; let size = 0;
+      await mkdir(spoolDir, {recursive: true, mode: 0o700});
+      file = await open(path, 'wx', 0o600);
+      const arm = () => { timer = setTimeout(() => { idle = true; request.destroy(); }, idleMs); };
+      arm();
       // Multipart framing adds a little to the payload limit.
-      for await (const chunk of request) { size += chunk.length; if (size > maxBytes + 64 * 1024) return fail(413, 'oversized'); chunks.push(chunk); }
-      const result = await intake.accept(parseForm(Buffer.concat(chunks), request.headers['content-type']));
+      for await (const chunk of request) {
+        clearTimeout(timer);
+        received += chunk.length;
+        if (received > maxBytes + 64 * 1024) return await fail(413, 'oversized');
+        await file.write(chunk);
+        arm();
+      }
+      clearTimeout(timer);
+      await file.close(); file = undefined;
+      const body = await readFile(path);
+      await rm(path, {force: true});
+      const result = await intake.accept(parseForm(body, request.headers['content-type']));
       intake.drain();
       return send(response, result.status === 'accepted' ? 202 : 200, {...result, requestId, message: sentMessage(result)});
     } catch (error) {
-      return error.status ? fail(error.status, error.message) : fail(503, 'unavailable', error.message);
+      if (idle) return await fail(408, 'idle_timeout');
+      if (request.aborted || error.code === 'ECONNRESET') return await fail(499, 'aborted');
+      return error.status ? await fail(error.status, error.message) : await fail(503, 'unavailable', error.message);
+    } finally {
+      await cleanup();
     }
   };
 }
@@ -156,7 +194,11 @@ if (isMainModule(import.meta.url, process.argv[1])) {
     evidenceRoot: config.evidenceRoot ?? join(data, 'evidence/voice/captures'),
     transcribe: whisperCppTranscriber(config.transcriber), summarize: ollamaSummarizer(config.summary), format: ollamaFormatter(config.summary), guard: audioGuard(config.audioGuard)});
   const tick = async () => { try { await slack.verify(); intake.ready = true; await intake.drain(); } catch { intake.ready = false; } };
-  const capture = http.createServer({requestTimeout: 120000}, captureHandler(intake, {maxBytes: config.maxBytes}));
+  const spoolDir = config.spoolDir ?? join(stateDir, 'spool');
+  await clearSpool(spoolDir);
+  // The handler enforces the idle limit; requestTimeout is only a backstop on total upload time.
+  const capture = http.createServer({headersTimeout: 30000, requestTimeout: MAX_UPLOAD_MS},
+    captureHandler(intake, {maxBytes: config.maxBytes, idleMs: config.idleTimeoutMs, spoolDir}));
   const audio = http.createServer({requestTimeout: 30000}, audioHandler(intake));
   capture.listen(Number(config.capturePort ?? 8800), '127.0.0.1');
   audio.listen(Number(config.audioPort ?? 8801), '127.0.0.1', () => {
