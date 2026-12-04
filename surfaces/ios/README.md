@@ -19,6 +19,10 @@ A thin native shell for the phone: capture, a glance, and the open-thread list. 
 - `Config`: build settings. `Instance.xcconfig` is the instance's and is not in source control.
 - `Package.swift`: lets the first three folders build on macOS as a check. The app itself is built from `project.yml`, which also defines the Watch app and complication from `../watch`.
 
+## Enroll a device
+
+Each device has its own Cloudflare Access service token, created by hand and named for the device (`iphone`, `ipad`). Open `/enroll/` on the private domain (`surfaces/domain/enroll`), enter the token's Client ID and secret, and scan the code it draws from the app's Device screen. The page draws the code in the browser and sends and stores nothing; a Content-Security-Policy forbids any other request, and it clears after 90 seconds. For a device with no camera to hand, paste the code text instead. The Apple Watch uses its iPhone's credential. A code is accepted only for the build's own capture host, and the app keeps it in the Keychain, on that device only. Removing it in the app forgets it locally; revoking it is deleting the token in Cloudflare.
+
 ## How a capture travels
 
 A voice note is saved on the phone from its first second. Before the screen shows "recording", a manifest with the capture's identity (time, device, build, context) is committed in `recordings/` in the App Group container; the audio is then written beside it as it arrives, as PCM in a CAF file that is valid at every moment and flushed to storage about once a second. The directory is excluded from device backups and stays writable while the phone is locked. Locking the phone or leaving the app does not stop recording. A call, another app taking the microphone, a microphone change, low storage, or a failed write ends the recording as interrupted, keeping everything up to that point; it never resumes silently. If the app is killed, the next launch recovers the recording as interrupted at its real duration.

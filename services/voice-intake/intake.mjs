@@ -311,20 +311,20 @@ export class Store {
         state TEXT NOT NULL, reason TEXT, attempts INTEGER NOT NULL DEFAULT 0,
         transcript TEXT, summary TEXT, channel_id TEXT, root_ts TEXT, transcript_ts TEXT, session_key TEXT, run_id TEXT,
         latitude REAL, longitude REAL, location_label TEXT, shortcut_version INTEGER,
-        note TEXT, url TEXT, file_name TEXT, context TEXT, client TEXT);`);
+        note TEXT, url TEXT, file_name TEXT, context TEXT, client TEXT, token_id TEXT);`);
     // A ledger created before location, versioning or item captures existed gains the columns in place.
     const columns = new Set(this.db.prepare('PRAGMA table_info(voice_captures)').all().map(c => c.name));
     for (const [name, type] of [['latitude', 'REAL'], ['longitude', 'REAL'], ['location_label', 'TEXT'], ['shortcut_version', 'INTEGER'],
-      ['note', 'TEXT'], ['url', 'TEXT'], ['file_name', 'TEXT'], ['context', 'TEXT'], ['client', 'TEXT']]) if (!columns.has(name)) this.db.exec(`ALTER TABLE voice_captures ADD COLUMN ${name} ${type}`);
+      ['note', 'TEXT'], ['url', 'TEXT'], ['file_name', 'TEXT'], ['context', 'TEXT'], ['client', 'TEXT'], ['token_id', 'TEXT']]) if (!columns.has(name)) this.db.exec(`ALTER TABLE voice_captures ADD COLUMN ${name} ${type}`);
   }
   insert(capture, evidencePath) {
     const now = new Date().toISOString();
     return this.db.prepare(`INSERT OR IGNORE INTO voice_captures (id, kind, device_name, device_model, captured_at, received_at, updated_at,
-      evidence_path, media_type, bytes, sha256, state, latitude, longitude, location_label, shortcut_version, note, url, file_name, context, client)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      evidence_path, media_type, bytes, sha256, state, latitude, longitude, location_label, shortcut_version, note, url, file_name, context, client, token_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(capture.id, capture.kind, capture.deviceName, capture.deviceModel, capture.capturedAt, now, now,
         evidencePath, capture.mediaType, capture.bytes.length, capture.sha256, capture.latitude ?? null, capture.longitude ?? null, capture.locationLabel ?? null, capture.shortcutVersion ?? null,
-        capture.note ?? null, capture.url ?? null, capture.fileName ?? null, capture.context ?? null, capture.client ?? null).changes === 1;
+        capture.note ?? null, capture.url ?? null, capture.fileName ?? null, capture.context ?? null, capture.client ?? null, capture.tokenId ?? null).changes === 1;
   }
   get(id) { return this.db.prepare('SELECT * FROM voice_captures WHERE id=?').get(id); }
   update(id, fields) {
@@ -388,8 +388,9 @@ export class VoiceIntake {
 
   // Evidence is written before the row exists, create-only. A crash between the two
   // writes leaves identical bytes that the retried upload finds and keeps.
-  async accept(form) {
-    const capture = await normalizeCapture(form, {maxBytes: this.config.maxBytes ?? 50 * 1024 * 1024, now: this.now(), guard: this.guard});
+  // `tokenId` is the Access service token the edge admitted the request under, if any; it is recorded, never used to decide anything.
+  async accept(form, {tokenId = null} = {}) {
+    const capture = {...await normalizeCapture(form, {maxBytes: this.config.maxBytes ?? 50 * 1024 * 1024, now: this.now(), guard: this.guard}), tokenId};
     const result = (status) => ({status, captureId: capture.id, shortcutVersion: capture.shortcutVersion, ...(capture.client ? {client: capture.client} : {})});
     if (this.store.get(capture.id)) return result('duplicate');
     const day = capture.capturedAt.slice(0, 10).split('-');
@@ -402,7 +403,7 @@ export class VoiceIntake {
     if (!existsSync(meta)) writeFileSync(meta, JSON.stringify({schemaVersion: 1, captureId: capture.id, kind: capture.kind,
       deviceName: capture.deviceName, deviceModel: capture.deviceModel, capturedAt: capture.capturedAt, receivedAt: this.now().toISOString(),
       mediaType: capture.mediaType, bytes: capture.bytes.length, sha256: capture.sha256, shortcutVersion: capture.shortcutVersion, location: location(capture),
-      note: capture.note, url: capture.url, fileName: capture.fileName, context: capture.context, client: capture.client}, null, 2), {mode: 0o600, flag: 'wx'});
+      note: capture.note, url: capture.url, fileName: capture.fileName, context: capture.context, client: capture.client, tokenId: capture.tokenId}, null, 2), {mode: 0o600, flag: 'wx'});
     return result(this.store.insert(capture, path) ? 'accepted' : 'duplicate');
   }
 

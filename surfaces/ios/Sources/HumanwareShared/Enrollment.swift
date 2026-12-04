@@ -1,8 +1,8 @@
 import Foundation
 
 /// What the enrollment code shown on the private domain carries: this device's
-/// own capture credential. PROVISIONAL: the format follows the per-device
-/// credential proposal and changes with it; nothing has been provisioned.
+/// own capture credential. The page that draws it is `surfaces/domain/enroll`,
+/// and its tests pin the same keys and limits; no credential has been issued.
 ///
 /// The code is a JSON object, as text in a QR code:
 /// `{"v":1,"host":"intake.example.com","device":"iphone","clientId":"…","clientSecret":"…"}`

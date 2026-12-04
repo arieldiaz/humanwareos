@@ -34,6 +34,18 @@ function health(intake, response) {
   return send(response, value.ok ? 200 : 503, value);
 }
 
+// The Access service token an admitted request used. The edge validates the
+// signed token before forwarding (the tunnel requires it for this hostname), so
+// this only reads its `common_name`, which for a service token is its client ID.
+// A missing, unreadable or odd value is null and never refuses a capture: a
+// Shortcut or app may arrive by a route with no token.
+export function accessTokenId(header) {
+  try {
+    const claims = JSON.parse(Buffer.from(String(header).split('.')[1], 'base64url').toString('utf8'));
+    return typeof claims.common_name === 'string' && /^[A-Za-z0-9._-]{1,200}$/.test(claims.common_name) ? claims.common_name : null;
+  } catch { return null; }
+}
+
 const reject = (status, reason) => Object.assign(new Error(reason), {status});
 const params = (value) => Object.fromEntries([...value.matchAll(/;\s*([^=;\s]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/g)]
   .map(([, key, quoted, bare]) => [key.toLowerCase(), quoted != null ? quoted.replace(/\\(.)/g, '$1') : bare.trim()]));
@@ -129,7 +141,7 @@ export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60
       await file.close(); file = undefined;
       const body = await readFile(path);
       await rm(path, {force: true});
-      const result = await intake.accept(parseForm(body, request.headers['content-type']));
+      const result = await intake.accept(parseForm(body, request.headers['content-type']), {tokenId: accessTokenId(request.headers['cf-access-jwt-assertion'])});
       intake.drain();
       return send(response, result.status === 'accepted' ? 202 : 200, {...result, requestId, message: sentMessage(result)});
     } catch (error) {
