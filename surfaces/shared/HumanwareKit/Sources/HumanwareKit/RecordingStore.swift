@@ -63,15 +63,28 @@ public struct RecordingManifest: Codable, Sendable, Equatable, Identifiable {
 /// The persistent recordings directory: one manifest (`<key>.json`), the audio
 /// as it was captured (`<key>.caf`, see `RecordingFile`), and, once stopped,
 /// the media that is sent (`<key>.m4a`). A recording leaves this directory
-/// only by being adopted into the capture queue, which then owns the same
-/// file, or by the owner deleting it.
+/// only by being handed to its custodian (the capture queue on the phone, the
+/// outbox to the phone on the Watch), which then owns the same file, or by
+/// the owner deleting it.
 public actor RecordingStore {
     public typealias FreeSpace = @Sendable () -> Int64?
 
+    #if os(watchOS)
+    // The Watch records one microphone as mono PCM, about 5.8 MB a minute at
+    // 48 kHz (half of stereo), and has little storage. The floor keeps room to
+    // encode a full hour to the sent M4A (about 52 MB) beside its PCM; starting
+    // needs about 13 more minutes of mono PCM above it, so a refused start
+    // means the Watch really is nearly full.
+    /// Refuse to start below this much free storage.
+    public static let minimumFreeToStart: Int64 = 150_000_000
+    /// Stop a recording cleanly below this much free storage.
+    public static let minimumFreeWhileRecording: Int64 = 75_000_000
+    #else
     /// Refuse to start below this much free storage.
     public static let minimumFreeToStart: Int64 = 200_000_000
     /// Stop a recording cleanly below this much free storage.
     public static let minimumFreeWhileRecording: Int64 = 100_000_000
+    #endif
 
     public nonisolated let directory: URL
     private nonisolated let freeSpace: FreeSpace
@@ -168,12 +181,12 @@ public actor RecordingStore {
 
     // MARK: - Recovery and hand-over
 
-    /// Reconciles the directory with the queue and hands every finished
+    /// Reconciles the directory with the custodian and hands every finished
     /// recording to it. Run at launch, after a recording ends, and whenever
-    /// the app comes forward. Nothing with audio is deleted unless the queue
-    /// already holds it.
+    /// the app comes forward. Nothing with audio is deleted unless the
+    /// custodian already holds it.
     ///
-    /// - A key the queue already holds: leftovers here are removed.
+    /// - A key the custodian already holds: leftovers here are removed.
     /// - Audio with no manifest (or an unreadable one): a manifest is rebuilt
     ///   from the file name, marked interrupted.
     /// - A manifest still preparing or recording that this process is not
@@ -181,29 +194,29 @@ public actor RecordingStore {
     ///   duration on disk.
     /// - A manifest with no audio: removed if it never started, otherwise kept
     ///   with a problem so the owner sees it.
-    /// - Saved and interrupted recordings are encoded once and adopted.
+    /// - Saved and interrupted recordings are encoded once and handed over.
     ///
     /// Returns what is left here afterwards.
     @discardableResult
-    public func reconcile(into queue: CaptureQueue, device: CaptureDevice, client: String) async -> [RecordingManifest] {
+    public func reconcile(into custodian: any RecordingCustodian, device: CaptureDevice, client: String) async -> [RecordingManifest] {
         guard !reconciling else { return list() }
         reconciling = true
         defer { reconciling = false }
         sweepTemporaryFiles()
         for key in keys() {
-            guard let manifest = await recover(key, queue: queue, device: device, client: client),
+            guard let manifest = await recover(key, custodian: custodian, device: device, client: client),
                   manifest.state == .saved || manifest.state == .interrupted, !active.contains(manifest.id),
                   FileManager.default.fileExists(atPath: mediaURL(key).path)
                     || FileManager.default.fileExists(atPath: audioURL(key).path)
             else { continue }
-            await handOver(manifest, to: queue)
+            await handOver(manifest, to: custodian)
         }
         return list()
     }
 
-    private func recover(_ key: String, queue: CaptureQueue, device: CaptureDevice, client: String) async -> RecordingManifest? {
+    private func recover(_ key: String, custodian: any RecordingCustodian, device: CaptureDevice, client: String) async -> RecordingManifest? {
         let fm = FileManager.default
-        if await queue.holds(sequenceKey: key) {
+        if await custodian.holds(sequenceKey: key) {
             try? remove(key)
             return nil
         }
@@ -240,9 +253,9 @@ public actor RecordingStore {
         return manifest
     }
 
-    /// Encodes once (the M4A is kept, so a retry never re-encodes), adopts into
-    /// the queue, then removes the copies here, manifest last.
-    private func handOver(_ manifest: RecordingManifest, to queue: CaptureQueue) async {
+    /// Encodes once (the M4A is kept, so a retry never re-encodes), hands it
+    /// to the custodian, then removes the copies here, manifest last.
+    private func handOver(_ manifest: RecordingManifest, to custodian: any RecordingCustodian) async {
         let key = manifest.identity.sequenceKey
         let source = audioURL(key), media = mediaURL(key)
         do {
@@ -250,9 +263,7 @@ public actor RecordingStore {
                 // Off this actor, so a long encode never delays starting the next recording.
                 _ = try await Task.detached(priority: .utility) { try UploadEncoder.encode(source, to: media) }.value
             }
-            try await queue.adopt(manifest.identity, media: media,
-                                  recording: RecordingSummary(duration: manifest.duration, interruption: manifest.interruption),
-                                  location: manifest.location)
+            try await custodian.takeCustody(of: manifest, media: media)
             try? remove(key)
         } catch {
             try? change(manifest.id) { $0.problem = error.localizedDescription }
@@ -327,6 +338,17 @@ public actor RecordingStore {
 public enum RecordingStoreError: Error, Sendable, Equatable, LocalizedError {
     case lowStorage
     public var errorDescription: String? { "This device is almost out of storage, so recording did not start." }
+}
+
+/// Takes finished recordings from a `RecordingStore`: on the phone the capture
+/// queue, on the Watch the outbox to the phone.
+public protocol RecordingCustodian: Sendable {
+    /// Whether this recording was already taken; the store then removes its leftovers.
+    func holds(sequenceKey: String) async -> Bool
+    /// Takes the finished media durably, by hard link, never through memory.
+    /// When this returns the store removes its copies; if it throws, the store
+    /// keeps them and tries again later. Taking the same recording twice is a no-op.
+    func takeCustody(of recording: RecordingManifest, media: URL) async throws
 }
 
 /// What the queue keeps about a recording, for display only; never sent.

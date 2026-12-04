@@ -14,6 +14,8 @@ import Observation
 /// Uses only AVFAudio API available on iOS, watchOS and macOS. On iOS the app
 /// declares the `audio` background mode, so locking or leaving the app does
 /// not stop the session; that is compiled here, and proven only on a device.
+/// On the Watch, which has one microphone, the recording is mono PCM: half the
+/// storage of stereo and nothing lost, since the sent file is upmixed to stereo.
 @MainActor @Observable
 public final class VoiceRecorder {
     public enum Failure: Error, Equatable, LocalizedError {
@@ -43,6 +45,12 @@ public final class VoiceRecorder {
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
 
+    #if os(watchOS)
+    static let maximumChannels = 1
+    #else
+    static let maximumChannels = 2
+    #endif
+
     public init(store: RecordingStore) { self.store = store }
 
     public var isRecording: Bool { current != nil }
@@ -68,7 +76,8 @@ public final class VoiceRecorder {
         }
         let file: RecordingFile
         do {
-            file = try await store.begin(identity, sampleRate: format.sampleRate, channels: Int(format.channelCount))
+            file = try await store.begin(identity, sampleRate: format.sampleRate,
+                                         channels: min(Int(format.channelCount), Self.maximumChannels))
         } catch {
             Self.deactivateSession()
             throw error as? RecordingStoreError == .lowStorage ? Failure.lowStorage : Failure.couldNotStart(error.localizedDescription)
