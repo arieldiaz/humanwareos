@@ -28,10 +28,9 @@ public struct RootView: View {
             if requested { tab = .capture }
         }
         .onChange(of: phase, initial: true) { _, phase in
-            // Coming forward is the moment to send what the share sheet or an intent queued.
+            // Coming forward is the moment to hand over recordings and send what the share sheet or an intent queued.
             guard phase == .active else { return }
-            center.send()
-            Task { await center.refresh() }
+            center.handOverRecordings()
         }
     }
 }

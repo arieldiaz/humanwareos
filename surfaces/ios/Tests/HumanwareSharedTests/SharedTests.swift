@@ -102,6 +102,11 @@ private func info(_ overrides: [String: Any] = [:], remove: [String] = []) -> [S
     #expect(result.stopped == .unauthorized, "with no credential nothing is sent and nothing is lost")
     #expect(try await environment.queue.pending().count == 1)
     #expect(environment.threadCache.lastPathComponent == "threads.json")
+    #expect(environment.recordings.directory == container.appendingPathComponent("recordings", isDirectory: true))
+    let identity = environment.newRecording(context: "life")
+    #expect(identity.device == CaptureDevice(name: "Test iPhone", model: "iPhone") && identity.client == "ios/1.2 (34)")
+    #expect(identity.context == "life")
+    #expect(await environment.reconcileRecordings().isEmpty)
 }
 
 @Test @MainActor func aSharedSheetLoadsFilesLinksAndTextAndCountsWhatItCannotSend() async throws {
