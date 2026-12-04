@@ -9,7 +9,7 @@ import Foundation
 public final class SyntheticTone {
     public static let sampleRate = 44_100.0
     public static let framesPerSecond = 44_100
-    public static let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
+    public static var format: AVAudioFormat { AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)! }
 
     /// One second of each of the 16 tones, as the microphone delivers audio:
     /// 32-bit float, one buffer per channel.
