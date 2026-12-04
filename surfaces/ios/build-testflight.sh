@@ -1,9 +1,10 @@
 #!/bin/sh
 # Archives the iOS app and uploads it to TestFlight internal testing.
 #
-# NEVER RUN. Written on a machine without Xcode from Apple's documentation; the
-# xcodebuild authentication and export options below were not confirmed against
-# a readable Apple page. Correct it on the first real build and remove this notice.
+# NEVER RUN: it needs the App Store Connect app record and API key, which do not
+# exist yet. The project it archives is built by build-simulator.sh; the
+# authentication and export options below are not yet proven. Correct them on the
+# first real upload and remove this notice.
 #
 # Usage: build-testflight.sh <instance xcconfig> [icon source PNG]
 # Needs Xcode (selected with xcode-select) and XcodeGen. The App Store Connect

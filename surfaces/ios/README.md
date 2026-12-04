@@ -2,15 +2,11 @@
 
 A thin native shell for the phone: capture, a glance, and the open-thread list. It is a client of capture intake ([docs/voice-channel.md](../../docs/voice-channel.md)) and of the thread list in [services/ingest](../../services/ingest). It holds no memory, rules or agent logic; it queues for delivery and caches for display.
 
-## Status: not yet built for iOS
+## Status: builds for the simulator, never run on a device
 
-This was written on a machine without Xcode. What has and has not been checked:
-
-- **Compiled and tested on macOS:** `Sources/HumanwareShared` (configuration, Keychain credential, enrollment code, share-sheet items) and the shared package [`../shared/HumanwareKit`](../shared/HumanwareKit) (capture client, durable offline queue, thread feed). CI runs both test suites.
-- **Compiled on macOS, never run:** `Sources/HumanwareApp` (screens, recorder, stores, the capture intent) and `ShareExtension/ShareView.swift`. Code inside `#if os(iOS)` in those folders has not been compiled at all.
-- **Never compiled:** `App/`, `Widgets/`, `ShareExtension/ShareViewController.swift`, `project.yml`, and `build-testflight.sh`. Each says so at its top. Nothing has run on a device.
-
-Remove each notice when that part has built and been checked on a phone.
+- **Built with Xcode 27.2:** the app, the widget extension and the share extension, for the iPhone simulator and for the iPhoneOS SDK (unsigned), from the project XcodeGen generates. The app launched in the iPhone 18 Pro simulator and showed the Capture screen with the Inbox, Life and Works switch.
+- **Tested:** `Sources/HumanwareShared` and `surfaces/shared/HumanwareKit` have unit tests, which CI runs on macOS.
+- **Not done:** nothing here has run on a device, so the Action button, the Lock Screen control, Siri, recording, location, the camera, the share sheet and the Keychain on a real phone are unproven. A recording, a photo, an enrollment scan and a delivery to the edge have not been exercised in the simulator either. `build-testflight.sh` has never run: it needs the App Store Connect app record and API key.
 
 ## Layout
 
@@ -39,6 +35,14 @@ surfaces/shared/swift-test.sh surfaces/shared/HumanwareKit
 surfaces/shared/swift-test.sh surfaces/ios
 ```
 
-## Build (untested)
+## Build
 
-Needs Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen). `build-testflight.sh` generates the project, archives, and uploads to TestFlight internal testing with an App Store Connect API key taken from the environment. The first real build should also compare `StartCaptureIntent`, which opens the app, with a recording intent that stays in the background (`AudioRecordingIntent` with a Live Activity).
+Needs Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+
+```sh
+surfaces/ios/build-simulator.sh <instance xcconfig> "iPhone 18 Pro"
+```
+
+builds for the simulator, ad-hoc signed so the App Group entitlement is present, and installs and launches the app. Omit the simulator name to build only. Without the entitlements the app starts on a "not configured" screen.
+
+`build-testflight.sh` generates the project, archives, and uploads to TestFlight internal testing with an App Store Connect API key taken from the environment. Compare `StartCaptureIntent`, which opens the app, with a recording intent that stays in the background (`AudioRecordingIntent` with a Live Activity) on a device. The app icon is not in source control; the build script generates it from the instance's source image, so a simulator build shows the missing-icon warning.

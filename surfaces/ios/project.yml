@@ -1,6 +1,5 @@
-# XcodeGen definition of the iOS app. NOT YET GENERATED OR BUILT: it was written
-# on a machine without Xcode. Expect to correct it on the first real build, and
-# remove this notice when a build has succeeded. See README.md.
+# XcodeGen definition of the iOS app. Generates a project that builds the app,
+# widgets and share extension for the simulator and the iPhoneOS SDK. See README.md.
 name: Humanware
 options:
   deploymentTarget:
@@ -21,7 +20,7 @@ settings:
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
     GENERATE_INFOPLIST_FILE: false
-    TARGETED_DEVICE_FAMILY: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
 targets:
   Humanware:
     type: application
