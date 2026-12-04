@@ -9,6 +9,10 @@ import WatchKit
 /// sends it to the phone and keeps the original until the phone confirms it.
 @MainActor @Observable
 final class WatchCaptureCenter {
+    /// One per app process: the app's screen, the record intent and the
+    /// WatchConnectivity background task all reach the same recorder and outbox.
+    static let shared = WatchCaptureCenter()
+
     struct Row: Identifiable, Equatable {
         let id: String
         let capturedAt: Date?
@@ -34,8 +38,12 @@ final class WatchCaptureCenter {
     @ObservationIgnored private var handingOver = false
     @ObservationIgnored private var handOverAgain = false
     @ObservationIgnored private var starting = false
+    /// A recording asked for by the complication or the intent, started once the app is on screen.
+    @ObservationIgnored private var recordPending = false
+    /// Events from the phone applied so far, compared with those the link received.
+    @ObservationIgnored private var applied = 0
 
-    init() {
+    private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Humanware", isDirectory: true)
         recordings = RecordingStore(directory: base.appendingPathComponent("recordings", isDirectory: true))
@@ -54,6 +62,7 @@ final class WatchCaptureCenter {
                 case .connected: await outbox.send()
                 }
                 await self?.refresh()
+                self?.applied += 1
             }
         }
         link.activate()
@@ -79,10 +88,30 @@ final class WatchCaptureCenter {
         }
     }
 
-    /// The complication was tapped.
+    /// The complication was tapped or the intent ran. The microphone starts
+    /// only with the app on screen, so a request that arrives before then waits for it.
     func recordRequested() {
         guard !recorder.isRecording else { return }
+        recordPending = true
+        startRequestedRecording()
+    }
+
+    /// Starts a requested recording if the app is on screen.
+    func startRequestedRecording() {
+        guard recordPending, WKApplication.shared().applicationState == .active else { return }
+        recordPending = false
+        guard !recorder.isRecording else { return }
         Task { await toggle() }
+    }
+
+    /// For a WatchConnectivity background wake: returns once the session is
+    /// activated, holds nothing more for this app, and every event it
+    /// delivered has been applied, or after 20 seconds.
+    func settle() async {
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline, !(link.isSettled && applied >= link.received) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     // MARK: Hand-over

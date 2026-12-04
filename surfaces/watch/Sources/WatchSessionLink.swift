@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import HumanwareKit
 import WatchConnectivity
 
@@ -17,6 +18,20 @@ final class WatchSessionLink: NSObject, WCSessionDelegate, WatchFileLink, Sendab
 
     let events: AsyncStream<Event>
     private let continuation: AsyncStream<Event>.Continuation
+    private let count = Mutex(0)
+
+    /// Events delivered to the stream so far.
+    var received: Int { count.withLock { $0 } }
+
+    /// Activated, with nothing more waiting for this app.
+    var isSettled: Bool {
+        WCSession.default.activationState == .activated && !WCSession.default.hasContentPending
+    }
+
+    private func yield(_ event: Event) {
+        count.withLock { $0 += 1 }
+        continuation.yield(event)
+    }
 
     override init() {
         (events, continuation) = AsyncStream.makeStream(of: Event.self)
@@ -45,18 +60,18 @@ final class WatchSessionLink: NSObject, WCSessionDelegate, WatchFileLink, Sendab
     // MARK: WCSessionDelegate
 
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: (any Error)?) {
-        if activationState == .activated { continuation.yield(.connected) }
+        if activationState == .activated { yield(.connected) }
     }
 
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-        if let receipt = WatchReceipt(userInfo: userInfo) { continuation.yield(.receipt(receipt)) }
+        if let receipt = WatchReceipt(userInfo: userInfo) { yield(.receipt(receipt)) }
     }
 
     func sessionReachabilityDidChange(_ session: WCSession) {
-        if session.isReachable { continuation.yield(.connected) }
+        if session.isReachable { yield(.connected) }
     }
 
     func sessionCompanionAppInstalledDidChange(_ session: WCSession) {
-        if session.isCompanionAppInstalled { continuation.yield(.connected) }
+        if session.isCompanionAppInstalled { yield(.connected) }
     }
 }
