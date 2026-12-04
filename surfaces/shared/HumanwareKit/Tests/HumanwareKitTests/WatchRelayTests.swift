@@ -42,7 +42,11 @@ actor FakeWatchConnectivity: WatchFileLink, WatchReceiptLink {
 
     func outstanding() -> Set<String> { Set(files.map(\.transfer.identity.sequenceKey)) }
 
-    func send(_ receipt: WatchReceipt) { receipts.append(receipt) }
+    func send(_ receipt: WatchReceipt) -> Bool {
+        guard activated else { return false }
+        receipts.append(receipt)
+        return true
+    }
 
     var pendingReceipts: [WatchReceipt] { receipts }
 
@@ -193,7 +197,12 @@ struct RelayFixture {
         await f.uploads.attach { await delivery.handle($0) }
         await delivery.start()
         #expect(await f.link.pendingReceipts.isEmpty)
+        // Relaunched in the background for the upload, before WatchConnectivity has activated.
+        await f.link.setActivated(false)
         await f.uploads.finish(1)
+        #expect(await f.link.pendingReceipts.isEmpty)
+        await f.link.setActivated(true)
+        await f.inbox.reportDeliveries() // what activation runs
         let digest = try FileDigest.sha256(f.outbox.mediaURL(identity.sequenceKey)).hex
         #expect(await f.link.pendingReceipts == [WatchReceipt(.delivered, sequenceKey: identity.sequenceKey, sha256: digest)])
         await f.link.deliverReceipts(to: f.outbox)
