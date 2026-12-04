@@ -10,7 +10,8 @@ import UIKit
 /// The app's view of capture: the recorder, recordings still on this side of
 /// the queue, what is waiting, refused or sent, and whether this device can
 /// send at all. Every capture is saved on the device first and delivered from
-/// there, so the screen never waits on the network.
+/// there, so the screen never waits on the network. Recordings from the Watch
+/// arrive through `watchInbox` and join the same queue.
 @MainActor @Observable
 public final class CaptureCenter {
     public enum Status: Equatable {
@@ -36,6 +37,7 @@ public final class CaptureCenter {
 
     public let environment: CaptureEnvironment
     public let recorder: VoiceRecorder
+    private let watchInbox: WatchInbox?
     private var runner: Task<Void, Never>?
     private var generation = 0
     /// Set when `send` is called during a pass, so a capture queued just as the pass ends is not left waiting.
@@ -43,9 +45,11 @@ public final class CaptureCenter {
     private var handingOver = false
     private var handOverAgain = false
     private let monitor = NWPathMonitor()
+    private var arrivals: (any NSObjectProtocol)?
 
-    public init(environment: CaptureEnvironment) {
+    public init(environment: CaptureEnvironment, watchInbox: WatchInbox? = nil) {
         self.environment = environment
+        self.watchInbox = watchInbox
         recorder = VoiceRecorder(store: environment.recordings)
         enrolledDevice = (try? environment.credentials.load())?.device
         recorder.onEnd = { [weak self] manifest in
@@ -57,6 +61,9 @@ public final class CaptureCenter {
             Task { @MainActor in self?.send() }
         }
         monitor.start(queue: .global(qos: .utility))
+        arrivals = NotificationCenter.default.addObserver(forName: .watchRecordingArrived, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handOverRecordings() }
+        }
         // Recovery at launch: anything a crash, a kill or a reboot left behind is reconciled and sent.
         handOverRecordings()
     }
@@ -87,7 +94,8 @@ public final class CaptureCenter {
         if await recorder.stop() == nil { notice = "Nothing was recorded." }
     }
 
-    /// Encodes and hands finished recordings to the queue, then sends.
+    /// Encodes and hands finished recordings to the queue, adopts what arrived
+    /// from the Watch, then sends.
     public func handOverRecordings() {
         if handingOver { handOverAgain = true; return }
         handingOver = true
@@ -96,6 +104,7 @@ public final class CaptureCenter {
             repeat {
                 handOverAgain = false
                 await environment.reconcileRecordings()
+                await watchInbox?.process()
             } while handOverAgain
             work.end()
             handingOver = false
@@ -141,6 +150,7 @@ public final class CaptureCenter {
             status = .sending
             askedAgain = false
             let result = await environment.queue.drain()
+            await watchInbox?.reportDeliveries()
             await refresh()
             guard mine == generation else { return }
             sent += result.delivered
@@ -230,6 +240,11 @@ public final class CaptureCenter {
         enrolledDevice = nil
         status = .needsEnrollment
     }
+}
+
+extension Notification.Name {
+    /// Posted when a recording from the Watch was staged on this phone.
+    public static let watchRecordingArrived = Notification.Name("HumanwareWatchRecordingArrived")
 }
 
 /// One recording in the Capture screen's list.

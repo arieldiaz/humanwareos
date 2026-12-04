@@ -102,8 +102,9 @@ public struct WatchReceipt: Codable, Sendable, Equatable {
 
 /// The Watch's side of WatchConnectivity.
 public protocol WatchFileLink: Sendable {
-    /// Queues the file for background transfer. Returns once queued, not once delivered.
-    func transfer(_ file: URL, _ transfer: WatchTransfer) async
+    /// Queues the file for background transfer and returns whether the system
+    /// took it (it cannot before the session is activated). Queued, not delivered.
+    func transfer(_ file: URL, _ transfer: WatchTransfer) async -> Bool
     /// Keys of transfers the system is still carrying (`outstandingFileTransfers`).
     func outstanding() async -> Set<String>
 }
@@ -203,9 +204,9 @@ public actor WatchOutbox: RecordingCustodian {
         let outstanding = await link.outstanding()
         for var item in list() where item.receivedAt == nil && !outstanding.contains(item.id) {
             if let last = item.lastSent, now().timeIntervalSince(last) < Self.resendInterval { continue }
+            guard await link.transfer(mediaURL(item.id), item.transfer) else { continue }
             item.lastSent = now()
             try? save(item)
-            await link.transfer(mediaURL(item.id), item.transfer)
         }
     }
 

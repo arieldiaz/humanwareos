@@ -12,8 +12,8 @@ public struct RootView: View {
 
     enum Tab { case capture, today, threads }
 
-    public init(environment: CaptureEnvironment) {
-        _center = State(initialValue: CaptureCenter(environment: environment))
+    public init(environment: CaptureEnvironment, watchInbox: WatchInbox? = nil) {
+        _center = State(initialValue: CaptureCenter(environment: environment, watchInbox: watchInbox))
         _threads = State(initialValue: ThreadsModel(endpoint: environment.configuration.threadsURL, cache: environment.threadCache))
         today = environment.configuration.todayURL
     }

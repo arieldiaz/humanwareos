@@ -25,12 +25,19 @@ actor FakeWatchConnectivity: WatchFileLink, WatchReceiptLink {
 
     init(wire: URL) { self.wire = wire }
 
-    func transfer(_ file: URL, _ transfer: WatchTransfer) {
+    /// False until "activated", as WatchConnectivity refuses a transfer before activation.
+    var activated = true
+
+    func setActivated(_ value: Bool) { activated = value }
+
+    func transfer(_ file: URL, _ transfer: WatchTransfer) -> Bool {
+        guard activated else { return false }
         try? FileManager.default.createDirectory(at: wire, withIntermediateDirectories: true)
         let copy = wire.appendingPathComponent(UUID().uuidString)
         try? FileManager.default.copyItem(at: file, to: copy)
         files.append((copy, transfer))
         transfers += 1
+        return true
     }
 
     func outstanding() -> Set<String> { Set(files.map(\.transfer.identity.sequenceKey)) }
@@ -195,6 +202,18 @@ struct RelayFixture {
         badIdentity["sequenceKey"] = "../../escape"
         bad["identity"] = badIdentity
         #expect(WatchTransfer(metadata: ["humanware.transfer": try JSONSerialization.data(withJSONObject: bad)]) == nil)
+    }
+
+    @Test func aTransferRefusedBeforeActivationIsSentOnActivation() async throws {
+        let f = RelayFixture(); defer { f.cleanup() }
+        await f.link.setActivated(false)
+        _ = try await f.record(1)
+        await f.handOver()
+        #expect(await f.link.transfers == 0)
+        #expect(await f.statuses() == [.waitingForPhone])
+        await f.link.setActivated(true)
+        await f.outbox.send() // activation completed
+        #expect(await f.link.transfers == 1)
     }
 
     @Test func phoneAbsentKeepsEverythingWaiting() async throws {

@@ -72,11 +72,12 @@ waitToBeKilled()
 /// Holds a transfer as the system would: a copy of the file and its transfer record.
 struct WireLink: WatchFileLink {
     let directory: URL
-    func transfer(_ file: URL, _ transfer: WatchTransfer) async {
+    func transfer(_ file: URL, _ transfer: WatchTransfer) async -> Bool {
         let key = transfer.identity.sequenceKey
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? FileManager.default.copyItem(at: file, to: directory.appendingPathComponent(key + ".m4a"))
         try? JSONEncoder().encode(transfer).write(to: directory.appendingPathComponent(key + ".json"), options: .atomic)
+        return true
     }
     func outstanding() async -> Set<String> { [] }
 }

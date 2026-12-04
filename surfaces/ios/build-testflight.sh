@@ -1,5 +1,5 @@
 #!/bin/sh
-# Archives the iOS app and uploads it to TestFlight internal testing.
+# Archives the iOS app, with its Watch app, and uploads it to TestFlight internal testing.
 #
 # NEVER RUN: it needs the App Store Connect app record and API key, which do not
 # exist yet. The project it archives is built by build-simulator.sh; the
@@ -23,10 +23,11 @@ umask 077
 printf '%s\n' "$APP_STORE_CONNECT_KEY_P8" > "$WORK/AuthKey.p8"
 
 cp "$CONFIG" "$HERE/Config/Instance.xcconfig"
-# An iOS icon is one opaque 1,024-pixel square; passing through JPEG drops the transparency.
+# An iOS or watchOS icon is one opaque 1,024-pixel square; passing through JPEG drops the transparency.
 ICON="$HERE/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 sips -z 1024 1024 -s format jpeg "$ICON_SOURCE" --out "$WORK/icon.jpg" >/dev/null
 sips -s format png "$WORK/icon.jpg" --out "$ICON" >/dev/null
+cp "$ICON" "$HERE/../watch/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 
 cd "$HERE"
 xcodegen generate --spec project.yml
