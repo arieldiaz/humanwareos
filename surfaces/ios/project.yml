@@ -97,7 +97,7 @@ targets:
       - path: ../watch/Shared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(HW_BUNDLE_ID).watchkitapp.complication
+        PRODUCT_BUNDLE_IDENTIFIER: $(HW_BUNDLE_ID).watchkitapp.widgets
         INFOPLIST_FILE: ../watch/Complication/Info.plist
         TARGETED_DEVICE_FAMILY: "4"
 schemes:
