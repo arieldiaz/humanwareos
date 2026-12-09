@@ -1,5 +1,7 @@
+import CoreGraphics
 import Foundation
 import HumanwareKit
+import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import HumanwareShared
@@ -133,4 +135,80 @@ private struct NoUploads: UploadSession {
     func upload(_ request: URLRequest, body: URL, label: String, notBefore: Date?) throws -> Int { throw URLError(.cancelled) }
     func outstanding() async -> [Int: String] { [:] }
     func cancel(_ task: Int) {}
+}
+
+/// A one-pixel JPEG carrying the given EXIF fields, as a camera would write them.
+private func photo(exif: [CFString: Any]) throws -> Data {
+    let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let image = try #require(context.makeImage())
+    let data = NSMutableData()
+    let destination = try #require(CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, image, [kCGImagePropertyExifDictionary: exif] as CFDictionary)
+    #expect(CGImageDestinationFinalize(destination))
+    return data as Data
+}
+
+@Test func aPhotoIsTimedByWhenItWasTakenNotWhenItWasSent() throws {
+    let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo"))
+    let now = Date(timeIntervalSince1970: 1_800_000_000) // 2027-01-15T08:00:00Z
+    let at = { (iso: String) in try Date.ISO8601FormatStyle().parse(iso) }
+    // The photo's own offset wins over the zone the phone is in now.
+    let lunch = try photo(exif: [kCGImagePropertyExifDateTimeOriginal: "2027:01:14 12:31:05", kCGImagePropertyExifOffsetTimeOriginal: "-08:00"])
+    #expect(PhotoTimestamp.takenAt(lunch, assuming: tokyo, now: now) == (try at("2027-01-14T20:31:05Z")))
+    // Without an offset the wall-clock time is read where the phone is.
+    let plain = try photo(exif: [kCGImagePropertyExifDateTimeOriginal: "2027:01:14 12:31:05"])
+    #expect(PhotoTimestamp.takenAt(plain, assuming: tokyo, now: now) == (try at("2027-01-14T03:31:05Z")))
+    // A scan has only the digitized time.
+    let scanned = try photo(exif: [kCGImagePropertyExifDateTimeDigitized: "2026:12:25 09:00:00", kCGImagePropertyExifOffsetTimeDigitized: "+05:30"])
+    #expect(PhotoTimestamp.takenAt(scanned, assuming: tokyo, now: now) == (try at("2026-12-25T03:30:00Z")))
+    // No date, an unset clock, a time that has not happened, or bytes that are no photo: the caller uses now.
+    #expect(PhotoTimestamp.takenAt(try photo(exif: [:]), assuming: tokyo, now: now) == nil)
+    #expect(PhotoTimestamp.takenAt(try photo(exif: [kCGImagePropertyExifDateTimeOriginal: "0000:00:00 00:00:00"]), assuming: tokyo, now: now) == nil)
+    #expect(PhotoTimestamp.takenAt(try photo(exif: [kCGImagePropertyExifDateTimeOriginal: "2027:02:30 10:00:00"]), assuming: tokyo, now: now) == nil)
+    #expect(PhotoTimestamp.takenAt(try photo(exif: [kCGImagePropertyExifDateTimeOriginal: "2027:01:16 10:00:00"]), assuming: tokyo, now: now) == nil)
+    #expect(PhotoTimestamp.takenAt(Data("not a photo".utf8), assuming: tokyo, now: now) == nil)
+    #expect(PhotoTimestamp.timeZone("+14:00")?.secondsFromGMT() == 50_400)
+    #expect(PhotoTimestamp.timeZone("0800") == nil)
+}
+
+@Test func marksAreTheContextNamesCaptureIntakeKnows() {
+    #expect(CaptureMark.allCases.map(\.rawValue) == ["meal", "journal"])
+    for mark in CaptureMark.allCases {
+        #expect(mark.rawValue.range(of: "^[a-z0-9-]{1,32}$", options: .regularExpression) != nil, "intake ignores any other context")
+        #expect(!mark.label.isEmpty && !mark.explanation.isEmpty)
+    }
+}
+
+@Test func dictationKeepsWhatWasSaidBeforeAPause() {
+    var said = DictatedText()
+    var clock = Date(timeIntervalSince1970: 1_800_000_000)
+    /// The recognizer reports `partial` after `gap` seconds: a fraction of a second inside a phrase, longer after a pause.
+    func hear(_ partial: String, after gap: TimeInterval = 0.2) {
+        clock += gap
+        said.hear(partial, at: clock)
+    }
+    for partial in ["Two", "Two eggs", "Two eggs and toast"] { hear(partial) }
+    // A correction inside a phrase replaces it, even shorter and beginning differently.
+    hear("2 eggs and toast")
+    #expect(said.text == "2 eggs and toast")
+    // Punctuation settles after the speaker stops; it is still the same phrase.
+    hear("2 eggs and toast.", after: 1.5)
+    #expect(said.text == "2 eggs and toast.")
+    // After a pause the recognizer starts over with only the new phrase, whatever its length.
+    hear("And a large coffee with oat milk", after: 2)
+    #expect(said.text == "2 eggs and toast. And a large coffee with oat milk")
+    hear("And a large coffee with oat milk please")
+    hear("And a large coffee with oat milk")
+    hear("And a large coffee with almond milk", after: 0.3)
+    #expect(said.text == "2 eggs and toast. And a large coffee with almond milk")
+    // A new phrase that happens to begin with the same word is still much shorter than the last.
+    hear("And", after: 2)
+    hear("And half the toast")
+    #expect(said.text == "2 eggs and toast. And a large coffee with almond milk And half the toast")
+    // An empty report loses nothing.
+    hear("  ")
+    hear("Done", after: 1)
+    #expect(said.text == "2 eggs and toast. And a large coffee with almond milk And half the toast Done")
+    #expect(DictatedText().text.isEmpty)
 }

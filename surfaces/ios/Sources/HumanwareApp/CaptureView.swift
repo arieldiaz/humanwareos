@@ -4,15 +4,19 @@ import HumanwareShared
 import PhotosUI
 import SwiftUI
 
-/// The Capture screen: opens ready to record, with text, photo and camera
-/// beside it, and below, the recordings this device holds. A switch picks the
-/// context; the default is the inbox.
+/// The Capture screen: opens ready to record, with text, photo, camera and
+/// meal beside it, and below, the recordings this device holds. A switch picks
+/// the context; the default is the inbox. A photo, chosen or taken, stops at
+/// `PhotoComposer` for its mark, time and note before it is sent.
 public struct CaptureView: View {
     @Bindable var center: CaptureCenter
     @State private var player = RecordingPlayer()
     @State private var text = ""
     @State private var picked: PhotosPickerItem?
-    @State private var showingCamera = false
+    @State private var camera: CameraRequest?
+    /// A photo just taken, held until the camera has closed.
+    @State private var taken: PhotoDraft?
+    @State private var draft: PhotoDraft?
     @State private var showingEnrollment = false
     @State private var starting = false
     @State private var problem: String?
@@ -46,7 +50,8 @@ public struct CaptureView: View {
                 HStack(spacing: 24) {
                     PhotosPicker(selection: $picked, matching: .images) { Label("Photo", systemImage: "photo") }
                     #if os(iOS)
-                    Button("Camera", systemImage: "camera") { showingCamera = true }
+                    Button("Camera", systemImage: "camera") { camera = CameraRequest(mark: nil) }
+                    Button("Meal", systemImage: CaptureMark.meal.symbol) { camera = CameraRequest(mark: .meal) }
                     #endif
                 }
                 QueueStatusView(center: center, showingEnrollment: $showingEnrollment)
@@ -57,11 +62,22 @@ public struct CaptureView: View {
             .navigationTitle("Capture")
             .toolbar { Button("Device", systemImage: "key") { showingEnrollment = true } }
             .sheet(isPresented: $showingEnrollment) { EnrollmentView(center: center) }
+            .sheet(item: $draft) { photo in
+                PhotoComposer(draft: photo, destination: destination, canDictate: !recorder.isRecording) { edited, send in
+                    draft = nil
+                    if send {
+                        Task { await sendPhoto(edited) }
+                    } else if text.isEmpty {
+                        text = edited.note // cancelling keeps the words
+                    }
+                }
+            }
             #if os(iOS)
-            .fullScreenCover(isPresented: $showingCamera) {
+            // The composer opens only once the camera has closed: a sheet asked for while another is closing is dropped.
+            .fullScreenCover(item: $camera, onDismiss: { draft = taken; taken = nil }) { request in
                 CameraPicker { data in
-                    showingCamera = false
-                    if let data { Task { await sendPhoto(data, fileName: "Photo.jpg") } }
+                    if let data { taken = compose(data, takenAt: Date(), mark: request.mark) }
+                    camera = nil
                 }.ignoresSafeArea()
             }
             #endif
@@ -72,8 +88,14 @@ public struct CaptureView: View {
                 guard let item else { return }
                 picked = nil
                 Task {
-                    guard let data = try? await item.loadTransferable(type: Data.self) else { problem = "That photo could not be read."; return }
-                    await sendPhoto(data, fileName: "Photo.jpg")
+                    // The picker is still closing when a small photo has loaded, and a sheet asked for
+                    // then can be dropped; it has no "closed" signal, so its animation is waited out.
+                    async let closed: Void? = try? Task.sleep(for: .milliseconds(600))
+                    let data = try? await item.loadTransferable(type: Data.self)
+                    _ = await closed
+                    guard let data else { problem = "That photo could not be read."; return }
+                    // A photo from the library is filed at the time it was taken, when it says.
+                    draft = compose(data, takenAt: PhotoTimestamp.takenAt(data) ?? Date(), mark: nil)
                 }
             }
         }
@@ -121,11 +143,22 @@ public struct CaptureView: View {
         Task { await center.capture(.note(note)) }
     }
 
-    /// Photos are sent as JPEG so every agent can read them; whatever was typed rides along as the note.
-    private func sendPhoto(_ data: Data, fileName: String) async {
+    /// Where an unmarked photo goes, for the composer.
+    private var destination: String {
+        center.contexts.first { $0.id == center.context }?.label ?? "your inbox"
+    }
+
+    /// Photos are sent as JPEG so every agent can read them; whatever was typed starts the note.
+    private func compose(_ data: Data, takenAt: Date, mark: CaptureMark?) -> PhotoDraft {
         let note = text.trimmingCharacters(in: .whitespacesAndNewlines)
         text = ""
-        await center.capture(.file(PhotoEncoder.jpeg(data) ?? data, fileName: fileName), note: note.isEmpty ? nil : note)
+        return PhotoDraft(data: PhotoEncoder.jpeg(data) ?? data, takenAt: takenAt, mark: mark, note: note)
+    }
+
+    private func sendPhoto(_ photo: PhotoDraft) async {
+        let note = photo.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        await center.capture(.file(photo.data, fileName: "Photo.jpg"), note: note.isEmpty ? nil : note,
+                             mark: photo.mark, capturedAt: min(photo.takenAt, Date()))
     }
 }
 

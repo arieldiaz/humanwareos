@@ -22,10 +22,11 @@
 	<key>ITSAppUsesNonExemptEncryption</key><false/>
 	<key>LSApplicationQueriesSchemes</key><array><string>slack</string></array>
 	<key>LSRequiresIPhoneOS</key><true/>
-	<key>NSCameraUsageDescription</key><string>Take a photo to send to your inbox, or scan this device's enrollment code.</string>
+	<key>NSCameraUsageDescription</key><string>Take a photo of a meal or anything else to send, or scan this device's enrollment code.</string>
 	<key>NSLocationWhenInUseUsageDescription</key><string>Adds where you were to a capture.</string>
 	<key>NSSupportsLiveActivities</key><true/>
-	<key>NSMicrophoneUsageDescription</key><string>Record a voice note to send to your inbox.</string>
+	<key>NSMicrophoneUsageDescription</key><string>Record a voice note to send to your inbox, or dictate a note for a photo.</string>
+	<key>NSSpeechRecognitionUsageDescription</key><string>Turns a spoken note for a photo into text on this device. The audio is not kept or sent.</string>
 	<key>UIBackgroundModes</key><array><string>audio</string></array>
 	<key>UILaunchScreen</key><dict/>
 	<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>

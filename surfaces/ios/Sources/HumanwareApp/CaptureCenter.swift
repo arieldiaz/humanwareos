@@ -140,11 +140,15 @@ public final class CaptureCenter {
 
     // MARK: - Captures
 
-    /// Queues a capture durably, then starts delivery. Returns false when it could not be saved.
+    /// Queues a capture durably, then starts delivery. Returns false when it
+    /// could not be saved. A mark takes the place of the selected context,
+    /// and `capturedAt` is when it happened: for a photo, when it was taken.
     @discardableResult
-    public func capture(_ content: CaptureDraft.Content, note: String? = nil) async -> Bool {
+    public func capture(_ content: CaptureDraft.Content, note: String? = nil, mark: CaptureMark? = nil,
+                        capturedAt: Date = Date()) async -> Bool {
         do {
-            try await environment.queue.enqueue(CaptureDraft(content, note: note, context: context))
+            try await environment.queue.enqueue(CaptureDraft(content, note: note, context: mark?.rawValue ?? context,
+                                                             capturedAt: capturedAt))
             notice = nil
         } catch {
             notice = "Not saved: \(error.localizedDescription)"
