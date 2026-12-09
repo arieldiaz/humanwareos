@@ -1,7 +1,7 @@
 import {slackRoute, slackRouteKey} from './slack-route.mjs';
 
-// Run lifecycle is internal evidence. Slack root status is separate,
-// human-authored workflow data and is never written from this class.
+// Run lifecycle is evidence in the ledger. `record` also queues the root status that follows from it;
+// nothing here writes Slack.
 export class ThreadLifecycle {
   constructor({record, report, excluded = () => false}) {
     Object.assign(this, {record, report, excluded});
@@ -11,6 +11,9 @@ export class ThreadLifecycle {
   route(sessionKey) {
     const route = slackRoute({sessionKey});
     return route && !this.excluded(route.channel) ? route : undefined;
+  }
+  running(conversation) {
+    return [...this.runs.values()].filter(turn => turn.conversation === conversation);
   }
   async start({sessionKey, runId}) {
     const route = this.route(sessionKey);
@@ -29,6 +32,11 @@ export class ThreadLifecycle {
     if (!turn) return;
     this.runs.delete(turn.key);
     await this.settle(turn, 'act');
+  }
+  // The owner asked for a status by hand during this run: the run's end leaves the root alone.
+  keep(sessionKey) {
+    const route = this.route(sessionKey);
+    for (const turn of route ? this.running(slackRouteKey(route)) : []) turn.kept = true;
   }
   async close({route, sessionKey, accountId, retry = false}) {
     if (!route || this.excluded(route.channel)) throw new Error('close_thread needs a Slack thread outside excluded channels');

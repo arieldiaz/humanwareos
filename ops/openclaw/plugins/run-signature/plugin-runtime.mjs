@@ -64,6 +64,27 @@ async function recordRunLifecycle({ dataRoot, channel, threadId, status, agent, 
   await noteSessionChange(dataRoot);
 }
 
+// Threads whose newest lifecycle record in the recent ledger is still working: runs that never recorded an end.
+export async function interruptedRuns(dataRoot, {days = 3, now = new Date()} = {}) {
+  const latest = new Map();
+  for (let back = days - 1; back >= 0; back -= 1) {
+    const day = new Date(now.getTime() - back * 86_400_000).toISOString().slice(0, 10);
+    let text = "";
+    try { text = await readFile(join(dataRoot, "evidence", "sessions", "events", `${day}.jsonl`), "utf8"); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    for (const line of text.split("\n")) {
+      if (!line.includes('"lifecycle.set"')) continue;
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }  // a line torn by a crash is not a record
+      latest.set(event.logicalSessionId, event);
+    }
+  }
+  return [...latest.values()].filter(event => event.details?.lifecycle === "working").map(event => ({
+    channel: event.details.channelId, threadId: event.details.threadId, agent: event.agent,
+    sessionKey: event.sourceRef?.sessionKey, runId: event.sourceRef?.runId,
+  }));
+}
+
 // The sessions page is built when this file changes: launchd watches it, so no build runs on a timer.
 export async function noteSessionChange(dataRoot) {
   if (!dataRoot) return;
@@ -285,14 +306,14 @@ const plugin = {
       return ids;
     };
     registerWorkThreadTool(api, {resolveSlackRuntimeModule, retrySlackRateLimit, workThreadPosts});
-    registerHostClose(api, {isExcludedChannel, recordRunLifecycle, appendFaultJournal, resolveDataRoot, resolveSlackRuntimeModule, slackApi});
+    const lifecycle = registerHostClose(api, {isExcludedChannel, recordRunLifecycle, interruptedRuns, appendFaultJournal, resolveDataRoot, resolveSlackRuntimeModule, slackApi});
     // Every run end changes what the sessions page shows, lifecycle or not (cron, direct and worker sessions too).
     api.on("agent_end", async (event, ctx) => {
       const agentId = String(event.sessionKey ?? ctx.sessionKey ?? "").split(":")[1];
       try { await noteSessionChange(resolveDataRoot(api.config, api.pluginConfig, agentId)); }
       catch (error) { await appendFaultJournal({reason: `Session change marker: ${String(error)}`}); }
     });
-    api.registerTool?.({contextVersion: 2, create: context => setThreadStatusTool(context, {dataRoot})}, {name: "set_thread_status"});
+    api.registerTool?.({contextVersion: 2, create: context => setThreadStatusTool(context, {dataRoot, onSet: sessionKey => lifecycle.keep(sessionKey)})}, {name: "set_thread_status"});
     registerSwitchModelTool(api);
     registerThreadLead(api, {isExcludedChannel, botUserIds: slackBotUserIds});
 

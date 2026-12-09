@@ -12,7 +12,24 @@ export const STATUS = {
 };
 const reply = (text, isError) => ({content: [{type: "text", text}], ...(isError ? {isError} : {})});
 
-export function setThreadStatusTool(context, {dataRoot, append = appendFile, makeDir = mkdir, id = randomUUID}) {
+// Every bot-owned root status goes through this journal. The projector is the only writer of the reaction,
+// so the ownership rules live in one place. `when` makes the write conditional on the status the bot holds.
+export async function queueThreadStatus(dataRoot, {route, status, requestedBy, id, when}, {append = appendFile, makeDir = mkdir} = {}) {
+  const filePath = join(dataRoot, "operations", "slack-notion-sync", "commands.jsonl");
+  await makeDir(dirname(filePath), {recursive: true, mode: 0o700});
+  await append(filePath, `${JSON.stringify({
+    schemaVersion: 1,
+    id: `status-command:${id}`,
+    observedAt: new Date().toISOString(),
+    channelId: route.channel,
+    messageTs: route.threadId,
+    status: STATUS[status],
+    ...(when ? {when: STATUS[when]} : {}),
+    requestedBy,
+  })}\n`, {mode: 0o600});
+}
+
+export function setThreadStatusTool(context, {dataRoot, append, makeDir, id = randomUUID, onSet = () => {}}) {
   if (context.messageChannel !== "slack" || !context.sessionKey || !dataRoot) return;
   const route = slackRoute({
     channel: context.nativeChannelId,
@@ -23,7 +40,7 @@ export function setThreadStatusTool(context, {dataRoot, append = appendFile, mak
   if (!route) return;
   return {
     name: "set_thread_status",
-    description: "Set or clear this Slack root's bot-owned workflow status only when the owner explicitly asks. Use working, act, scheduled, closed, or unknown. This never runs from lifecycle state.",
+    description: "Set or clear this Slack root's bot-owned workflow status when the owner asks for one the run would not set itself. Use working, act, scheduled, closed, or unknown. The status holds until the next run in this thread.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -34,19 +51,11 @@ export function setThreadStatusTool(context, {dataRoot, append = appendFile, mak
       try {
         context.assertInvocationCurrent?.();
         if (!(params?.status in STATUS)) throw new Error("invalid status");
-        const at = new Date().toISOString();
-        const command = {
-          schemaVersion: 1,
-          id: `status-command:${id()}`,
-          observedAt: at,
-          channelId: route.channel,
-          messageTs: route.threadId,
-          status: STATUS[params.status],
+        await queueThreadStatus(dataRoot, {
+          route, status: params.status, id: id(),
           requestedBy: context.agentAccountId ?? (String(context.agentId ?? "").toLowerCase() || null),
-        };
-        const filePath = join(dataRoot, "operations", "slack-notion-sync", "commands.jsonl");
-        await makeDir(dirname(filePath), {recursive: true, mode: 0o700});
-        await append(filePath, `${JSON.stringify(command)}\n`, {mode: 0o600});
+        }, {append, makeDir});
+        onSet(context.sessionKey);
       } catch (error) {
         return reply(String(error?.message ?? error), true);
       }
