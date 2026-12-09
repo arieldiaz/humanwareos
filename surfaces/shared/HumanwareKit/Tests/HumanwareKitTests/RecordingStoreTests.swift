@@ -53,6 +53,39 @@ func audioFormat(_ url: URL) throws -> (channels: Int, rate: Double, seconds: Do
     return (Int(file.fileFormat.channelCount), file.fileFormat.sampleRate, Double(file.length) / file.fileFormat.sampleRate)
 }
 
+/// An audio engine that renders silence on request instead of using hardware,
+/// so a tap can be exercised where there is no microphone.
+final class OfflineEngine: @unchecked Sendable {
+    let engine = AVAudioEngine()
+    let source: AVAudioSourceNode
+
+    nonisolated init() throws {
+        let format = SyntheticTone.format
+        source = AVAudioSourceNode(format: format) { _, _, _, buffers in
+            for buffer in UnsafeMutableAudioBufferListPointer(buffers) { memset(buffer.mData, 0, Int(buffer.mDataByteSize)) }
+            return noErr
+        }
+        engine.attach(source)
+        engine.connect(source, to: engine.mainMixerNode, format: format)
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096)
+    }
+
+    /// Renders on a thread of its own, as the audio system does.
+    nonisolated func render(seconds: Double) async throws {
+        try engine.start()
+        let result: Result<Void, any Error> = await withCheckedContinuation { done in
+            Thread.detachNewThread { [self] in
+                done.resume(returning: Result {
+                    let out = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 4096)!
+                    for _ in 0..<Int(seconds * SyntheticTone.sampleRate / 4096) { _ = try engine.renderOffline(4096, to: out) }
+                })
+            }
+        }
+        engine.stop()
+        try result.get()
+    }
+}
+
 @Suite struct RecordingStoreTests {
     let tone = SyntheticTone()
 
@@ -65,6 +98,21 @@ func audioFormat(_ url: URL) throws -> (channels: Int, rate: Double, seconds: Do
         #expect(try audioFormat(file.url).channels == 1)
         #expect(try audioFormat(file.url).seconds == 0)
         #expect(try f.store.directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    /// The audio system calls the recorder's tap on its own thread, never the
+    /// main one. A tap tied to the main actor stops the process at the first
+    /// buffer, which no test that feeds the file directly can see; here an
+    /// engine with no hardware calls the tap the recorder installs.
+    @MainActor @Test func tapInstalledByTheRecorderRunsOffTheMainThread() async throws {
+        let f = RecordingFixture(); defer { f.cleanup() }
+        let identity = CaptureIdentity(capturedAt: baseDate, device: testDevice, client: "c", context: nil)
+        let file = try await f.store.begin(identity, sampleRate: SyntheticTone.sampleRate, channels: 2)
+        let engine = try OfflineEngine()
+        VoiceRecorder.installTap(on: engine.source, format: SyntheticTone.format, into: file)
+        try await engine.render(seconds: 1)
+        for _ in 0..<200 where file.frames == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(file.frames > 0)
     }
 
     @Test func stopSavesEverythingAndHandsOverOnce() async throws {
