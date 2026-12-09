@@ -6,7 +6,7 @@ import {join} from "node:path";
 import {ThreadLifecycle} from "./lifecycle.mjs";
 import {slackRoute, slackRouteKey} from "./slack-route.mjs";
 import {createSessionCapture, exportSlackThread, runSessionRecords, sessionRecordId, sessionRecordsScript} from "./session-record.mjs";
-import {STATUS} from "./status-command.mjs";
+import {STATUS, queueThreadStatus} from "./status-command.mjs";
 
 const reply = (text, isError) => ({content: [{type: "text", text}], ...(isError ? {isError} : {})});
 const message = error => String(error?.message ?? error);
@@ -49,8 +49,16 @@ export function closeThreadTool(context, {lifecycle}) {
   };
 }
 
+// The Slack thread a scheduled job wakes or posts into, if any.
+export function wakeRoute(job) {
+  return slackRoute({sessionKey: String(job?.sessionTarget ?? "").replace(/^session:/, "")})
+    ?? slackRoute({sessionKey: job?.sessionKey})
+    ?? slackRoute({channel: job?.delivery?.to, threadId: job?.delivery?.threadId});
+}
+
 export function registerHostClose(api, {
   isExcludedChannel, recordRunLifecycle, appendFaultJournal, resolveDataRoot, resolveSlackRuntimeModule, slackApi,
+  interruptedRuns = async () => [],
   records = (dataRoot, args, options = {}) => runSessionRecords(dataRoot, args, {...options, script: sessionRecordsScript(api.config)}),
 }) {
   const tokenFor = async accountId => (await import(resolveSlackRuntimeModule("accounts"))).resolveSlackAccount({cfg: api.config, accountId})?.botToken;
@@ -126,10 +134,30 @@ export function registerHostClose(api, {
       .map(name => `${STEPS[name]} (${close.steps[name]?.error ?? "not run"})`);
   }
 
+  // A run that ends with a wake pending for its thread leaves the thread on the calendar, not with the human.
+  let cron;
+  const resting = async conversation => {
+    try {
+      const jobs = await cron?.list?.() ?? [];
+      if (jobs.some(job => job.enabled !== false && job.state?.nextRunAtMs > Date.now() && slackRouteKey(wakeRoute(job)) === conversation)) return "scheduled";
+    } catch (error) {
+      await appendFaultJournal({reason: `Scheduled status for ${conversation}: ${message(error)}`});
+    }
+    return "act";
+  };
+
   const lifecycle = new ThreadLifecycle({
     excluded: isExcludedChannel,
-    record: turn => recordRunLifecycle({dataRoot: dataRootFor(turn.accountId),
-      channel: turn.route.channel, threadId: turn.route.threadId, status: turn.status, agent: turn.accountId, sessionKey: turn.sessionKey, runId: turn.runId}),
+    // The ledger record comes first; the root status follows from it. Closed is queued with the seal, and a
+    // status the owner set by hand in this run is left alone.
+    record: async turn => {
+      const dataRoot = dataRootFor(turn.accountId);
+      await recordRunLifecycle({dataRoot, channel: turn.route.channel, threadId: turn.route.threadId, status: turn.status,
+        agent: turn.accountId, sessionKey: turn.sessionKey, runId: turn.runId, recovery: turn.recovery});
+      if (turn.status === "closed" || turn.kept) return;
+      await queueThreadStatus(dataRoot, {route: turn.route, requestedBy: turn.accountId, id: `${turn.key}:${turn.status}`,
+        status: turn.status === "act" ? await resting(turn.conversation) : turn.status});
+    },
     // Lifecycle is already recorded; what failed is journaled and returned so the agent can say so.
     report: async turn => {
       let failed;
@@ -151,12 +179,46 @@ export function registerHostClose(api, {
     const sessionKey = event.sessionKey ?? ctx.sessionKey, dataRoot = sessionKey && dataRootFor(sessionKey.split(":")[1]);
     if (dataRoot) capture(sessionRecordId(sessionKey), dataRoot);
   });
+  // A gateway that stopped mid-run never recorded the run's end. Whatever the ledger still shows working at
+  // startup, and this process is not running, goes back to the human or the calendar.
+  async function settleInterrupted() {
+    const dataRoots = new Set([undefined, ...Object.keys(api.config?.channels?.slack?.accounts ?? {})].map(dataRootFor).filter(Boolean));
+    for (const dataRoot of dataRoots) {
+      for (const run of await interruptedRuns(dataRoot)) {
+        const route = slackRoute({channel: run.channel, threadId: run.threadId}), conversation = slackRouteKey(route);
+        if (!route || isExcludedChannel(route.channel) || lifecycle.running(conversation).length) continue;
+        await lifecycle.record({key: `${conversation}:${run.runId}`, route, conversation, runId: run.runId,
+          sessionKey: run.sessionKey, accountId: run.agent, status: "act", recovery: true});
+      }
+    }
+  }
+  api.on("gateway_start", (_event, ctx) => { cron ??= ctx?.getCron?.(); });
+  api.on("cron_reconciled", async (event, ctx) => {
+    cron = ctx?.getCron?.() ?? cron;
+    if (event?.reason !== "startup") return;
+    try { await settleInterrupted(); }
+    catch (error) { await appendFaultJournal({reason: `Lifecycle startup settle: ${message(error)}`}); }
+  });
+  // A wake added or removed outside a run moves an idle thread between the human and the calendar. The
+  // write is conditional, so a working, closed or human-owned root is never touched.
+  api.on("cron_changed", async event => {
+    if (!["added", "updated", "removed"].includes(event?.action)) return;
+    const route = wakeRoute(event.job ?? event), conversation = slackRouteKey(route), agent = event.agentId ?? event.job?.agentId ?? null;
+    if (!route || isExcludedChannel(route.channel) || lifecycle.running(conversation).length) return;
+    try {
+      const status = await resting(conversation);
+      await queueThreadStatus(dataRootFor(agent ?? undefined), {route, status, when: status === "scheduled" ? "act" : "scheduled",
+        requestedBy: agent, id: `${conversation}:cron:${event.jobId}:${event.action}:${Date.now()}`});
+    } catch (error) {
+      await appendFaultJournal({reason: `Scheduled status for ${conversation}: ${message(error)}`});
+    }
+  });
   api.on("before_tool_call", (event) => {
     const params = event.params ?? {};
     const emoji = String(params.emoji ?? "").replaceAll(":", "");
     if (/(?:^|__)message$/.test(event.toolName) && params.action === "react" &&
         (!emoji || ["arrows_counterclockwise", "raised_hand", "hand", "calendar", "white_check_mark", "🔄", "✋", "🗓", "🗓️", "✅"].includes(emoji)))
-      return {block: true, blockReason: "Slack root workflow status is human-authored"};
+      return {block: true, blockReason: "Slack root status is written by the host from the run ledger; use set_thread_status for an explicit owner request"};
   });
   api.registerTool?.({contextVersion: 2, create: context => closeThreadTool(context, {lifecycle})}, {name: "close_thread"});
   return lifecycle;

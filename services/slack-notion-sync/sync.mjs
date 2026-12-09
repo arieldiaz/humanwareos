@@ -33,6 +33,10 @@ const FULL_SYNC_INTERVAL_MS = Number(process.env.SLACK_NOTION_FULL_SYNC_INTERVAL
 const NOTION_WRITE_DELAY_MS = Number(process.env.SLACK_NOTION_WRITE_DELAY_MS ?? 350);
 const EVENT_DEBOUNCE_MS = Number(process.env.SLACK_NOTION_EVENT_DEBOUNCE_MS ?? 2_000);
 const MIGRATION_WRITEBACK = process.env.SLACK_NOTION_MIGRATION_WRITEBACK === "1";
+// A command older than this is never applied and its id is forgotten a day later, so neither the processed
+// list nor a replay of the journal grows with the journal.
+const COMMAND_MAX_AGE_MS = 7 * 86_400_000;
+const commandExpired = (command, now) => now.getTime() - new Date(command.observedAt).getTime() > COMMAND_MAX_AGE_MS;
 const HUMAN_STATUS_ACTORS = new Set(String(process.env.SLACK_HUMAN_STATUS_ACTORS || "")
   .split(",").map((value) => value.trim()).filter(Boolean));
 
@@ -476,7 +480,7 @@ export function hasUnprocessedStatusEvents(text, state) {
   return false;
 }
 
-export function pendingStatusCommands(text, state) {
+export function pendingStatusCommands(text, state, now = new Date()) {
   const processed = state.processedCommands ?? {};
   const commands = [];
   const source = String(text ?? "");
@@ -486,7 +490,7 @@ export function pendingStatusCommands(text, state) {
     try {
       const command = JSON.parse(line);
       if (!command.id || processed[command.id] || !command.channelId || !command.messageTs) continue;
-      if (![...Object.values(STATUS_BY_REACTION), null].includes(command.status)) continue;
+      if (![...Object.values(STATUS_BY_REACTION), null].includes(command.status) || commandExpired(command, now)) continue;
       commands.push(command);
     } catch (error) {
       if (index === lines.length - 1 && !source.endsWith("\n")) continue;
@@ -494,6 +498,25 @@ export function pendingStatusCommands(text, state) {
     }
   }
   return commands;
+}
+
+// Run lifecycle queues a command per transition. Only the newest one for a root is worth a Slack write.
+export function latestStatusCommands(commands) {
+  const byThread = new Map();
+  for (const command of commands) {
+    const threadKey = `${command.channelId}:${command.messageTs}`;
+    const ids = [...(byThread.get(threadKey)?.ids ?? []), command.id];
+    byThread.delete(threadKey);
+    byThread.set(threadKey, {threadKey, command, ids});
+  }
+  return [...byThread.values()];
+}
+
+// A command with `when` applies only while the managed bots hold exactly that status, so a write that lost a
+// race with a newer status changes nothing.
+export function statusCommandApplies(command, root, humanActorIds, managedBotIds) {
+  if (statusesFromRoot(root, humanActorIds).length) return false;
+  return command.when === undefined || effectiveStatusForThread("", root, {}, {}, humanActorIds, managedBotIds) === command.when;
 }
 
 function readText(filePath, fallback = "") {
@@ -616,13 +639,13 @@ async function upsertRow(row, previous, now) {
 }
 
 // A close appends one of these; the entry it writes comes from the sealed session folder, not the session projection.
-export function pendingSealCommands(text, state) {
+export function pendingSealCommands(text, state, now = new Date()) {
   const processed = state.processedCommands ?? {};
   return String(text ?? "").split("\n").flatMap((line) => {
     try {
       const command = JSON.parse(line);
       return command?.kind === "seal" && command.id && !processed[command.id] && command.channelId && command.messageTs
-        && command.session && command.closeId && command.folder ? [command] : [];
+        && command.session && command.closeId && command.folder && !commandExpired(command, now) ? [command] : [];
     } catch {
       return [];
     }
@@ -712,7 +735,7 @@ async function main() {
   const ensureChannelOption = await notionSelectOptionWriter("Channel");
   const ensureStatusOption = await notionSelectOptionWriter("Status");
   const totals = { created: 0, updated: 0, skipped: 0, failed: 0 };
-  for (const command of pendingSealCommands(readText(COMMANDS_PATH), state)) {
+  for (const command of pendingSealCommands(readText(COMMANDS_PATH), state, now)) {
     const threadKey = `${command.channelId}:${command.messageTs}`;
     let step;
     try {
@@ -755,39 +778,54 @@ async function main() {
     eventText = readText(EVENTS_PATH);
     pendingEvents = pendingStatusEvents(eventText, state, new Date());
   }
-  const pendingCommands = pendingStatusCommands(readText(COMMANDS_PATH), state);
-  for (const command of pendingCommands) {
-    const threadKey = `${command.channelId}:${command.messageTs}`;
-    try {
-      if (!MIGRATION_WRITEBACK) throw new Error("bot-owned status commands are disabled");
-      const item = await discoverSlackRoot(command.channelId, command.messageTs);
-      if (!item) throw new Error("status target is not a Slack message root");
-      if (statusesFromRoot(item.root).length) throw new Error("thread status is human-owned");
-      const managedStatusBot = await writeManagedBotStatus(item.root, item.channelId, item.root.ts, command.status, statusBots, command.requestedBy);
-      if (baselineStatuses[threadKey]) {
-        state.migrationClaims[threadKey] = command.observedAt ?? now.toISOString();
-        state.migrationOwners[threadKey] = "bot";
+  // Status commands are applied one root at a time, here and between rows of a reconciliation, so a root
+  // never waits for a scan. A human-owned root or an unmet `when` is settled without a write.
+  const commanded = new Set();
+  let commandsSeen = -1;
+  const applyStatusCommands = async () => {
+    const size = journalSizes();
+    if (size === commandsSeen) return;
+    commandsSeen = size;
+    for (const {threadKey, command, ids} of latestStatusCommands(pendingStatusCommands(readText(COMMANDS_PATH), state, new Date()))) {
+      const done = () => { for (const id of ids) state.processedCommands[id] = new Date().toISOString(); };
+      commanded.add(threadKey);
+      try {
+        if (!MIGRATION_WRITEBACK) throw new Error("bot-owned status commands are disabled");
+        const item = await discoverSlackRoot(command.channelId, command.messageTs);
+        if (!item) throw new Error("status target is not a Slack message root");
+        if (!statusCommandApplies(command, item.root, HUMAN_STATUS_ACTORS, statusBotIds)) {
+          // A human status is never shown beside a bot's, even when the human's reaction event never arrived.
+          if (statusesFromRoot(item.root).length) await writeManagedBotStatus(item.root, item.channelId, item.root.ts, null, statusBots);
+          totals.skipped += 1;
+          done();
+          continue;
+        }
+        const managedStatusBot = await writeManagedBotStatus(item.root, item.channelId, item.root.ts, command.status, statusBots, command.requestedBy);
+        if (baselineStatuses[threadKey]) {
+          state.migrationClaims[threadKey] = command.observedAt ?? now.toISOString();
+          state.migrationOwners[threadKey] = "bot";
+        }
+        const row = buildRowFromRoot(item, sessionByThread.get(threadKey), now.toISOString(), command.observedAt ?? now.toISOString(), command.status);
+        await ensureChannelOption(row.channel);
+        await ensureStatusOption(row.status);
+        const previous = await existingNotionRow(threadKey);
+        const {action} = await upsertRow(row, previous, now.toISOString());
+        totals[action] += 1;
+        state.threads[threadKey] = {
+          fingerprint: rootFingerprint(item.channelName, item.root, command.status),
+          projectedStatus: command.status,
+          ...(managedStatusBot ? {managedStatusBot} : {}),
+        };
+        done();
+      } catch (error) {
+        totals.failed += 1;
+        // A target that can never be written is settled, not retried for a week.
+        if (/disabled|not a Slack message root|channel_not_found|not_in_channel|is_archived|message_not_found/.test(error.message)) done();
+        process.stderr.write(`${JSON.stringify({event: "slack_notion_command_failed", threadKey, commandId: command.id, error: error.message})}\n`);
       }
-      const row = buildRowFromRoot(item, sessionByThread.get(threadKey), now.toISOString(), command.observedAt ?? now.toISOString(), command.status);
-      await ensureChannelOption(row.channel);
-      await ensureStatusOption(row.status);
-      const previous = await existingNotionRow(threadKey);
-      const {action} = await upsertRow(row, previous, now.toISOString());
-      totals[action] += 1;
-      state.threads[threadKey] = {
-        fingerprint: rootFingerprint(item.channelName, item.root, command.status),
-        projectedStatus: command.status,
-        ...(managedStatusBot ? {managedStatusBot} : {}),
-      };
-      state.processedCommands[command.id] = now.toISOString();
-    } catch (error) {
-      totals.failed += 1;
-      if (/disabled|human-owned|not a Slack message root/.test(error.message)) {
-        state.processedCommands[command.id] = now.toISOString();
-      }
-      process.stderr.write(`${JSON.stringify({event: "slack_notion_command_failed", threadKey, commandId: command.id, error: error.message})}\n`);
     }
-  }
+  };
+  await applyStatusCommands();
   if (pendingEvents.length) {
     for (const pending of pendingEvents) {
       try {
@@ -823,18 +861,22 @@ async function main() {
         process.stderr.write(`${JSON.stringify({event: "slack_notion_event_failed", threadKey: pending.threadKey, error: error.message})}\n`);
       }
     }
-  } else {
+  } else if (!commanded.size || fullSync) {
+    // Reconciliation: at load with nothing queued, and after a command once the last full one has aged out.
     const existing = await existingNotionRows();
     const discovered = await discoverSlackRoots();
     for (const item of discovered.roots) {
       const threadKey = `${item.channelId}:${item.root.ts}`;
+      await applyStatusCommands();
+      if (commanded.has(threadKey)) continue;  // this scan's copy of the root predates the command
       const humanStatuses = statusesFromRoot(item.root);
-      if (humanStatuses.length && baselineStatuses[threadKey] && !state.migrationClaims[threadKey]) {
-        state.migrationClaims[threadKey] = now.toISOString();
-        state.migrationOwners[threadKey] = "human";
-        if (MIGRATION_WRITEBACK) {
-          await writeManagedBotStatus(item.root, item.channelId, item.root.ts, null, statusBots);
+      if (humanStatuses.length) {
+        if (baselineStatuses[threadKey] && !state.migrationClaims[threadKey]) {
+          state.migrationClaims[threadKey] = now.toISOString();
+          state.migrationOwners[threadKey] = "human";
         }
+        // Repairs a missed human reaction event: the bot's status leaves any root the human has claimed.
+        if (MIGRATION_WRITEBACK) await writeManagedBotStatus(item.root, item.channelId, item.root.ts, null, statusBots);
       }
       const observed = state.threads[threadKey];
       const previous = existing.get(threadKey);
@@ -885,12 +927,12 @@ async function main() {
   }
   const processedEntries = Object.entries(state.processedEvents).sort((a, b) => String(b[1]).localeCompare(String(a[1]))).slice(0, 10_000);
   state.processedEvents = Object.fromEntries(processedEntries);
-  const processedCommands = Object.entries(state.processedCommands).sort((a, b) => String(b[1]).localeCompare(String(a[1]))).slice(0, 10_000);
-  state.processedCommands = Object.fromEntries(processedCommands);
+  const forgetBefore = new Date(now.getTime() - COMMAND_MAX_AGE_MS - 86_400_000).toISOString();
+  state.processedCommands = Object.fromEntries(Object.entries(state.processedCommands).filter(([, at]) => String(at) > forgetBefore));
   state.updatedAt = now.toISOString();
   state.schemaVersion = 5;
   atomicJson(STATE_PATH, state);
-  process.stdout.write(`${JSON.stringify({ event: "slack_notion_sync_completed", input: INPUT_PATH, mode: pendingEvents.length || pendingCommands.length ? "targeted" : "reconciliation", targeted: pendingEvents.length + pendingCommands.length, fullSync, ...totals })}\n`);
+  process.stdout.write(`${JSON.stringify({ event: "slack_notion_sync_completed", input: INPUT_PATH, mode: pendingEvents.length || commanded.size ? "targeted" : "reconciliation", targeted: pendingEvents.length + commanded.size, fullSync, ...totals })}\n`);
   if (totals.failed) process.exitCode = 1;
 }
 
