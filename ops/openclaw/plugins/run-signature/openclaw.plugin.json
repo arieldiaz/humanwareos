@@ -1,7 +1,7 @@
 {
   "id": "run-signature",
   "name": "Run Signature",
-  "description": "Per-message reaction signatures, run-ledger root status, human status-event capture, owner thread closure, and model switching for Slack conversations.",
+  "description": "Per-message reaction signatures, human status-event capture, owner thread closure, and model switching for Slack conversations.",
   "activation": {
     "onStartup": true
   },
