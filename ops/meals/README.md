@@ -48,13 +48,13 @@ An entry on standard input:
 }
 ```
 
-`kind` is `meal`, `snack` or `drink`. Totals are never supplied: the tool sums the items, and an entry carrying its own totals is refused. `add`, `revise` and `remove` print the stored entry and that day's totals and count; `day` prints the day's entries and totals; `range` prints one total per day, including empty days, for at most a year. A refusal exits 2 with one line on standard error and writes nothing.
+`kind` is `meal`, `snack` or `drink`. Totals are never supplied: the tool sums the items, and an entry carrying its own totals is refused. `add`, `revise` and `remove` print the stored entry and that day's totals and count; `day` prints the day's entries and totals; `range` prints one total per day, including empty days, for at most a year. A refusal exits 2 with one line on standard error and writes nothing. `eatenAt` may not be in the future or more than a year back.
 
-A capture is logged once: a second `add` with the same `captureId` is refused and names the existing entry, so a turn that runs twice cannot double a meal. `revise` restates the whole entry under the same id; the capture, thread and note carry over unless restated.
+A capture is logged once: a second `add` with the same `captureId` is refused and names the existing entry, so a turn that runs twice cannot double a meal. `revise` restates the whole entry under the same id; the capture, thread and note carry over unless restated, and it cannot take a capture another entry holds.
 
 ## Storage
 
-`$HUMANWARE_DATA_ROOT/evidence/meals/events/<yyyy-mm>.jsonl`, mode 0600, one event per line, filed by the month it was recorded. Each line has `schemaVersion`, `event` (`logged`, `revised`, `removed`), the entry `id`, `recordedAt`, and for the first two the whole entry: `eatenAt` and `day` in the given time zone, `kind`, `title`, `items`, `totals`, `confidence`, `assumptions`, `note`, `source` (`captureId`, `thread`) and `estimator` (`model`). Nothing is edited or deleted; the entry that stands is the last line for its id, and a removed id is gone from every view. The numbers are estimates from a photo, not measurements, and each entry says how sure and on what assumption.
+`$HUMANWARE_DATA_ROOT/evidence/meals/events/<yyyy-mm>.jsonl`, mode 0600, one event per line, filed by the month it was recorded. Each line has `schemaVersion`, `event` (`logged`, `revised`, `removed`), the entry `id`, `recordedAt`, and for the first two the whole entry: `eatenAt` and `day` in the given time zone, `kind`, `title`, `items`, `totals`, `confidence`, `assumptions`, `note`, `source` (`captureId`, `thread`) and `estimator` (`model`). Nothing is edited or deleted; the entry that stands is the last line for its id, and a removed id is gone from every view. A line that cannot be read, such as one cut short by a crash, is passed over and never joined to the next write; every command then reports `unreadableLines`, which is worth telling the owner, because an entry may be missing. The numbers are estimates from a photo, not measurements, and each entry says how sure and on what assumption.
 
 ## Tests
 

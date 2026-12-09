@@ -178,6 +178,16 @@ test('a meal or journal mark titles a bare photo and tells the turn its procedur
   assert.equal(firstTitle({kind: 'photo', context: 'works', transcript: ''}), 'Photo');
 });
 
+test('the same photo sent under another mark is another capture; an ordinary context never changes the id', async () => {
+  const id = async (fields) => (await normalizeCapture(itemForm({file: JPEG, note: 'Lunch', ...fields}), OPTS)).id;
+  const plain = await id({});
+  assert.equal(await id({context: 'works'}), plain, 'ids from before marks existed are unchanged');
+  assert.equal(await id({context: 'constructor'}), plain);
+  const [journal, meal] = [await id({context: 'journal'}), await id({context: 'meal'})];
+  assert.equal(new Set([plain, journal, meal]).size, 3, 'a photo keeps its taken-at time, so only the mark tells these apart');
+  assert.equal(await id({context: 'Meal'}), meal, 'a retry of the same marked capture is the same capture');
+});
+
 test('an app is told only that the capture was sent; a Shortcut still learns its version', () => {
   assert.equal(sentMessage({status: 'accepted', shortcutVersion: null, client: 'ios/1.0 (1)'}), 'Sent ✓');
   assert.equal(sentMessage({status: 'duplicate', shortcutVersion: null, client: 'ios/1.0 (1)'}), 'Already sent ✓');

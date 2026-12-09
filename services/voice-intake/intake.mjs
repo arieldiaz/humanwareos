@@ -163,9 +163,10 @@ export async function normalizeCapture(form, {maxBytes, now = new Date(), guard}
   }
   const capturedAt = new Date(captured).toISOString();
   const sha256 = sha(bytes);
-  // Location, client and context are excluded from the id: a retried upload may carry a fresher fix and is still the same capture.
-  const id = sha(JSON.stringify([kind, deviceName, deviceModel, capturedAt, sha256, ...(note ? [sha(note)] : [])])).slice(0, 32);
   const context = /^[a-z0-9-]{1,32}$/.exec(String(form.get('context') ?? '').trim().toLowerCase())?.[0] ?? null;
+  // Location, client and an ordinary context are excluded from the id: a retried upload may carry a fresher fix and is still the same capture.
+  // A mark is included: a photo keeps the time it was taken, so the same photo sent to the journal and then as a meal is two captures.
+  const id = sha(JSON.stringify([kind, deviceName, deviceModel, capturedAt, sha256, ...(note ? [sha(note)] : []), ...(marked(context) ? [{mark: context}] : [])])).slice(0, 32);
   return {id, kind, deviceName, deviceModel, capturedAt, sha256, bytes, ...type, note, url: link, fileName, context, client: optional(form.get('client')),
     shortcutVersion: shortcutVersion(form), ...normalizeLocation(form)};
 }

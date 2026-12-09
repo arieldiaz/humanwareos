@@ -182,19 +182,33 @@ private func photo(exif: [CFString: Any]) throws -> Data {
 
 @Test func dictationKeepsWhatWasSaidBeforeAPause() {
     var said = DictatedText()
-    for partial in ["Two", "Two eggs", "Two eggs and toast", "Two eggs and toast."] { said.hear(partial) }
-    #expect(said.text == "Two eggs and toast.")
-    // After a pause the recognizer starts over with only the new phrase.
-    said.hear("With")
-    said.hear("With butter")
-    #expect(said.text == "Two eggs and toast. With butter")
-    // A correction inside a phrase replaces it, shorter or not.
-    said.hear("With butter on")
-    said.hear("With butter")
-    said.hear("With better")
-    #expect(said.text == "Two eggs and toast. With better")
-    said.hear("  ")
-    said.hear("Half")
-    #expect(said.text == "Two eggs and toast. With better Half")
+    var clock = Date(timeIntervalSince1970: 1_800_000_000)
+    /// The recognizer reports `partial` after `gap` seconds: a fraction of a second inside a phrase, longer after a pause.
+    func hear(_ partial: String, after gap: TimeInterval = 0.2) {
+        clock += gap
+        said.hear(partial, at: clock)
+    }
+    for partial in ["Two", "Two eggs", "Two eggs and toast"] { hear(partial) }
+    // A correction inside a phrase replaces it, even shorter and beginning differently.
+    hear("2 eggs and toast")
+    #expect(said.text == "2 eggs and toast")
+    // Punctuation settles after the speaker stops; it is still the same phrase.
+    hear("2 eggs and toast.", after: 1.5)
+    #expect(said.text == "2 eggs and toast.")
+    // After a pause the recognizer starts over with only the new phrase, whatever its length.
+    hear("And a large coffee with oat milk", after: 2)
+    #expect(said.text == "2 eggs and toast. And a large coffee with oat milk")
+    hear("And a large coffee with oat milk please")
+    hear("And a large coffee with oat milk")
+    hear("And a large coffee with almond milk", after: 0.3)
+    #expect(said.text == "2 eggs and toast. And a large coffee with almond milk")
+    // A new phrase that happens to begin with the same word is still much shorter than the last.
+    hear("And", after: 2)
+    hear("And half the toast")
+    #expect(said.text == "2 eggs and toast. And a large coffee with almond milk And half the toast")
+    // An empty report loses nothing.
+    hear("  ")
+    hear("Done", after: 1)
+    #expect(said.text == "2 eggs and toast. And a large coffee with almond milk And half the toast Done")
     #expect(DictatedText().text.isEmpty)
 }

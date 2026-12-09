@@ -79,10 +79,15 @@ public enum PhotoTimestamp {
 
 /// The text of a dictated note as the recognizer reports it. On-device
 /// recognition restarts its transcript after a pause in speech, reporting only
-/// what came after; this keeps what was said before the pause.
+/// what came after, and gives no sign that it did; this keeps what was said
+/// before the pause. It is a judgment from the text and its timing, so the
+/// note stays on screen and editable while it is dictated.
 public struct DictatedText: Sendable, Equatable {
     private var kept = ""
     private var latest = ""
+    private var heardAt: Date?
+    /// Results inside a phrase arrive several times a second; silence this long came first if the transcript restarted.
+    static let pause: TimeInterval = 0.7
 
     public init() {}
 
@@ -90,14 +95,18 @@ public struct DictatedText: Sendable, Equatable {
     public var text: String { [kept, latest].filter { !$0.isEmpty }.joined(separator: " ") }
 
     /// Takes the recognizer's transcript, which grows and is corrected in
-    /// place while a phrase is spoken. One that is suddenly much shorter, or
-    /// shorter and starting with another word, is a new phrase after a pause.
-    public mutating func hear(_ transcript: String) {
+    /// place while a phrase is spoken, so a correction may be shorter or begin
+    /// differently ("Two eggs" becoming "2 eggs"). It is a new phrase when it
+    /// is suddenly less than half as long, or when it follows a pause and
+    /// begins with another word.
+    public mutating func hear(_ transcript: String, at now: Date = Date()) {
         let heard = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        let restarted = heard.count < latest.count / 2
-            || (heard.count < latest.count && Self.firstWord(heard) != Self.firstWord(latest))
+        let paused = heardAt.map { now.timeIntervalSince($0) >= Self.pause } ?? false
+        let restarted = !latest.isEmpty
+            && (heard.count < latest.count / 2 || (paused && Self.firstWord(heard) != Self.firstWord(latest)))
         if restarted { kept = text }
         latest = heard
+        heardAt = now
     }
 
     private static func firstWord(_ text: String) -> Substring {

@@ -99,6 +99,8 @@ class MealLog(unittest.TestCase):
             {**LATTE, "title": " "},
             {**LATTE, "eatenAt": "breakfast time"},
             {**LATTE, "eatenAt": "2026-03-05T09:00:00"},
+            {**LATTE, "eatenAt": "0001-01-01T09:00:00"},
+            {**LATTE, "eatenAt": "2025-03-01T09:00:00"},
             {k: v for k, v in LATTE.items() if k != "eatenAt"},
             [LATTE],
         ]
@@ -106,6 +108,25 @@ class MealLog(unittest.TestCase):
             self.run_tool("add", body=body, code=2)
         self.assertEqual(self.run_tool("day")["count"], 0)
         self.assertFalse(list((self.root / "evidence/meals/events").glob("*.jsonl")))
+
+    def test_a_line_cut_short_by_a_crash_is_counted_and_costs_nothing_else(self):
+        first = self.run_tool("add", body=LATTE)["entry"]
+        log = self.root / "evidence/meals/events/2026-03.jsonl"
+        with log.open("a") as handle:
+            handle.write('{"schemaVersion":1,"event":"logged","id":"meal-torn","recordedAt":"2026-03-04T12:3')
+        day = self.run_tool("day")
+        self.assertEqual((day["count"], day["unreadableLines"]), (1, 1), "the day still reads, and says a line is damaged")
+        added = self.run_tool("add", body=BREAKFAST)
+        self.assertEqual((added["day"]["count"], added["unreadableLines"]), (2, 1), "the next entry is not joined onto the torn line")
+        self.assertEqual([json.loads(line)["id"] for line in log.read_text().splitlines() if line.endswith("}")][-1], added["entry"]["id"])
+        log.write_text(log.read_text() + '"just a string"\n{"event":"exploded","id":"x"}\n')
+        self.assertEqual(self.run_tool("remove", first["id"])["unreadableLines"], 3)
+
+    def test_a_revision_cannot_take_another_entrys_capture(self):
+        self.run_tool("add", body=BREAKFAST)
+        latte = self.run_tool("add", body=LATTE)["entry"]
+        self.run_tool("revise", latte["id"], body={**LATTE, "captureId": "a" * 32}, code=2)
+        self.assertEqual(self.run_tool("revise", latte["id"], body={**LATTE, "captureId": "b" * 32})["entry"]["source"]["captureId"], "b" * 32)
 
     def test_the_time_zone_and_data_root_must_be_named(self):
         self.assertEqual(meals.main(["--tz", "Mars/Olympus", "day"], stdout=io.StringIO()), 2)

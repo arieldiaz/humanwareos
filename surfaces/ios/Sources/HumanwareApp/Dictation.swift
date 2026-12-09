@@ -22,6 +22,8 @@ final class Dictation {
     @ObservationIgnored private var said = DictatedText()
     /// Counts starts, so a late result from an earlier one is ignored.
     @ObservationIgnored private var run = 0
+    /// False once `stop` is called, so a start still asking for permission does not open the microphone afterwards.
+    @ObservationIgnored private var wanted = false
 
     /// Whether this device recognizes its language without sending audio anywhere.
     static var isSupported: Bool { SFSpeechRecognizer()?.supportsOnDeviceRecognition == true }
@@ -29,11 +31,12 @@ final class Dictation {
     func start() async {
         guard !isListening else { return }
         problem = nil
+        wanted = true
         guard await Self.permitted() else {
             problem = "Allow Speech Recognition and the microphone in Settings to dictate."
             return
         }
-        guard !isListening else { return }
+        guard wanted, !isListening else { return }
         guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
             problem = "Dictation is not available on this device right now."
             return
@@ -71,8 +74,11 @@ final class Dictation {
     }
 
     /// Stops the microphone. The recognizer finishes what it heard, so the
-    /// last words may still arrive just after.
-    func stop() {
+    /// last words may still arrive just after. `releasingAudio` is false when
+    /// a voice recording has just taken the microphone: the audio session is
+    /// then the recorder's, and is left as it is.
+    func stop(releasingAudio: Bool = true) {
+        wanted = false
         guard isListening else { return }
         isListening = false
         engine?.inputNode.removeTap(onBus: 0)
@@ -82,7 +88,7 @@ final class Dictation {
         engine = nil
         request = nil
         task = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if releasingAudio { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
 
     private func heard(_ transcript: String?, ended: Bool, run: Int) {

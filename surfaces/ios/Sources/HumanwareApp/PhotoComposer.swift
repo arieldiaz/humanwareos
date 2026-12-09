@@ -26,7 +26,10 @@ struct PhotoComposer: View {
     @State private var preview: Image?
     #if os(iOS)
     @State private var dictation = Dictation()
-    @State private var canRecognize = Dictation.isSupported
+    @State private var canRecognize = false
+    /// The note as dictation last wrote it; once the owner edits it by hand, later words no longer replace it.
+    @State private var dictated: String?
+    @Environment(\.scenePhase) private var phase
     #endif
     /// Where an unmarked photo goes, such as "your inbox".
     let destination: String
@@ -37,7 +40,6 @@ struct PhotoComposer: View {
 
     init(draft: PhotoDraft, destination: String, canDictate: Bool, done: @escaping (PhotoDraft, Bool) -> Void) {
         _draft = State(initialValue: draft)
-        _preview = State(initialValue: Self.image(draft.data))
         self.destination = destination
         self.canDictate = canDictate
         self.done = done
@@ -63,16 +65,19 @@ struct PhotoComposer: View {
                     Text(draft.mark?.explanation ?? "Sent to \(destination).")
                 }
                 Section("Note") {
-                    TextField("Add a note", text: $draft.note, axis: .vertical).lineLimit(2...8)
                     #if os(iOS)
+                    // Typing waits while words are arriving, so neither overwrites the other.
+                    TextField("Add a note", text: $draft.note, axis: .vertical).lineLimit(2...8).disabled(dictation.isListening)
                     if canRecognize {
                         Button(dictation.isListening ? "Stop" : "Dictate", systemImage: dictation.isListening ? "stop.circle.fill" : "mic") {
                             toggleDictation()
                         }
                         .tint(dictation.isListening ? .red : nil)
-                        .disabled(!canDictate)
+                        .disabled(!canDictate && !dictation.isListening)
                         if let problem = dictation.problem { Text(problem).font(.footnote).foregroundStyle(.orange) }
                     }
+                    #else
+                    TextField("Add a note", text: $draft.note, axis: .vertical).lineLimit(2...8)
                     #endif
                 }
             }
@@ -85,8 +90,20 @@ struct PhotoComposer: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Send") { finish(send: true) } }
             }
         }
+        // Leaving is Cancel or Send: a swipe would drop a photo that exists nowhere else.
+        .interactiveDismissDisabled()
+        .task {
+            preview = Self.image(draft.data)
+            #if os(iOS)
+            canRecognize = Dictation.isSupported
+            #endif
+        }
         #if os(iOS)
         .onDisappear { dictation.stop() }
+        // The app holds the microphone in the background for voice notes only.
+        .onChange(of: phase) { _, phase in if phase == .background { dictation.stop() } }
+        // A voice note started from outside the app (the Action button) takes the microphone.
+        .onChange(of: canDictate) { _, free in if !free { dictation.stop(releasingAudio: false) } }
         #endif
     }
 
@@ -103,8 +120,16 @@ struct PhotoComposer: View {
     /// Spoken words follow whatever the note already says.
     private func toggleDictation() {
         if dictation.isListening { dictation.stop(); return }
+        guard canDictate else { return }
         let before = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
-        dictation.onText = { said in draft.note = before.isEmpty ? said : before + " " + said }
+        dictated = draft.note
+        dictation.onText = { said in
+            // The last words can arrive just after Stop; they do not replace what was typed since.
+            guard draft.note == dictated else { return }
+            let note = before.isEmpty ? said : before + " " + said
+            draft.note = note
+            dictated = note
+        }
         Task { await dictation.start() }
     }
     #endif

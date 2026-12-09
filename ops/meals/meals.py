@@ -24,6 +24,7 @@ sys.dont_write_bytecode = True
 SCHEMA_VERSION = 1
 KINDS = ("meal", "snack", "drink")
 CONFIDENCE = ("low", "medium", "high")
+EVENTS = ("logged", "revised", "removed")
 # Per item and summed per entry and per day. Only kcal and the three macros are required.
 REQUIRED = ("kcal", "proteinG", "carbsG", "fatG")
 OPTIONAL = ("fiberG", "sugarG", "saturatedFatG", "sodiumMg", "alcoholG", "caffeineMg", "waterMl")
@@ -108,6 +109,8 @@ def eaten_at(value, zone: ZoneInfo, now: datetime) -> datetime:
     when = (when.replace(tzinfo=zone) if when.tzinfo is None else when).astimezone(zone)
     if when > now + timedelta(minutes=5):
         raise MealError("eatenAt is in the future")
+    if when < now - timedelta(days=366):
+        raise MealError("eatenAt is more than a year ago")
     return when
 
 
@@ -136,13 +139,28 @@ def normalize(raw, zone: ZoneInfo, now: datetime) -> dict:
     }
 
 
-def read_events(root: Path) -> list[dict]:
+def read_events(root: Path) -> tuple[list[dict], int]:
+    """Every event on file, and how many lines could not be read.
+
+    A line cut short by a crash or a full disk is counted and passed over, so one
+    torn write never takes the rest of the log with it.
+    """
     directory = log_dir(root)
-    events = []
+    events, unreadable = [], 0
     for path in sorted(directory.glob("*.jsonl")) if directory.is_dir() else []:
-        with path.open(encoding="utf-8") as handle:
-            events += [json.loads(line) for line in handle if line.strip()]
-    return events
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                    if not isinstance(event, dict) or not isinstance(event.get("id"), str) or event.get("event") not in EVENTS:
+                        raise ValueError("not an event")
+                except ValueError:
+                    unreadable += 1
+                    continue
+                events.append(event)
+    return events, unreadable
 
 
 def current(events: list[dict]) -> dict[str, dict]:
@@ -160,8 +178,10 @@ def append(root: Path, event: dict) -> None:
     directory = log_dir(root)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / f"{event['recordedAt'][:7]}.jsonl"
+    # A line a crash cut short has no newline; the next event must not be joined onto it.
+    torn = path.exists() and path.stat().st_size > 0 and path.read_bytes()[-1:] != b"\n"
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
+        handle.write(("\n" if torn else "") + json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
 
@@ -178,7 +198,7 @@ class Log:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lock = open(directory / ".lock", "w")
         fcntl.flock(self.lock, fcntl.LOCK_EX)
-        self.entries = current(read_events(self.root))
+        self.entries = current(read_events(self.root)[0])
         return self
 
     def __exit__(self, *_):
@@ -193,10 +213,7 @@ class Log:
     def add(self, raw) -> dict:
         body = normalize(raw, self.zone, self.now)
         capture = body["source"]["captureId"]
-        # A capture is one entry: a turn that runs twice must not log the meal twice.
-        existing = capture and next((e for e in self.entries.values() if e["source"]["captureId"] == capture), None)
-        if existing:
-            raise MealError(f"capture {capture} is already logged as {existing['id']}; use revise {existing['id']}")
+        self._once(capture, None)
         seed = json.dumps([body["eatenAt"], body["title"], capture, self.now.isoformat()])
         return self._write("logged", "meal-" + hashlib.sha256(seed.encode()).hexdigest()[:10], body)
 
@@ -208,7 +225,15 @@ class Log:
             raise MealError("the entry must be a JSON object")
         # A revision restates the entry; where it came from carries over unless restated.
         carried = {"captureId": before["source"]["captureId"], "thread": before["source"]["thread"], "note": before["note"]}
-        return self._write("revised", entry_id, normalize({**{k: v for k, v in carried.items() if v}, **raw}, self.zone, self.now))
+        body = normalize({**{k: v for k, v in carried.items() if v}, **raw}, self.zone, self.now)
+        self._once(body["source"]["captureId"], entry_id)
+        return self._write("revised", entry_id, body)
+
+    def _once(self, capture: str | None, entry_id: str | None) -> None:
+        """A capture is one entry: a turn that runs twice must not log the meal twice."""
+        existing = capture and next((e for e in self.entries.values() if e["source"]["captureId"] == capture and e["id"] != entry_id), None)
+        if existing:
+            raise MealError(f"capture {capture} is already logged as {existing['id']}; use revise {existing['id']}")
 
     def remove(self, entry_id: str) -> dict:
         before = self.entries.get(entry_id)
@@ -263,21 +288,28 @@ def main(argv: list[str] | None = None, stdin=sys.stdin, stdout=sys.stdout, now:
                 raise MealError(f"standard input is not JSON: {error}") from error
             with Log(root, zone, moment) as log:
                 record = log.add(raw) if args.command == "add" else log.revise(args.id, raw) if args.command == "revise" else log.remove(args.id)
-            entries = current(read_events(root))
-            day = record.get("day") or parse_day(None, zone, moment)
-            result = {"entry": record, "day": {k: v for k, v in day_view(entries, day).items() if k != "entries"}}
+            events, unreadable = read_events(root)
+            result = {"entry": record, "day": {k: v for k, v in day_view(current(events), record["day"]).items() if k != "entries"}}
         elif args.command == "day":
-            result = day_view(current(read_events(root)), parse_day(args.day, zone, moment))
+            events, unreadable = read_events(root)
+            result = day_view(current(events), parse_day(args.day, zone, moment))
         else:
             first, last = date.fromisoformat(parse_day(args.first, zone, moment)), date.fromisoformat(parse_day(args.last, zone, moment))
             if last < first or (last - first).days > 366:
                 raise MealError("a range runs forward and covers at most a year")
-            entries = current(read_events(root))
+            events, unreadable = read_events(root)
+            entries = current(events)
             result = {"days": [{k: v for k, v in day_view(entries, (first + timedelta(days=n)).isoformat()).items() if k != "entries"}
                                for n in range((last - first).days + 1)]}
+        if unreadable:
+            # Said every time, so a damaged log is never mistaken for a light day.
+            result["unreadableLines"] = unreadable
     except MealError as error:
         print(f"meals: {error}", file=sys.stderr)
         return 2
+    except OSError as error:
+        print(f"meals: the log could not be read or written: {error}", file=sys.stderr)
+        return 1
     json.dump(result, stdout, ensure_ascii=False, indent=2)
     stdout.write("\n")
     return 0
