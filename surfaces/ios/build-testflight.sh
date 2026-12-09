@@ -1,10 +1,8 @@
 #!/bin/sh
 # Archives the iOS app, with its Watch app, and uploads it to TestFlight internal testing.
 #
-# NEVER RUN: it needs the App Store Connect app record and API key, which do not
-# exist yet. The project it archives is built by build-simulator.sh; the
-# authentication and export options below are not yet proven. Correct them on the
-# first real upload and remove this notice.
+# Before the first upload, the instance's Apple team needs the identifiers and
+# app record listed under "First upload" in README.md.
 #
 # Usage: build-testflight.sh <instance xcconfig> [icon source PNG]
 # Needs Xcode (selected with xcode-select) and XcodeGen. The App Store Connect
