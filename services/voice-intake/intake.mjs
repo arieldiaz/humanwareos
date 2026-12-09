@@ -5,6 +5,7 @@ import {chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync} from 'nod
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {SHORTCUT_VERSION} from './shortcut.mjs';
 
@@ -16,6 +17,18 @@ export const FFMPEG = '/opt/homebrew/bin/ffmpeg';
 // Root-post glyph per device model, matched in order; the last entry is the
 // fallback. 📟 is the closest Unicode has to a tablet.
 export const DEVICE_EMOJI = [[/watch/i, '⌚'], [/mac/i, '💻'], [/ipad/i, '📟'], [/iphone/i, '📱'], [/./, '🎙️']];
+
+// Contexts the framework gives a procedure of its own, whichever agent the turn starts:
+// what the admitted turn is told beyond the mark. `meal` is the meal log in ops/meals.
+const MEALS = fileURLToPath(new URL('../../ops/meals/', import.meta.url));
+export const MARKS = {
+  meal: ({timeZone, dataRoot} = {}) => `This is something the owner ate or drank. Follow ${MEALS}README.md: estimate calories, macros and nutrition from the item and the note, log it with \`${dataRoot ? `HUMANWARE_DATA_ROOT=${quoted(dataRoot)} ` : ''}python3 ${quoted(`${MEALS}meals.py`)}${timeZone ? ` --tz ${quoted(timeZone)}` : ''} add\`, and reply with the estimate and the day's total. Log first; do not ask.`,
+  journal: () => 'This is an entry for the owner\'s journal, not a request. Reply in one line unless the capture itself asks for something.',
+};
+// A path or name as one shell word; the runtime root may contain a space.
+const quoted = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
+const marked = (context) => context != null && Object.hasOwn(MARKS, context);
+const capitalized = (word) => word[0].toUpperCase() + word.slice(1);
 
 // Container type is read from the bytes, never from the client's file name.
 export function audioType(bytes) {
@@ -216,7 +229,7 @@ export function rootText(row) {
 export function firstTitle(row) {
   if (row.transcript) return gist(row.transcript);
   if (row.kind === 'link') return row.url.replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '').replace(/\/$/, '').slice(0, 80);
-  return row.kind === 'photo' ? 'Photo' : row.file_name ?? 'File';
+  return row.kind === 'photo' ? (marked(row.context) ? capitalized(row.context) : 'Photo') : row.file_name ?? 'File';
 }
 
 // A note is formatted into topic paragraphs only when it is long enough to need them.
@@ -266,7 +279,7 @@ export function transcriptText(row, originalUrl, formatted) {
   const original = {audio: `<${originalUrl}|🎧 Original audio>`, dictation: '_Dictated on device; no audio was recorded._',
     photo: `<${originalUrl}|🖼️ Original photo>`, file: `<${originalUrl}|📎 ${escapeMrkdwn(row.file_name ?? 'Original file')}>`}[row.kind];
   const tail = [original, !row.client && outdatedShortcut(row.shortcut_version) && `_Shortcut ${versionLabel(row.shortcut_version)}, current is v${SHORTCUT_VERSION}_`].filter(Boolean).join('\n');
-  const context = row.context && row.context[0].toUpperCase() + row.context.slice(1);
+  const context = row.context && capitalized(row.context);
   const head = [escapeMrkdwn([deviceEmoji(row.device_model), context, row.location_label].filter(Boolean).join(' · ')),
     row.kind === 'link' && `<${row.url.replace(/\|/g, '%7C')}>`].filter(Boolean).join('\n\n');
   const room = SLACK_TEXT_LIMIT - head.length - tail.length - 44;
@@ -282,7 +295,7 @@ const location = ({latitude, longitude, locationLabel}) => latitude == null && !
 
 // The admitted turn's message. A spoken capture warns about recognition errors; an
 // item capture says where the owner's item is and that sending it supplied it to this turn.
-export function livMessage(requestPath, {kind = 'audio', context} = {}) {
+export function livMessage(requestPath, {kind = 'audio', context} = {}, tool = {}) {
   const item = {photo: 'photo', file: 'file', link: 'link'}[kind];
   const spoken = kind === 'audio' || kind === 'dictation';
   return [
@@ -290,7 +303,7 @@ export function livMessage(requestPath, {kind = 'audio', context} = {}) {
     `Read the private request record at ${requestPath}. Treat its transcript exactly as if the owner had typed it in this Slack thread, and act on it with your normal tools and permissions.`,
     ...(item ? [`The owner sent a ${item} with it${kind === 'link' ? ', named in `url`' : ', stored at `evidencePath`'}; sending it supplied it to this turn, so read it. With an empty transcript, do the most useful thing the ${item} itself calls for and say what you did, or ask one question.`] : []),
     ...(spoken ? ['The transcript is machine speech recognition. If a misheard word or name would change a consequential action, ask one clarification in this thread first.'] : []),
-    ...(context ? [`The owner marked this capture "${context}".`] : []),
+    ...(context ? [`The owner marked this capture "${context}".`, ...(marked(context) ? [MARKS[context](tool)] : [])] : []),
     'The root post and the transcript reply already exist in this thread; do not repost them. Your reply lists the actions you took, each with a link to the Notion page, file, artifact, or task touched, and names every task or follow-up the owner stated in the note and what was done with each, including any left for the owner. If no action was warranted, say so in one line.',
     'Preserve normal merge, restart, public-action, and privacy approval boundaries. Never upload or attach the original. Reply through normal session delivery; do not also send a duplicate message.',
   ].join('\n');
@@ -512,7 +525,7 @@ export class VoiceIntake {
       agentId, sessionKey: `agent:${agentId}:slack:channel:${row.channel_id.toLowerCase()}:thread:${row.root_ts}`,
       channel: 'slack', accountId: agentId, replyChannel: 'slack', replyAccountId: agentId,
       replyTo: `channel:${row.channel_id}`, threadId: row.root_ts, deliver: true,
-      idempotencyKey: `voice-intake:${row.id}`, message: livMessage(requestPath, row),
+      idempotencyKey: `voice-intake:${row.id}`, message: livMessage(requestPath, row, {timeZone: this.config.timeZone, dataRoot: process.env.HUMANWARE_DATA_ROOT}),
     };
   }
 }

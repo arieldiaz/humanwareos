@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import {mkdtempSync, readFileSync, rmSync, statSync} from 'node:fs';
+import {existsSync, mkdtempSync, readFileSync, rmSync, statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {BROOKLYN, JPEG, M4A, NOW, PDF, captureForm, fixture, itemForm} from './fixture.mjs';
 import {Store, firstTitle, itemType, livMessage, normalizeCapture, sentMessage, transcriptText} from './intake.mjs';
@@ -153,6 +154,28 @@ test('a context is shown, recorded, and starts the mapped agent; an unmapped one
   await plain.intake.drain();
   assert.equal(plain.calls[0][1].agentId, 'liv', 'without a map every capture goes to the default agent, still marked');
   assert.match(plain.calls[0][1].message, /marked this capture "works"/);
+});
+
+test('a meal or journal mark titles a bare photo and tells the turn its procedure; other marks do not', async () => {
+  const {intake, posts, calls} = fixture({config: {timeZone: 'America/Chicago'}});
+  const meal = await intake.accept(itemForm({file: JPEG, context: 'meal'}));
+  await intake.accept(itemForm({file: JPEG, context: 'journal', note: 'Sunrise over the ridge', capturedAt: '2026-11-06T11:04:00-05:00'}));
+  await intake.accept(itemForm({file: JPEG, context: 'constructor', capturedAt: '2026-11-06T11:05:00-05:00'}));
+  await intake.drain();
+  await intake.idle();
+  assert.deepEqual(posts.filter(post => post.part === 'root').map(post => post.text), ['Meal', 'Sunrise over the ridge', 'Photo']);
+  assert.match(posts[1].text, /^📱 · Meal\n\n/);
+  const tool = fileURLToPath(new URL('../../ops/meals/', import.meta.url));
+  assert.ok(existsSync(`${tool}README.md`) && existsSync(`${tool}meals.py`), 'the procedure the turn is sent to exists');
+  assert.ok(calls[0][1].message.includes(`marked this capture "meal".\nThis is something the owner ate or drank. Follow ${tool}README.md`));
+  assert.ok(calls[0][1].message.includes(`python3 '${tool}meals.py' --tz 'America/Chicago' add\``), 'each path is one shell word');
+  assert.equal(calls[0][1].agentId, 'liv');
+  assert.equal(request(intake, meal.captureId).context, 'meal');
+  assert.match(calls[1][1].message, /marked this capture "journal"\.\nThis is an entry for the owner's journal, not a request\./);
+  assert.match(calls[2][1].message, /marked this capture "constructor"\.\nThe root post/, 'an inherited property name is not a mark');
+  assert.match(livMessage('/tmp/request.json', {kind: 'photo', context: 'meal'}), /meals\.py' add`/, 'no time zone, no flag');
+  assert.match(livMessage('/tmp/request.json', {kind: 'photo', context: 'meal'}, {dataRoot: "/data/owner's root"}), /`HUMANWARE_DATA_ROOT='\/data\/owner'\\''s root' python3 '/);
+  assert.equal(firstTitle({kind: 'photo', context: 'works', transcript: ''}), 'Photo');
 });
 
 test('an app is told only that the capture was sent; a Shortcut still learns its version', () => {
