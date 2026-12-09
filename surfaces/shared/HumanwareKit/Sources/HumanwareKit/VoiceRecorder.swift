@@ -88,7 +88,7 @@ public final class VoiceRecorder {
             Self.deactivateSession()
             throw error as? RecordingStoreError == .lowStorage ? Failure.lowStorage : Failure.couldNotStart(error.localizedDescription)
         }
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in file.append(buffer) }
+        Self.installTap(on: input, format: format, into: file)
         do {
             engine.prepare()
             try engine.start()
@@ -167,6 +167,14 @@ public final class VoiceRecorder {
         #endif
         // A route change that leaves the engine running needs nothing; one that
         // stops it is caught by the watchdog within a second.
+    }
+
+    /// The audio system calls the tap on its own thread. Written inside a
+    /// main-actor method, the closure would be bound to the main actor and
+    /// Swift would stop the process at the first buffer, so it is made here,
+    /// outside any actor.
+    nonisolated static func installTap(on node: AVAudioNode, format: AVAudioFormat, into file: RecordingFile) {
+        node.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in file.append(buffer) }
     }
 
     private static func activateSession() throws {
