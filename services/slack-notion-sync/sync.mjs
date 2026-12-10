@@ -500,14 +500,20 @@ export function pendingStatusCommands(text, state, now = new Date()) {
   return commands;
 }
 
-// Run lifecycle queues a command per transition. Only the newest one for a root is worth a Slack write.
+// Run lifecycle queues a command per transition. Only the newest one for a root is worth a Slack write. A
+// conditional command behind a pending one is judged against the status that one leaves, not against a root
+// it has not reached yet: it replaces the pending command when it names that status and is dropped otherwise.
 export function latestStatusCommands(commands) {
   const byThread = new Map();
   for (const command of commands) {
     const threadKey = `${command.channelId}:${command.messageTs}`;
-    const ids = [...(byThread.get(threadKey)?.ids ?? []), command.id];
+    const pending = byThread.get(threadKey);
+    const {when, ...unconditional} = command;
+    const next = !pending || when === undefined ? command
+      : pending.command.status !== when ? pending.command
+      : pending.command.when === undefined ? unconditional : {...unconditional, when: pending.command.when};
     byThread.delete(threadKey);
-    byThread.set(threadKey, {threadKey, command, ids});
+    byThread.set(threadKey, {threadKey, command: next, ids: [...(pending?.ids ?? []), command.id]});
   }
   return [...byThread.values()];
 }
