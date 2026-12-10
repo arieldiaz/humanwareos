@@ -7,9 +7,15 @@ import SwiftUI
 /// The Capture screen: opens ready to record, with text, photo, camera and
 /// meal beside it, and below, the recordings this device holds. A switch picks
 /// the context; the default is the inbox. A photo, chosen or taken, stops at
-/// `PhotoComposer` for its mark, time and note before it is sent.
+/// `PhotoComposer` for its mark, time and note before it is sent. A quick
+/// action (`CaptureAction`) opens it already doing one of these.
 public struct CaptureView: View {
     @Bindable var center: CaptureCenter
+    /// What a quick action asked for; taken, set back to nil, and done.
+    @Binding var action: CaptureAction?
+    /// An action that arrived while the Device sheet was open, done once it has closed.
+    @State private var deferred: CaptureAction?
+    @FocusState private var typing: Bool
     @State private var player = RecordingPlayer()
     @State private var text = ""
     @State private var picked: PhotosPickerItem?
@@ -22,7 +28,10 @@ public struct CaptureView: View {
     @State private var problem: String?
     @Environment(\.colorScheme) private var scheme
 
-    public init(center: CaptureCenter) { self.center = center }
+    public init(center: CaptureCenter, action: Binding<CaptureAction?> = .constant(nil)) {
+        self.center = center
+        _action = action
+    }
 
     private var recorder: VoiceRecorder { center.recorder }
 
@@ -44,6 +53,7 @@ public struct CaptureView: View {
                 recordButton
                 HStack(spacing: 12) {
                     TextField("Type a note", text: $text, axis: .vertical).lineLimit(1...4).textFieldStyle(.roundedBorder)
+                        .focused($typing)
                     Button("Send", systemImage: "arrow.up.circle.fill") { sendText() }
                         .labelStyle(.iconOnly).font(.title).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -61,7 +71,14 @@ public struct CaptureView: View {
             .tint(tint)
             .navigationTitle("Capture")
             .toolbar { Button("Device", systemImage: "key") { showingEnrollment = true } }
-            .sheet(isPresented: $showingEnrollment) { EnrollmentView(center: center) }
+            .sheet(isPresented: $showingEnrollment, onDismiss: { if let next = deferred { deferred = nil; perform(next) } }) {
+                EnrollmentView(center: center)
+            }
+            .onChange(of: action, initial: true) { _, requested in
+                guard let requested else { return }
+                action = nil
+                perform(requested)
+            }
             .sheet(item: $draft) { photo in
                 PhotoComposer(draft: photo, destination: destination, canDictate: !recorder.isRecording) { edited, send in
                     draft = nil
@@ -117,6 +134,29 @@ public struct CaptureView: View {
             } else {
                 Text("Stopping saves it on this device, then sends it.").font(.footnote).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    /// Does what a quick action asked. A photo in the composer or a camera
+    /// already open stays as it is: the app just comes forward on it.
+    private func perform(_ action: CaptureAction) {
+        if showingEnrollment {
+            // A sheet asked for while another is closing is dropped, so this waits for the close.
+            deferred = action
+            showingEnrollment = false
+            return
+        }
+        switch action {
+        case .voice:
+            if !recorder.isRecording { toggleRecording() }
+        case .note:
+            if draft == nil, camera == nil { typing = true }
+        case .photo, .meal:
+            #if os(iOS)
+            guard draft == nil, camera == nil, taken == nil else { return }
+            typing = false
+            camera = CameraRequest(mark: action == .meal ? .meal : nil)
+            #endif
         }
     }
 
