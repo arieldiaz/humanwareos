@@ -134,9 +134,11 @@ def report_channel(instance, manifest, initiating):
 def schedule_wake(args, approval_id, report, channel):
     prompt = (
         f'Verify Humanware cutover {approval_id} using {report}. '
-        'Read the cutover logs and active runtime manifest. Post one line to the channel stating success or the precise '
-        'failure and the deploy path taken (switch, reload, or restart), then put the evidence in the first reply in that '
-        'thread: the `Deploy complete` line, and for a switch or reload whether the gateway process and start time are '
+        'Read the cutover logs and active runtime manifest. On success, post exactly "Humanware cutover succeeded." '
+        'as the channel root; otherwise use a short human-readable cutover outcome label. No emoji, IDs, or timestamps '
+        'in the root; Slack supplies the timestamp. Put technical details and evidence in the first reply: the approval '
+        'and runtime build IDs, any precise failure, the deploy path taken (switch, reload, or restart), '
+        'the `Deploy complete` line when present, and for a switch or reload whether the gateway process and start time are '
         'unchanged. When the deploy reported plugin replacement as pending, run `openclaw gateway call config.get --json` and '
         'say whether appliedConfigHash now equals configRevisionHash. Answer NO_REPLY so nothing else is posted. '
         'Do not start, retry, or restart anything. If the cutover is still running, schedule one new check 15 minutes later '
