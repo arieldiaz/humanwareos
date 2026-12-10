@@ -45,7 +45,9 @@ jobs:
           python3 services/observability/credential-posture/test_collector.py
           python3 services/observability/net-monitor/test_net_monitor.py
       - name: macOS surface
-        run: swift build --package-path surfaces/macos/HumanwareOS
+        run: |
+          swift build --package-path surfaces/macos/HumanwareOS
+          surfaces/shared/swift-test.sh surfaces/macos/HumanwareOS
       - name: Shared capture package and iOS sources
         run: |
           surfaces/shared/swift-test.sh surfaces/shared/HumanwareKit
