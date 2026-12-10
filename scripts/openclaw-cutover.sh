@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 prepare FRAMEWORK_DIR INSTANCE_DIR | activate PREPARED_JSON APPROVAL_FILE | prune RUNTIME_ROOT DATA_ROOT [KEEP] | migrations OPENCLAW_PACKAGE STATE_DIR | services PREVIOUS_RUNTIME RUNTIME" >&2
+  echo "Usage: $0 prepare FRAMEWORK_DIR INSTANCE_DIR | activate PREPARED_JSON APPROVAL_FILE | prune RUNTIME_ROOT DATA_ROOT [KEEP] | migrations OPENCLAW_PACKAGE STATE_DIR | services PREVIOUS_RUNTIME RUNTIME | path PREVIOUS_RUNTIME RUNTIME LIVE_CONFIG OPENCLAW_PACKAGE VERSION MIGRATIONS_FILE" >&2
   exit 2
 }
 
@@ -15,6 +15,7 @@ NODE_BIN=${NODE_BIN:-/opt/homebrew/opt/node/bin/node}
 OPENCLAW_BIN=${OPENCLAW_BIN:-/opt/homebrew/bin/openclaw}
 PACKAGE_TARGET=${OPENCLAW_PACKAGE_ROOT:-/opt/homebrew/lib/node_modules/openclaw}
 LAUNCHCTL=${LAUNCHCTL:-/bin/launchctl}
+CURL=${CURL:-/usr/bin/curl}
 
 # Builds and cutover transactions are rebuildable. Keep the newest KEEP of each
 # plus whatever `current` points at, so a rollback target always survives.
@@ -63,6 +64,12 @@ $(/usr/bin/plutil -convert xml1 -o - "$plist")" || return 1
       rm -rf "$runtime_root/runtime/$name"
     done
   fi
+  # Gateway code is shared between builds: keep what the live config or a remaining build's config names.
+  local code
+  for code in "$runtime_root"/gateway-code/*/; do
+    [ -d "$code" ] || continue
+    grep -qsF -- "/gateway-code/$(basename "$code")/" "$live_config" "$runtime_root"/runtime/*/config/openclaw/openclaw.json || rm -rf "$code"
+  done
   if [ -d "$data/operations/cutovers" ]; then
     ls -1 "$data/operations/cutovers" | grep '^openclaw-' | sort -r | tail -n +"$((keep + 1))" | while IFS= read -r name; do
       rm -rf "$data/operations/cutovers/$name"
@@ -156,6 +163,91 @@ services() {
   return "$failed"
 }
 
+# Which deploy path a candidate build needs. The first output line is the path, the rest say why.
+#   switch   nothing the gateway has loaded differs: repoint `current` and leave the gateway alone
+#   reload   only settings the gateway applies while running differ: write the config, and the
+#            gateway replaces its own plugins once their in-flight runs finish
+#   restart  everything else, and everything this cannot prove
+# The live settings are the ones proven on an isolated gateway: a plugin load path replaces that
+# plugin, and an exec secrets provider's command is read on each use. Every other changed key
+# restarts under approval, because hybrid reload restarts the gateway by itself for a key it
+# cannot apply hot.
+deploy_path() {
+  [ "$#" -eq 6 ] || usage
+  local previous=$1 runtime=$2 live_config=$3 package=$4 version=$5 migrations=$6 installed keys kind key reasons="" live=""
+  because() { reasons="$reasons$1"$'\n'; }
+  if [ ! -f "$previous/manifest.json" ]; then
+    because "there is no active build to compare with"
+  else
+    [ "$($JQ -r '.patchSet // ""' "$previous/manifest.json")" = "$($JQ -r '.patchSet // ""' "$runtime/manifest.json")" ] || because "the OpenClaw patch set changed"
+    [ "$($JQ -cS '.openclaw.plugins' "$previous/config/instance.json")" = "$($JQ -cS '.openclaw.plugins' "$runtime/config/instance.json")" ] || because "the OpenClaw plugin packages changed"
+    cmp -s "$live_config" "$previous/config/openclaw/openclaw.json" || because "the live gateway config is not the active build's"
+  fi
+  installed=$($JQ -r '.version // ""' "$package/package.json" 2>/dev/null) || installed=""
+  [ "$installed" = "$version" ] || because "OpenClaw ${installed:-none} is installed and $version is pinned"
+  [ ! -s "$migrations" ] || because "a state database migration is pending"
+  if keys=$($JQ -rn --slurpfile live "$live_config" --slurpfile candidate "$runtime/config/openclaw/openclaw.json" '
+    def leaf: (type != "object" and type != "array") or length == 0;
+    def leaves: [paths(leaf) as $p | [$p, getpath($p)]];
+    def applies_live: (.[0:3] == ["plugins", "load", "paths"] and length == 4)
+      or (.[0:2] == ["secrets", "providers"] and length >= 4 and (.[3] == "command" or .[3] == "trustedDirs"));
+    ($live[0] | leaves) as $a | ($candidate[0] | leaves) as $b
+    | (($a - $b) + ($b - $a)) | map(.[0]) | unique | .[]
+    | [(if applies_live then "live" else "restart" end), (map(tostring) | join("."))] | @tsv' 2>/dev/null); then
+    while IFS=$'\t' read -r kind key; do
+      case "$kind" in
+        live) live="${live}config key $key changes"$'\n' ;;
+        restart) because "config key $key changes" ;;
+      esac
+    done <<< "$keys"
+  else
+    because "the live and candidate gateway configs could not be compared"
+  fi
+  if [ -n "$reasons" ]; then printf 'restart\n%s' "$reasons"
+  elif [ -n "$live" ]; then printf 'reload\n%s' "$live"
+  else printf 'switch\nthe gateway config, OpenClaw version, patch set and plugin packages are unchanged\n'
+  fi
+}
+
+# The gateway process. A live deploy must end with the one it started with.
+gateway_identity() {
+  local pid
+  pid=$("$OPENCLAW_BIN" gateway status --json 2>/dev/null | $JQ -r '.service.runtime.pid // empty') || return 1
+  [ -n "$pid" ] || return 1
+  $JQ -n --argjson pid "$pid" --arg started "$(LC_ALL=C /bin/ps -o lstart= -p "$pid" | /usr/bin/sed 's/^ *//;s/ *$//')" '{pid: $pid, started: $started}'
+}
+
+# Wait for the running gateway to take up a written config: its config revision must leave
+# (`not`) or return to (`is`) REVISION and be the applied one. Prints one of:
+#   applied  the gateway runs the written config
+#   pending  in-flight runs outlasted the gateway's 60-second drain; it keeps the previous
+#            plugins and applies the change by itself the moment those runs finish
+#   refused  it neither applied the config nor drained for it: it kept the previous plugins
+#   failed   it reports a plugin it could neither replace nor restore
+# A draining gateway reports `reloading` for the whole drain, so one that is quiet and unapplied
+# after LIVE_REFUSAL_SECONDS without ever reporting it has refused the change.
+gateway_settle() {
+  local port=$1 relation=$2 revision=$3 waited=0 step=${LIVE_SETTLE_INTERVAL:-3} state current applied phase drained=0
+  while :; do
+    phase=$("$CURL" -s -m 5 "http://127.0.0.1:$port/readyz" 2>/dev/null | $JQ -r '.pluginReload.phase // ""' 2>/dev/null) || phase=""
+    if [ "$phase" = failed ]; then echo failed; return; fi
+    [ -z "$phase" ] || drained=1
+    state=$("$OPENCLAW_BIN" gateway call config.get --json 2>/dev/null | $JQ -r '[.configRevisionHash, .appliedConfigHash] | @tsv' 2>/dev/null) || state=""
+    current=${state%%$'\t'*}
+    applied=${state##*$'\t'}
+    if [ -n "$current" ] && [ "$current" = "$applied" ] && [ -z "$phase" ]; then
+      case "$relation" in
+        not) [ "$current" = "$revision" ] || { echo applied; return; } ;;
+        is) [ "$current" != "$revision" ] || { echo applied; return; } ;;
+      esac
+    fi
+    if [ -z "$phase" ] && [ "$drained" -eq 0 ] && [ "$waited" -ge "${LIVE_REFUSAL_SECONDS:-30}" ]; then echo refused; return; fi
+    [ "$waited" -lt "${LIVE_SETTLE_SECONDS:-90}" ] || { echo pending; return; }
+    sleep "$step"
+    waited=$((waited + step))
+  done
+}
+
 copy_database() {
   local source=$1 target=$2 part
   mkdir -p "$target"
@@ -187,6 +279,13 @@ prepare() {
   staged_bin="$transaction/staged/node_modules/openclaw/openclaw.mjs"
   candidate="$runtime/config/openclaw/openclaw.json"
   OPENCLAW_STATE_DIR="$transaction/validation-state" OPENCLAW_CONFIG_PATH="$candidate" "$NODE_BIN" "$staged_bin" config validate
+  # Load each plugin the config names with the candidate's own loader before anything live is
+  # touched: a plugin that cannot register would be missing after a restart and refused by a reload.
+  local plugin
+  while IFS= read -r plugin; do
+    OPENCLAW_STATE_DIR="$transaction/validation-state" OPENCLAW_CONFIG_PATH="$candidate" "$NODE_BIN" "$staged_bin" plugins inspect "$plugin" --runtime --json 2>/dev/null |
+      $JQ -e '.plugin.status == "loaded"' >/dev/null || { echo "OpenClaw prepare: plugin $plugin does not load from the candidate build" >&2; exit 1; }
+  done < <($JQ -r '.plugins.load.paths[]? | split("/") | last' "$candidate")
   migrations "$transaction/staged/node_modules/openclaw" "$HOME/.openclaw" > "$transaction/migrations"
   $JQ -n \
     --arg framework "$framework" --arg instance "$instance" --arg runtime "$runtime" \
@@ -239,9 +338,22 @@ activate() {
   # consumed, or stopped. One it would migrate makes this window back them up and run Doctor.
   migrations "$candidate_package" "$live_state" > "$report/migrations"
 
+  previous_runtime=""
+  [ ! -L "$current" ] || previous_runtime=$(readlink "$current")
+  printf '%s\n' "$previous_runtime" > "$report/previous-runtime"
+  candidate_gateway status --json > "$report/gateway-pre-suspend-status.json"
+  deploy_path "$previous_runtime" "$runtime" "$live_config" "$PACKAGE_TARGET" "$version" "$report/migrations" > "$report/path"
+  # A gateway that is not serving has nothing to keep running; the restart path starts it.
+  if [ "$(head -1 "$report/path")" != restart ] && ! $JQ -e '.service.loaded == true and .rpc.ok == true' "$report/gateway-pre-suspend-status.json" >/dev/null; then
+    printf 'restart\nthe gateway is not running\n' > "$report/path"
+  fi
+  if [ "$(head -1 "$report/path")" != restart ]; then
+    activate_live
+    return
+  fi
+
   # Drain, then consume the approval, then stop: the suspension window is short,
   # so nothing slow may sit between the drain and the stop.
-  candidate_gateway status --json > "$report/gateway-pre-suspend-status.json"
   if $JQ -e '.service.loaded == false and .port.status == "free"' "$report/gateway-pre-suspend-status.json" >/dev/null; then
     active=0
   elif candidate_gateway suspend --wait 60 --expect-final --json > "$report/suspend.json" 2> "$report/suspend.err"; then
@@ -250,9 +362,6 @@ activate() {
   trap 'candidate_gateway resume --json >/dev/null 2>&1 || true' EXIT
   "$framework/scripts/runtime-restart-guard.sh" consume "$control" "$approval" "$instance_id" "$active" "$report/restart-approval.json" > "$report/consumed-approval-path"
 
-  previous_runtime=""
-  [ ! -L "$current" ] || previous_runtime=$(readlink "$current")
-  printf '%s\n' "$previous_runtime" > "$report/previous-runtime"
   # A changed patch set means the live package carries edits that no longer
   # exist in source; it must return to stock text before patches apply.
   [ ! -f "$previous_runtime/manifest.json" ] || previous_patch_set=$($JQ -r '.patchSet // ""' "$previous_runtime/manifest.json")
@@ -369,7 +478,82 @@ activate() {
   # The gateway is live; a local service that fails to restart is reported, never rolled back.
   [ -z "$previous_runtime" ] || services "$previous_runtime" "$runtime" > "$report/services.log" 2>&1 ||
     echo "A local service did not restart: $report/services.log" >&2
-  echo "OpenClaw $version active. Report: $report"
+  echo "Deploy complete: path=restart gateway=restarted ($(/usr/bin/sed -n '2,$p' "$report/path" | /usr/bin/paste -sd ';' - | /usr/bin/sed 's/;/; /g')). OpenClaw $version active. Report: $report"
+}
+
+# The deploy that leaves the gateway running, entered from `activate` with its variables: project
+# the workspaces, repoint `current`, and for a reload write the config the gateway then applies
+# by itself. Rollback restores those three and lets the gateway follow the restored config; only
+# a gateway that then still reports a plugin it could not restore is restarted on the previous build.
+activate_live() {
+  local deploy port revision="" outcome=untouched before after gateway=same
+  deploy=$(head -1 "$report/path")
+  port=$($JQ -r '.gateway.port // 18789' "$live_config")
+  gateway_identity > "$report/gateway-before.json"
+  [ "$deploy" != reload ] || revision=$("$OPENCLAW_BIN" gateway call config.get --json | $JQ -er .configRevisionHash)
+  # Nothing is interrupted, so active sessions never block a live deploy; the freeze and the
+  # single-use approval still apply.
+  "$framework/scripts/runtime-restart-guard.sh" consume "$control" "$approval" "$instance_id" 0 "$report/restart-approval.json" > "$report/consumed-approval-path"
+  cp -p "$live_config" "$config_rollback"
+  chmod 600 "$config_rollback"
+  # The gateway watches this file; replace it in one rename so it never reads a partial config.
+  write_config() { cp -p "$1" "$live_config.next-$$" && chmod 600 "$live_config.next-$$" && mv -f "$live_config.next-$$" "$live_config"; }
+  live_rollback() {
+    local status=$?
+    trap - EXIT HUP INT TERM
+    if [ "$status" -ne 0 ]; then
+      set +e
+      if [ "$workspace_applied" -eq 1 ]; then
+        HUMANWARE_WORKSPACE_BACKUP_DIR="$workspace_rollback" "$NODE_BIN" "$framework/scripts/materialize-openclaw-workspaces.mjs" restore "$workspace_rollback"
+      fi
+      if [ "$runtime_switched" -eq 1 ]; then
+        ln -s "$previous_runtime" "$runtime_root/.rollback-$$"
+        mv -h -f "$runtime_root/.rollback-$$" "$current"
+      fi
+      if [ "$config_replaced" -eq 1 ]; then
+        write_config "$config_rollback"
+        if [ "$(gateway_settle "$port" is "$revision")" != applied ]; then
+          echo "The running gateway did not return to the previous config; restarting it on the previous build." >&2
+          "$OPENCLAW_BIN" gateway restart --json > "$report/rollback-gateway-restart.json" 2>&1
+        fi
+      fi
+      echo "Live deploy failed; the previous build was restored. Inspect the report before retrying: $report" >&2
+    fi
+    exit "$status"
+  }
+  trap live_rollback EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  HUMANWARE_WORKSPACE_BACKUP_DIR="$workspace_rollback" "$NODE_BIN" "$framework/scripts/materialize-openclaw-workspaces.mjs" apply "$runtime" "$candidate_config"
+  workspace_applied=1
+  ln -s "$runtime" "$runtime_root/.current-$$"
+  mv -h -f "$runtime_root/.current-$$" "$current"
+  runtime_switched=1
+  if [ "$deploy" = reload ]; then
+    write_config "$candidate_config"
+    config_replaced=1
+    outcome=$(gateway_settle "$port" not "$revision")
+    case "$outcome" in
+      failed) echo "The gateway could not replace a plugin from the new build: $("$CURL" -s -m 5 "http://127.0.0.1:$port/readyz" | $JQ -c .pluginReload)" >&2; exit 1 ;;
+      refused) echo "The gateway did not take up the new build's plugins and kept the previous ones; its log says why." >&2; exit 1 ;;
+    esac
+  fi
+  "$OPENCLAW_BIN" gateway status --require-rpc --json > "$report/gateway-status.json" 2> "$report/gateway-status.err"
+  trap - EXIT HUP INT TERM
+  gateway_identity > "$report/gateway-after.json"
+  before=$($JQ -c . "$report/gateway-before.json")
+  after=$($JQ -c . "$report/gateway-after.json")
+  # A gateway that restarted itself applied a setting this script wrongly judged live. It is up on
+  # the new build, so nothing is rolled back; the report must not claim a live deploy.
+  [ "$before" = "$after" ] || { gateway=restarted-unexpectedly; outcome=loaded-at-restart; }
+  $JQ -n --arg path "$deploy" --arg plugins "$outcome" --arg gateway "$gateway" --argjson before "$before" --argjson after "$after" \
+    --rawfile why "$report/path" '{path: $path, why: ($why | split("\n") | .[1:] | map(select(length > 0))), plugins: $plugins, gateway: $gateway, gatewayBefore: $before, gatewayAfter: $after}' > "$report/result.json"
+  [ -z "$previous_runtime" ] || services "$previous_runtime" "$runtime" > "$report/services.log" 2>&1 ||
+    echo "A local service did not restart: $report/services.log" >&2
+  [ "$outcome" != pending ] || echo "Plugin replacement is pending: in-flight runs outlasted the gateway's drain, and it applies the new plugins by itself when they finish."
+  echo "Deploy complete: path=$deploy gateway=$gateway pid=$($JQ -r .pid "$report/gateway-after.json") started=\"$($JQ -r .started "$report/gateway-after.json")\" plugins=$outcome ($(/usr/bin/sed -n '2,$p' "$report/path" | /usr/bin/paste -sd ';' - | /usr/bin/sed 's/;/; /g')). Report: $report"
 }
 
 case "$ACTION" in
@@ -377,6 +561,7 @@ case "$ACTION" in
   activate) activate "$@" ;;
   prune) prune "$@" ;;
   migrations) migrations "$@" ;;
+  path) deploy_path "$@" ;;
   services) services "$@" ;;
   *) usage ;;
 esac

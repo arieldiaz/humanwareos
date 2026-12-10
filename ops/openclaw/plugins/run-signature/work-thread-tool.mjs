@@ -1,4 +1,4 @@
-import {matchSlackChannel, startSlackWorkThread} from "../../slack-spin-out.mjs";
+import {matchSlackChannel, startSlackWorkThread} from "./slack-spin-out.mjs";
 import {resolveSlackChannel} from "./slack-route.mjs";
 
 async function listSlackChannels(token) {

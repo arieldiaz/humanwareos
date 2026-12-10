@@ -3,7 +3,7 @@
     "providers": {
       "__HUMANWARE_SECRETS_PROVIDER__": {
         "source": "exec",
-        "command": "__HUMANWARE_RUNTIME_ROOT__/framework/ops/openclaw/runtime/secret-exec.sh",
+        "command": "__HUMANWARE_GATEWAY_CODE__/runtime/secret-exec.sh",
         "timeoutMs": 30000,
         "jsonOnly": true,
         "passEnv": [],
@@ -11,7 +11,7 @@
           "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         },
         "trustedDirs": [
-          "__HUMANWARE_RUNTIME_ROOT__/framework/ops/openclaw/runtime"
+          "__HUMANWARE_GATEWAY_CODE__/runtime"
         ]
       }
     }
@@ -133,8 +133,8 @@
   "plugins": {
     "load": {
       "paths": [
-        "__HUMANWARE_RUNTIME_ROOT__/framework/ops/openclaw/plugins/run-signature",
-        "__HUMANWARE_RUNTIME_ROOT__/framework/ops/openclaw/plugins/voice-slack"
+        "__HUMANWARE_GATEWAY_CODE__/plugins/run-signature",
+        "__HUMANWARE_GATEWAY_CODE__/plugins/voice-slack"
       ]
     },
     "entries": {

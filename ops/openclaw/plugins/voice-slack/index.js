@@ -1,4 +1,4 @@
-import {resolveSlackRuntimeModule, slackApi} from '../run-signature/plugin-runtime.mjs';
+import {resolveSlackRuntimeModule, slackApi} from './slack-runtime.mjs';
 
 const STATUS_REACTIONS = new Map([
   ['arrows_counterclockwise', 'working'],

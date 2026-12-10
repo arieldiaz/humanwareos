@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hand an approved cutover to an independent, non-restarting launchd job.
+"""Hand an approved deploy to an independent launchd job that restarts the gateway only when it must.
 
 Instance values come from the instance's humanware.instance.json (`id`,
 `paths.dataRoot`, `agents`, and the Slack declaration's `registry.ops`, where the
@@ -134,7 +134,9 @@ def schedule_wake(args, approval_id, report, channel):
     prompt = (
         f'Verify Humanware cutover {approval_id} using {report}. '
         'Read the cutover logs and active runtime manifest. Post one line to the channel stating success or the precise '
-        'failure, then put the evidence in the first reply in that thread, and answer NO_REPLY so nothing else is posted. '
+        'failure and the deploy path taken (switch, reload, or restart), then put the evidence in the first reply in that '
+        'thread: the `Deploy complete` line, and for a switch or reload whether the gateway process and start time are '
+        'unchanged and whether plugin replacement is applied or still pending. Answer NO_REPLY so nothing else is posted. '
         'Do not start, retry, or restart anything. If the cutover is still running, schedule one new check 15 minutes later '
         'to the same channel before ending.'
     )

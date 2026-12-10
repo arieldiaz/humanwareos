@@ -9,10 +9,12 @@ import {slackRouteKey} from "./slack-route.mjs";
 const SCRIPT = fileURLToPath(new URL("../../../session-records/session_records.py", import.meta.url));
 
 // OpenClaw runs a plugin from a private copy, so this file's own location is not in the framework
-// tree. The gateway config still names the directory the plugin was loaded from; resolve from that.
+// tree. The gateway config names the directory the plugin was loaded from,
+// `<runtime root>/gateway-code/<digest>/plugins/run-signature`; the writer is the active build's,
+// so a new build's writer runs without reloading this plugin.
 export function sessionRecordsScript(config) {
   const loaded = (config?.plugins?.load?.paths ?? []).find(path => basename(String(path)) === "run-signature");
-  return loaded ? resolve(String(loaded), "../../../session-records/session_records.py") : SCRIPT;
+  return loaded ? resolve(String(loaded), "../../../../current/framework/ops/session-records/session_records.py") : SCRIPT;
 }
 
 // Its own process group, so a gateway restart never kills a write half-way. Resolves with stdout.

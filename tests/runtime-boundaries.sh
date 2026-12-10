@@ -33,7 +33,7 @@ git -C "$FRAMEWORK" commit -m "test framework" >/dev/null
 [ -x "$RUNTIME/current/framework/scripts/runtime-restart-guard.sh" ]
 [ -x "$RUNTIME/current/framework/scripts/apply-openclaw-patches.sh" ]
 [ -x "$RUNTIME/current/framework/ops/openclaw/runtime/secret-exec.sh" ]
-[ -f "$RUNTIME/current/framework/ops/openclaw/slack-spin-out.mjs" ]
+[ -f "$RUNTIME/current/framework/ops/openclaw/plugins/run-signature/slack-spin-out.mjs" ]
 [ -f "$RUNTIME/current/framework/scripts/openclaw-agent-entries.mjs" ]
 [ -f "$RUNTIME/current/config/openclaw/openclaw.json" ]
 [ -f "$RUNTIME/current/framework/ops/openclaw/patches/slack-plugin-root.mjs" ]
@@ -81,6 +81,38 @@ for lib in "$FRAMEWORK"/ops/lib/*.py; do [ -f "$DEPENDENCY_BUILD/framework/ops/l
 [ -x "$DEPENDENCY_BUILD/framework/surfaces/macos/service-app/build.sh" ]
 [ -f "$DEPENDENCY_BUILD/framework/surfaces/macos/service-app/launcher.c" ]
 [ -x "$DEPENDENCY_BUILD/framework/surfaces/macos/service-app/render-jobs.py" ]
+
+# The gateway loads its plugins and secret helper from a directory named by their content, so two
+# builds of the same gateway code render the same config and a deploy between them never touches
+# the gateway; changed plugin code gets a new directory, and with it a changed config.
+GATEWAY_CODE="$RUNTIME/gateway-code/$("$JQ" -r .gatewayCode "$DEPENDENCY_BUILD/manifest.json")"
+[ -x "$GATEWAY_CODE/runtime/secret-exec.sh" ]
+[ "$("$JQ" -r '.plugins.load.paths | map(split("/gateway-code/")[1]) | join(" ")' "$DEPENDENCY_BUILD/config/openclaw/openclaw.json")" = "$(basename "$GATEWAY_CODE")/plugins/run-signature $(basename "$GATEWAY_CODE")/plugins/voice-slack" ]
+for path in $("$JQ" -r '.plugins.load.paths[]' "$DEPENDENCY_BUILD/config/openclaw/openclaw.json"); do [ -f "$path/openclaw.plugin.json" ]; done
+cmp -s "$RUNTIME/current/config/openclaw/openclaw.json" "$DEPENDENCY_BUILD/config/openclaw/openclaw.json"
+# It carries no tests and no symlinks, and no plugin imports from outside its own (flat) directory:
+# the gateway cannot restore a plugin that does after a failed live reload.
+[ -z "$(find "$GATEWAY_CODE" -name '*.test*' -o -type l)" ]
+if grep -rnE "(from|import\() *['\"]\.\./" "$GATEWAY_CODE/plugins"; then
+  printf '%s\n' "runtime-boundaries: a gateway plugin imports from outside its own directory" >&2
+  exit 1
+fi
+# The session writer the plugin starts is the active build's, reached from its configured load path.
+[ -f "$GATEWAY_CODE/plugins/run-signature/../../../../current/framework/ops/session-records/session_records.py" ]
+printf '%s\n' '// changed' >> "$FRAMEWORK/ops/openclaw/plugins/run-signature/strip-core.mjs"
+git -C "$FRAMEWORK" commit -qam "changed plugin"
+sleep 1
+CHANGED_OUTPUT=$("$FRAMEWORK/scripts/build-runtime.sh" "$FRAMEWORK" "$INSTANCE")
+CHANGED_BUILD=$(printf '%s\n' "$CHANGED_OUTPUT" | sed -n 's/^build-runtime: built //p')
+[ -d "$CHANGED_BUILD" ]
+CHANGED_CODE=$("$JQ" -er .gatewayCode "$CHANGED_BUILD/manifest.json")
+[ "$CHANGED_CODE" != "$(basename "$GATEWAY_CODE")" ]
+[ -d "$RUNTIME/gateway-code/$CHANGED_CODE" ] && [ -d "$GATEWAY_CODE" ]
+if cmp -s "$CHANGED_BUILD/config/openclaw/openclaw.json" "$DEPENDENCY_BUILD/config/openclaw/openclaw.json"; then
+  printf '%s\n' "runtime-boundaries: changed plugin code did not change the rendered config" >&2
+  exit 1
+fi
+git -C "$FRAMEWORK" reset -q --hard HEAD~1
 
 # Activation reloads Caddy with the activated Caddyfile and reports reload failure.
 mkdir -p "$INSTANCE/services/caddy"
