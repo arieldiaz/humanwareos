@@ -9,7 +9,7 @@ under generated/journal/ with a provenance header built from the bundle, never f
 every entry names exactly the inputs it was written from. `stage` renders a filed entry as a page
 the artifact service can promote.
 
-  journal.py gather --date YYYY-MM-DD [--photos FILE] > bundle.json
+  journal.py gather --date YYYY-MM-DD [--photos FILE] [--meals FILE] > bundle.json
   journal.py week --date YYYY-MM-DD > bundle.json          (the ISO week holding that date)
   journal.py write --bundle bundle.json --model NAME < entry.md
   journal.py stage --entry FILE --out DIR [--project ID]
@@ -63,18 +63,22 @@ def voice_captures(database, start, end, zone):
         return None
     connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
-    rows = connection.execute("select id, kind, device_name, captured_at, location_label, summary, transcript, session_key "
-                              "from voice_captures where transcript is not null order by captured_at").fetchall()
+    rows = [dict(row) for row in connection.execute("select * from voice_captures order by captured_at")]
     connection.close()
-    found = []
+    spoken, other = [], []
     for row in rows:
         captured = parse_time(row["captured_at"])
-        if captured and start <= captured < end:
-            text, clipped = clip(row["transcript"])
-            found.append({"id": f"voice:{row['id']}", "at": captured.astimezone(zoneinfo.ZoneInfo(zone)).isoformat(timespec="minutes"),
-                          "device": row["device_name"], "place": row["location_label"], "title": row["summary"],
-                          "text": text, "clipped": clipped, "session": row["session_key"]})
-    return found
+        if not captured or not start <= captured < end:
+            continue
+        text, clipped = clip(row["transcript"])
+        item = {"at": captured.astimezone(zoneinfo.ZoneInfo(zone)).isoformat(timespec="minutes"), "device": row["device_name"],
+                "place": row["location_label"], "title": row["summary"], "text": text, "clipped": clipped, "session": row["session_key"]}
+        if row["kind"] in ("audio", "dictation"):
+            if text:
+                spoken.append({"id": f"voice:{row['id']}", **item})
+        else:  # a photo, file, link or typed note; a photo may carry no words at all
+            other.append({"id": f"capture:{row['id']}", "kind": row["kind"], "mark": row.get("context"), **item})
+    return spoken, other
 
 
 def conversations(data_root, start, end, zone):
@@ -121,13 +125,21 @@ def conversations(data_root, start, end, zone):
     return found
 
 
-def gather(day, data_root, zone, voice_db=None, photos_file=None):
+def gather(day, data_root, zone, voice_db=None, photos_file=None, meals_file=None):
     start, end = day_window(day, zone)
-    bundle = {"schema": SCHEMA, "day": day, "zone": zone, "voice": voice_captures(voice_db, start, end, zone),
-              "conversations": conversations(data_root, start, end, zone), "photos": None, "unavailable": []}
-    if bundle["voice"] is None:
-        bundle["voice"] = []
+    captured = voice_captures(voice_db, start, end, zone)
+    bundle = {"schema": SCHEMA, "day": day, "zone": zone, "voice": captured[0] if captured else [],
+              "captures": captured[1] if captured else [], "conversations": conversations(data_root, start, end, zone),
+              "meals": None, "photos": None, "unavailable": []}
+    if captured is None:
         bundle["unavailable"].append("voice captures: store not configured or missing")
+    if meals_file:
+        bundle["meals"] = json.loads(pathlib.Path(meals_file).read_text())
+        logged = {entry.get("captureId") for entry in bundle["meals"].get("entries", [])}
+        for item in bundle["captures"]:  # a meal photo and its log entry are one meal, not two
+            item["loggedAsMeal"] = item["id"].split(":", 1)[1] in logged
+    else:
+        bundle["unavailable"].append("meals: no meal log supplied")
     if photos_file:
         bundle["photos"] = json.loads(pathlib.Path(photos_file).read_text())
     else:
@@ -164,7 +176,9 @@ def gather_week(day, data_root, zone):
 def sources(bundle):
     if "week" in bundle:
         return [item["id"] for item in bundle["days"]]
-    listed = [item["id"] for item in bundle["voice"]] + [item["id"] for item in bundle["conversations"]]
+    listed = [item["id"] for key in ("voice", "captures", "conversations") for item in bundle.get(key) or []]
+    if (bundle.get("meals") or {}).get("count"):
+        listed.append(f"meals:{bundle['day']}:{bundle['meals']['count']}")
     if bundle.get("photos"):
         listed.append(f"photos:{bundle['day']}:{bundle['photos']['count']}")
     return listed
@@ -285,6 +299,7 @@ def main(argv=None):
     collect = commands.add_parser("gather")
     collect.add_argument("--date", required=True)
     collect.add_argument("--photos", help="JSON from `photos.py day <date>`")
+    collect.add_argument("--meals", help="JSON from `meals.py day <date>`")
     weekly = commands.add_parser("week")
     weekly.add_argument("--date", required=True)
     file = commands.add_parser("write")
@@ -303,7 +318,7 @@ def main(argv=None):
         print("journal: HUMANWARE_DATA_ROOT and HUMANWARE_TZ are required", file=sys.stderr)
         return 2
     if args.command == "gather":
-        bundle = gather(args.date, data_root, zone, os.environ.get("HUMANWARE_VOICE_CAPTURES_DB"), args.photos)
+        bundle = gather(args.date, data_root, zone, os.environ.get("HUMANWARE_VOICE_CAPTURES_DB"), args.photos, args.meals)
         print(json.dumps(bundle, indent=1, ensure_ascii=False))
         return 0
     if args.command == "week":
