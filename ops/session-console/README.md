@@ -29,7 +29,7 @@ Version 1/2 evidence remains unchanged. New indexed activity uses version 3. The
 
 ## When it builds
 
-The OpenClaw plugin rewrites `generated/sessions/.changed` at every run end and recorded lifecycle change; the instance's job watches that file, with no timer. A pass whose inputs (path, size and modification time of every store and evidence file it reads) match the last pass exits at once, and a session record or summary whose content key is unchanged is not rewritten. If the marker changes during a pass, the builder runs one more before exiting, because launchd does not start a job that is still running. `generatedAt` is when the pass read its inputs. `--dry-run` writes nothing.
+The OpenClaw plugin rewrites `generated/sessions/.changed` at every run end and recorded lifecycle change; the instance's job watches that file, with no timer. A pass whose inputs (path, size and modification time of every store and evidence file it reads) match the last pass exits at once, and a session record or summary whose content key is unchanged is not rewritten. If the marker changes during a pass, the builder runs one more before exiting, because launchd does not start a job that is still running. A pass that appends usage reports starts `ops/session-records/session_records.py write` for those sessions, so each record's usage includes the run that just ended. `generatedAt` is when the pass read its inputs. `--dry-run` writes nothing.
 
 ## Rebuild
 

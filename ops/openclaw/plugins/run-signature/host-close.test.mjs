@@ -9,6 +9,8 @@ import {exportSlackThread, runSessionRecords, sessionRecordsScript} from './sess
 import {mkdir, mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 
 const manifest = JSON.parse(await readFile(new URL('./openclaw.plugin.json', import.meta.url)));
 const params = {sessionKey: 'agent:max:slack:channel:c123:thread:1790050400.000001', runId: 'r1'};
@@ -22,6 +24,7 @@ function fixture() {
   });
   return {order, reports, runtime};
 }
+const WORDS = {summary: 'Asked to fix the build; fixed and merged.', technical: 'Repo o/r, PR 142; `npm test` passes.', followUps: ['watch the deploy']};
 const toolContext = {messageChannel: 'slack', sessionKey: params.sessionKey, agentAccountId: 'max', senderIsOwner: true, assertInvocationCurrent: () => {}};
 
 test('the plugin no longer configures an owner principal', () => {
@@ -32,7 +35,7 @@ test('the plugin no longer configures an owner principal', () => {
 test('owner close during a run records closure and posts the report without a root reaction', async () => {
   const f = fixture();
   await f.runtime.start(params);
-  const result = await closeThreadTool(toolContext, {lifecycle: f.runtime}).execute();
+  const result = await closeThreadTool(toolContext, {lifecycle: f.runtime}).execute('call', WORDS);
   assert.equal(result.isError, undefined);
   assert.match(result.content[0].text, /final response/);
   assert.deepEqual(f.order, ['record:working', 'record:closed', 'report']);
@@ -43,7 +46,7 @@ test('owner close during a run records closure and posts the report without a ro
 
 test('close needs no in-memory run: a tool answered elsewhere, or after a restart, still closes', async () => {
   const f = fixture();
-  const result = await closeThreadTool(toolContext, {lifecycle: f.runtime}).execute();
+  const result = await closeThreadTool(toolContext, {lifecycle: f.runtime}).execute('call', WORDS);
   assert.equal(result.isError, undefined);
   assert.deepEqual(f.order, ['record:closed', 'report']);
   await f.runtime.end(params);
@@ -53,7 +56,7 @@ test('close needs no in-memory run: a tool answered elsewhere, or after a restar
 test('the runtime owner bit is not consulted: external-harness runs always carry senderIsOwner=false', async () => {
   const f = fixture();
   for (const context of [{...toolContext, senderIsOwner: false}, (({senderIsOwner, ...rest}) => rest)(toolContext)]) {
-    assert.equal((await closeThreadTool(context, {lifecycle: f.runtime}).execute()).isError, undefined);
+    assert.equal((await closeThreadTool(context, {lifecycle: f.runtime}).execute('call', WORDS)).isError, undefined);
   }
   assert.equal(f.reports.length, 2);
 });
@@ -61,7 +64,7 @@ test('the runtime owner bit is not consulted: external-harness runs always carry
 test('a stale invocation is refused before closure is recorded', async () => {
   const f = fixture();
   await f.runtime.start(params);
-  const result = await closeThreadTool({...toolContext, assertInvocationCurrent: () => { throw new Error('stale invocation'); }}, {lifecycle: f.runtime}).execute();
+  const result = await closeThreadTool({...toolContext, assertInvocationCurrent: () => { throw new Error('stale invocation'); }}, {lifecycle: f.runtime}).execute('call', WORDS);
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /stale invocation/);
   await f.runtime.end(params);
@@ -72,7 +75,7 @@ test('closure uses the delivery route when the harness session key is not the Sl
   const f = fixture();
   await f.runtime.start(params);
   const harnessContext = {...toolContext, sessionKey: 'agent:max:acp:claude-cli:session-1', nativeChannelId: 'C123', deliveryContext: {channel: 'slack', to: 'channel:C123', threadId: route.threadId}};
-  assert.equal((await closeThreadTool(harnessContext, {lifecycle: f.runtime}).execute()).isError, undefined);
+  assert.equal((await closeThreadTool(harnessContext, {lifecycle: f.runtime}).execute('call', WORDS)).isError, undefined);
   await f.runtime.end(params);
   assert.deepEqual(f.order, ['record:working', 'record:closed', 'report']);
 });
@@ -91,10 +94,10 @@ test('no close without a request: a run that never calls close_thread ends in ac
 
 test('closed is soft: the next admitted run records normally and the thread can be closed again', async () => {
   const f = fixture();
-  await closeThreadTool(toolContext, {lifecycle: f.runtime}).execute();
+  await closeThreadTool(toolContext, {lifecycle: f.runtime}).execute('call', WORDS);
   await f.runtime.start({...params, runId: 'r2'});
   await f.runtime.end({...params, runId: 'r2'});
-  await closeThreadTool(toolContext, {lifecycle: f.runtime}).execute();
+  await closeThreadTool(toolContext, {lifecycle: f.runtime}).execute('call', WORDS);
   assert.equal(f.reports.length, 2);
 });
 
@@ -116,6 +119,7 @@ function fakeRecords({writes = []} = {}) {
     if (args[0] === 'write') return writes.shift()?.promise;
     if (payload.retry && !state.close) throw new Error('no close to retry');
     if (!payload.retry && state.close?.closeId !== payload.closeId) state.close = {closeId: payload.closeId, closedAt: payload.closedAt, steps: {}};
+    for (const [name, value] of Object.entries(payload.summaries ?? {})) state.close[name] ??= value;
     for (const [name, step] of Object.entries(payload.steps)) {
       if (state.close.steps[name]?.status !== 'ok') state.close.steps[name] = step.error ? {status: 'failed', error: step.error} : {status: 'ok'};
     }
@@ -189,17 +193,20 @@ test('close runs every step in order and records each one', async (t) => {
   t.after(() => rm(dataRoot, {recursive: true, force: true}));
   const fake = fakeRecords(), slack = fakeSlack();
   const {lifecycle, faults} = await host({slack: slack.slack, records: fake.records, dataRoot});
-  assert.deepEqual(await lifecycle.close({route, sessionKey: params.sessionKey, accountId: 'max'}), []);
+  assert.deepEqual(await lifecycle.close({route, sessionKey: params.sessionKey, accountId: 'max', summaries: WORDS}), []);
   assert.deepEqual(fake.calls.map(call => call.steps), [['capture'], ['slackThread', 'summary'], ['ledger', 'post']]);
+  assert.deepEqual(fake.calls[0].payload.summaries, WORDS, 'the writer gets both summaries and the follow-ups with the first step');
   assert.deepEqual(slack.order, ['conversations.replies', 'chat.postMessage']);
   assert.equal(fake.calls[1].payload.steps.slackThread.data.messageCount, 2);
-  assert.match(fake.calls[1].payload.steps.summary.text, /^\*\*Session closed\*\*/);
+  assert.match(fake.calls[1].payload.steps.summary.text, /^\*\*Session closed\*\* · 1m · 2 msgs\nAsked to fix the build; fixed and merged\.\n- Tokens: .*\n- Follow-up: watch the deploy$/, 'summary.md is the summary, then the statistics');
+  assert.equal(slack.posts[0], '*Session closed* · 1m · 2 msgs\nAsked to fix the build; fixed and merged.\n• Tokens: 100 in (90% cached) · 4 out · $1.50 API list-price equivalent\n• Follow-up: watch the deploy');
   assert.match(fake.calls[1].payload.steps.summary.text, /- Tokens: 100 in \(90% cached\) · 4 out · \$1\.50 API list-price equivalent\n/, 'tokens and cost come from the ledger usage the capture step returned');
   assert.equal(fake.calls[2].payload.closeId, fake.calls[0].payload.closeId);
   assert.ok(Object.values(fake.state.close.steps).every(step => step.status === 'ok'));
   assert.doesNotMatch(slack.posts[0], /Not saved/);
   const [day] = await readdir(join(dataRoot, 'evidence/sessions/events'));
-  assert.match(await readFile(join(dataRoot, 'evidence/sessions/events', day), 'utf8'), /"kind":"session.completed"/);
+  const completed = JSON.parse(await readFile(join(dataRoot, 'evidence/sessions/events', day), 'utf8'));
+  assert.deepEqual([completed.kind, completed.summary, completed.details.followUps], ['session.completed', WORDS.summary, WORDS.followUps]);
   const [status, queued] = (await readFile(join(dataRoot, 'operations/slack-notion-sync/commands.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual([status.status, status.channelId, status.messageTs, status.requestedBy, status.kind], ['✅ Closed', 'C123', '1790050400.000001', 'max', undefined], 'the close the owner asked for sets the root status');
   assert.deepEqual([queued.kind, queued.session, queued.closeId, queued.folder, queued.channelId], ['seal', 'slack:C123:1790050400.000001', fake.state.close.closeId, '/data/x', 'C123']);
@@ -225,19 +232,61 @@ test('a failed post falls back to one short line, and a retry completes only wha
   t.after(() => rm(dataRoot, {recursive: true, force: true}));
   const fake = fakeRecords(), slack = fakeSlack({postErrors: 1});
   const {lifecycle} = await host({slack: slack.slack, records: fake.records, dataRoot});
-  const failed = await lifecycle.close({route, sessionKey: params.sessionKey, accountId: 'max'});
+  const failed = await lifecycle.close({route, sessionKey: params.sessionKey, accountId: 'max', summaries: WORDS});
   assert.deepEqual(failed.map(line => line.split(' (')[0]), ['close report post']);
   assert.match(slack.posts[0], /^Session closed, but the close report could not be posted \(.*channel_not_found\)\.$/);
   const first = structuredClone(fake.state.close);
   fake.calls.length = 0;
-  assert.deepEqual(await lifecycle.close({route, sessionKey: params.sessionKey, accountId: 'max', retry: true}), []);
+  assert.deepEqual(await lifecycle.close({route, sessionKey: params.sessionKey, accountId: 'max', retry: true,
+    summaries: {summary: 'A second wording.', technical: 'Other.', followUps: []}}), []);
   assert.deepEqual(fake.calls.map(call => call.steps), [['capture'], ['post']], 'no re-export, no rewrite, no second ledger event');
   const commands = (await readFile(join(dataRoot, 'operations/slack-notion-sync/commands.jsonl'), 'utf8')).trim().split('\n');
   assert.equal(commands.length, 4, 'the closed status and the Notion entry are queued again until the projector records the entry');
   assert.equal(fake.calls[0].payload.retry, true);
   assert.equal(fake.state.close.closeId, first.closeId);
   assert.equal(slack.posts.length, 2);
-  assert.match(slack.posts[1], /^\*Session closed\*/);
+  assert.match(slack.posts[1], /^\*Session closed\* · 1m · 2 msgs\nAsked to fix the build; fixed and merged\.\n[^]*• Follow-up: watch the deploy$/, 'the retry posts what the first attempt recorded');
+});
+
+test('with the real writer, a close writes both summaries into a folder that verifies, and a retry repeats nothing', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'close-e2e-')), dataRoot = join(root, 'data');
+  t.after(() => rm(root, {recursive: true, force: true}));
+  // The writer's own test fixture: an OpenClaw store with one Slack thread session that owns a Claude CLI transcript.
+  const tests = fileURLToPath(new URL('../../../session-records/tests', import.meta.url));
+  execFileSync('python3', ['-c', 'import sys; sys.path.insert(0, sys.argv[1]); import test_session_records as T; T.Fixture(sys.argv[2])', tests, root]);
+  const stores = ['--openclaw-state', join(root, 'openclaw'), '--claude-root', join(root, 'claude'), '--codex-home', join(root, 'codex'), '--cursor-root', join(root, 'cursor')];
+  const records = (data, args, options) => runSessionRecords(data, [...stores, ...args], options);
+  const posts = [], thread = '1795176000.000100';
+  let postErrors = 1;
+  const slack = async (method, token, body) => {
+    if (method === 'conversations.replies') return {messages: [{ts: thread, text: 'please fix', user: 'U1'}, {ts: '1795176060.000100', text: 'done', bot_id: 'B1'}]};
+    if (postErrors-- > 0) throw new Error('slack chat.postMessage failed: ratelimited');
+    posts.push(body.text);
+    return {ok: true};
+  };
+  const {lifecycle} = await host({slack, records, dataRoot});
+  const turn = {route: {channel: 'C1', threadId: thread}, sessionKey: `agent:liv:slack:channel:c1:thread:${thread}`, accountId: 'liv'};
+  assert.deepEqual((await lifecycle.close({...turn, summaries: WORDS})).map(line => line.split(' (')[0]), ['close report post']);
+  const folder = join(dataRoot, `evidence/sessions/2026/11/slack-C1-${thread}`);
+  const files = async () => Object.fromEntries(await Promise.all(['summary.md', 'technical.md', 'slack-thread.json', 'transcript.jsonl'].map(async name => [name, await readFile(join(folder, name), 'utf8')])));
+  const completions = async () => (await Promise.all((await readdir(join(dataRoot, 'evidence/sessions/events'))).map(day => readFile(join(dataRoot, 'evidence/sessions/events', day), 'utf8'))))
+    .join('').split('\n').filter(line => line.includes('"session.completed"')).map(line => JSON.parse(line));
+  const first = await files();
+  assert.equal(first['summary.md'], `**Session closed** · 1m · 2 msgs\n${WORDS.summary}\n- Tokens: usage unavailable\n- Follow-up: watch the deploy\n`);
+  assert.equal(first['technical.md'], `${WORDS.technical}\n`);
+  assert.match(first['transcript.jsonl'], /"source":"claude"[^\n]*"toolCalls":\[\{"id":"x","name":"Read"/, 'the normalized transcript holds the CLI harness tool calls');
+  assert.deepEqual((await completions()).map(event => [event.summary, event.details.followUps]), [[WORDS.summary, WORDS.followUps]]);
+
+  assert.deepEqual(await lifecycle.close({...turn, retry: true, summaries: {summary: 'A second wording.', technical: 'Other.', followUps: ['other']}}), []);
+  assert.deepEqual(await files(), first, 'no file is rewritten');
+  assert.equal((await completions()).length, 1, 'no second ledger event');
+  assert.equal(posts.length, 2, 'the fallback line, then the report once');
+  assert.equal(posts[1], `*Session closed* · 1m · 2 msgs\n${WORDS.summary}\n• Tokens: usage unavailable\n• Follow-up: watch the deploy`, 'the retry posts the words the first attempt recorded');
+  const close = JSON.parse(await readFile(join(folder, 'close.json'), 'utf8'));
+  assert.deepEqual([close.summary, close.technical, close.followUps], [WORDS.summary, WORDS.technical, WORDS.followUps]);
+  // The projector records the Notion step; then every step is ok and the folder verifies.
+  await records(dataRoot, ['seal', '--session', `slack:C1:${thread}`], {input: JSON.stringify({closeId: close.closeId, steps: {notion: {pageId: 'page-1'}}})});
+  assert.equal(await records(dataRoot, ['verify', folder]), `ok slack-C1-${thread}\n`);
 });
 
 test('a retry with no earlier close says so instead of posting', async () => {
@@ -251,9 +300,25 @@ test('a retry with no earlier close says so instead of posting', async () => {
 test('the tool tells the agent which close steps failed', async () => {
   const lifecycle = {close: async ({retry}) => retry ? [] : ['Slack export (missing_scope)']};
   const tool = closeThreadTool(toolContext, {lifecycle});
-  assert.match((await tool.execute('call', {})).content[0].text, /failed: Slack export \(missing_scope\).*one plain line/);
-  assert.match((await tool.execute('call', {retry: true})).content[0].text, /^Closed: /);
+  assert.match((await tool.execute('call', WORDS)).content[0].text, /failed: Slack export \(missing_scope\).*one plain line/);
+  assert.match((await tool.execute('call', {...WORDS, retry: true})).content[0].text, /^Closed: /);
   assert.equal(tool.parameters.properties.retry.type, 'boolean');
+});
+
+test('the closing agent writes both summaries: the tool requires them and hands them on as one paragraph and a clean list', async () => {
+  const closes = [];
+  const tool = closeThreadTool(toolContext, {lifecycle: {close: async turn => { closes.push(turn); return []; }}});
+  assert.deepEqual(tool.parameters.required, ['summary', 'technical']);
+  for (const missing of [undefined, {}, {summary: 'Done.'}, {technical: 'PR 1.'}, {summary: '  ', technical: 'PR 1.'}, {summary: 7, technical: 'PR 1.'}]) {
+    const refused = await tool.execute('call', missing);
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0].text, /needs both summary and technical; nothing was closed/);
+  }
+  assert.deepEqual(closes, [], 'nothing is recorded without them');
+  await tool.execute('call', {summary: ' Asked for X.\n\nDid X. ', technical: '- repo r\n- PR 1\n', followUps: [' rerun the backup ', '', 3]});
+  assert.deepEqual(closes[0].summaries, {summary: 'Asked for X. Did X.', technical: '- repo r\n- PR 1', followUps: ['rerun the backup']});
+  await tool.execute('call', {summary: 'Done.', technical: 'PR 1.'});
+  assert.deepEqual(closes[1].summaries.followUps, []);
 });
 
 test('the Slack export collects every page and lists files without downloading them', async () => {

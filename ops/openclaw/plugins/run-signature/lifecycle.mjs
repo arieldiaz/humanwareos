@@ -38,10 +38,10 @@ export class ThreadLifecycle {
     const route = this.route(sessionKey);
     for (const turn of route ? this.running(slackRouteKey(route)) : []) turn.kept = true;
   }
-  async close({route, sessionKey, accountId, retry = false}) {
+  async close({route, sessionKey, accountId, retry = false, summaries}) {
     if (!route || this.excluded(route.channel)) throw new Error('close_thread needs a Slack thread outside excluded channels');
     const conversation = slackRouteKey(route);
-    const turn = {key: `${conversation}:close`, route, conversation, sessionKey, accountId, retry};
+    const turn = {key: `${conversation}:close`, route, conversation, sessionKey, accountId, retry, summaries};
     this.latest.set(conversation, turn.key);
     await this.record({...turn, status: 'closed'});
     return this.report(turn);
