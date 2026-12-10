@@ -152,16 +152,17 @@ done
 cp "$FRAMEWORK_DIR/ops/openclaw/runtime/secret-exec.sh" "$GATEWAY_STAGE/runtime/secret-exec.sh"
 GATEWAY_DIGEST=$(tree_digest "$GATEWAY_STAGE")
 GATEWAY_CODE="$RUNTIME_ROOT/gateway-code/$GATEWAY_DIGEST"
-if [ -d "$GATEWAY_CODE" ]; then
-  [ "$(tree_digest "$GATEWAY_CODE")" = "$GATEWAY_DIGEST" ] || {
-    printf 'build-runtime: gateway code no longer matches its name: %s\n' "$GATEWAY_CODE" >&2
-    exit 1
-  }
-  rm -rf "$GATEWAY_STAGE"
-else
-  mv "$GATEWAY_STAGE" "$GATEWAY_CODE"
+if [ ! -d "$GATEWAY_CODE" ]; then
+  # A concurrent build of the same code may land first, and this rename then nests inside it.
+  mv "$GATEWAY_STAGE" "$GATEWAY_CODE" 2>/dev/null || :
+  rm -rf "$GATEWAY_CODE/$(basename "$GATEWAY_STAGE")"
 fi
+rm -rf "$GATEWAY_STAGE"
 GATEWAY_STAGE=
+[ "$(tree_digest "$GATEWAY_CODE")" = "$GATEWAY_DIGEST" ] || {
+  printf 'build-runtime: gateway code does not match its name: %s\n' "$GATEWAY_CODE" >&2
+  exit 1
+}
 "$NODE_BIN" "$FRAMEWORK_DIR/scripts/render-openclaw-config.mjs" \
   "$INSTANCE_DIR/openclaw/config.patch.json5" \
   "$INSTANCE_DIR/runtime/profiles.json" \

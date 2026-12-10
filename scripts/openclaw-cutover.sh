@@ -64,12 +64,17 @@ $(/usr/bin/plutil -convert xml1 -o - "$plist")" || return 1
       rm -rf "$runtime_root/runtime/$name"
     done
   fi
-  # Gateway code is shared between builds: keep what the live config or a remaining build's config names.
+  # Gateway code is shared between builds: keep what the live config or a remaining build's config
+  # names, and anything younger than a day, which a build still in progress may be about to name.
+  # An abandoned staging directory goes the same way.
   local code
-  for code in "$runtime_root"/gateway-code/*/; do
-    [ -d "$code" ] || continue
-    grep -qsF -- "/gateway-code/$(basename "$code")/" "$live_config" "$runtime_root"/runtime/*/config/openclaw/openclaw.json || rm -rf "$code"
-  done
+  while IFS= read -r code; do
+    case "$(basename "$code")" in
+      .stage.*) ;;
+      *) ! grep -qsF -- "/gateway-code/$(basename "$code")/" "$live_config" "$runtime_root"/runtime/*/config/openclaw/openclaw.json || continue ;;
+    esac
+    rm -rf "$code"
+  done < <(find "$runtime_root/gateway-code" -mindepth 1 -maxdepth 1 -type d -mmin +1440 2>/dev/null)
   if [ -d "$data/operations/cutovers" ]; then
     ls -1 "$data/operations/cutovers" | grep '^openclaw-' | sort -r | tail -n +"$((keep + 1))" | while IFS= read -r name; do
       rm -rf "$data/operations/cutovers/$name"
@@ -168,10 +173,10 @@ services() {
 #   reload   only settings the gateway applies while running differ: write the config, and the
 #            gateway replaces its own plugins once their in-flight runs finish
 #   restart  everything else, and everything this cannot prove
-# The live settings are the ones proven on an isolated gateway: a plugin load path replaces that
-# plugin, and an exec secrets provider's command is read on each use. Every other changed key
-# restarts under approval, because hybrid reload restarts the gateway by itself for a key it
-# cannot apply hot.
+# The live settings are the ones proven on an isolated gateway: a new load path for the same
+# plugin replaces that plugin, and an exec secrets provider's command is read on each use. Every
+# other changed key restarts under approval, because hybrid reload restarts the gateway by itself
+# for a key it cannot apply hot.
 deploy_path() {
   [ "$#" -eq 6 ] || usage
   local previous=$1 runtime=$2 live_config=$3 package=$4 version=$5 migrations=$6 installed keys kind key reasons="" live=""
@@ -181,7 +186,8 @@ deploy_path() {
   else
     [ "$($JQ -r '.patchSet // ""' "$previous/manifest.json")" = "$($JQ -r '.patchSet // ""' "$runtime/manifest.json")" ] || because "the OpenClaw patch set changed"
     [ "$($JQ -cS '.openclaw.plugins' "$previous/config/instance.json")" = "$($JQ -cS '.openclaw.plugins' "$runtime/config/instance.json")" ] || because "the OpenClaw plugin packages changed"
-    cmp -s "$live_config" "$previous/config/openclaw/openclaw.json" || because "the live gateway config is not the active build's"
+    # Compared as values: a switch leaves the live file as written, whatever a later renderer's key order.
+    [ "$($JQ -cS . "$live_config" 2>/dev/null)" = "$($JQ -cS . "$previous/config/openclaw/openclaw.json")" ] || because "the live gateway config is not the active build's"
   fi
   installed=$($JQ -r '.version // ""' "$package/package.json" 2>/dev/null) || installed=""
   [ "$installed" = "$version" ] || because "OpenClaw ${installed:-none} is installed and $version is pinned"
@@ -189,7 +195,9 @@ deploy_path() {
   if keys=$($JQ -rn --slurpfile live "$live_config" --slurpfile candidate "$runtime/config/openclaw/openclaw.json" '
     def leaf: (type != "object" and type != "array") or length == 0;
     def leaves: [paths(leaf) as $p | [$p, getpath($p)]];
-    def applies_live: (.[0:3] == ["plugins", "load", "paths"] and length == 4)
+    def plugin: tostring | split("/") | last;
+    ($live[0].plugins.load.paths // []) as $loaded | ($candidate[0].plugins.load.paths // []) as $wanted
+    | def applies_live: (.[0:3] == ["plugins", "load", "paths"] and length == 4 and ($loaded[.[3]] | plugin) == ($wanted[.[3]] | plugin))
       or (.[0:2] == ["secrets", "providers"] and length >= 4 and (.[3] == "command" or .[3] == "trustedDirs"));
     ($live[0] | leaves) as $a | ($candidate[0] | leaves) as $b
     | (($a - $b) + ($b - $a)) | map(.[0]) | unique | .[]
@@ -209,39 +217,56 @@ deploy_path() {
   fi
 }
 
-# The gateway process. A live deploy must end with the one it started with.
+# The gateway process and how long it has served. A live deploy must end with the one it started with.
 gateway_identity() {
-  local pid
+  local port=$1 pid uptime
   pid=$("$OPENCLAW_BIN" gateway status --json 2>/dev/null | $JQ -r '.service.runtime.pid // empty') || return 1
   [ -n "$pid" ] || return 1
-  $JQ -n --argjson pid "$pid" --arg started "$(LC_ALL=C /bin/ps -o lstart= -p "$pid" | /usr/bin/sed 's/^ *//;s/ *$//')" '{pid: $pid, started: $started}'
+  uptime=$("$CURL" -s -m 5 "http://127.0.0.1:$port/readyz" 2>/dev/null | $JQ -r '.uptimeMs // empty' 2>/dev/null) || uptime=""
+  case "$uptime" in ''|*[!0-9.]*) uptime=null ;; esac
+  $JQ -n --argjson pid "$pid" --argjson uptimeMs "$uptime" --arg started "$(LC_ALL=C /bin/ps -o lstart= -p "$pid" | /usr/bin/sed 's/^ *//;s/ *$//')" \
+    '{pid: $pid, started: $started, uptimeMs: $uptimeMs}'
 }
 
-# Wait for the running gateway to take up a written config: its config revision must leave
-# (`not`) or return to (`is`) REVISION and be the applied one. Prints one of:
-#   applied  the gateway runs the written config
-#   pending  in-flight runs outlasted the gateway's 60-second drain; it keeps the previous
-#            plugins and applies the change by itself the moment those runs finish
-#   refused  it neither applied the config nor drained for it: it kept the previous plugins
-#   failed   it reports a plugin it could neither replace nor restore
+# The running gateway's config state as "saved revision|applied revision|plugin phase". The two
+# revisions are equal once it runs the saved config; the phase is `reloading` while it drains for a
+# plugin replacement and `failed` when it could neither replace nor restore one. A gateway that
+# does not answer leaves the fields empty.
+gateway_phase() { "$CURL" -s -m 5 "http://127.0.0.1:$1/readyz" 2>/dev/null | $JQ -r '.pluginReload.phase // ""' 2>/dev/null || :; }
+gateway_state() {
+  local port=$1 hashes
+  hashes=$("$OPENCLAW_BIN" gateway call config.get --json 2>/dev/null | $JQ -r '"\(.configRevisionHash // "")|\(.appliedConfigHash // "")"' 2>/dev/null) || hashes=""
+  printf '%s|%s\n' "${hashes:-|}" "$(gateway_phase "$port")"
+}
+
+# Wait for the running gateway to take up a written config: its saved revision must leave (`not`)
+# or return to (`is`) REVISION. Prints one of:
+#   applied      it runs the written config
+#   pending      in-flight runs outlasted its 60-second drain; it keeps the previous plugins and
+#                applies the change by itself the moment those runs finish
+#   refused      it neither applied the config nor drained for it: it kept the previous plugins
+#   failed       it reports a plugin it could neither replace nor restore
+#   unreachable  it never answered
 # A draining gateway reports `reloading` for the whole drain, so one that is quiet and unapplied
-# after LIVE_REFUSAL_SECONDS without ever reporting it has refused the change.
+# after LIVE_REFUSAL_SECONDS without ever reporting it has refused the change. DRAINING=1 says it
+# was already waiting on in-flight runs, when it does not drain again and cannot refuse.
 gateway_settle() {
-  local port=$1 relation=$2 revision=$3 waited=0 step=${LIVE_SETTLE_INTERVAL:-3} state current applied phase drained=0
+  local port=$1 relation=$2 revision=$3 drained=${4:-0} waited=0 step=${LIVE_SETTLE_INTERVAL:-3} current applied phase answered=0 moved
   while :; do
-    phase=$("$CURL" -s -m 5 "http://127.0.0.1:$port/readyz" 2>/dev/null | $JQ -r '.pluginReload.phase // ""' 2>/dev/null) || phase=""
+    IFS='|' read -r current applied phase <<< "$(gateway_state "$port")"
     if [ "$phase" = failed ]; then echo failed; return; fi
     [ -z "$phase" ] || drained=1
-    state=$("$OPENCLAW_BIN" gateway call config.get --json 2>/dev/null | $JQ -r '[.configRevisionHash, .appliedConfigHash] | @tsv' 2>/dev/null) || state=""
-    current=${state%%$'\t'*}
-    applied=${state##*$'\t'}
-    if [ -n "$current" ] && [ "$current" = "$applied" ] && [ -z "$phase" ]; then
-      case "$relation" in
-        not) [ "$current" = "$revision" ] || { echo applied; return; } ;;
-        is) [ "$current" != "$revision" ] || { echo applied; return; } ;;
-      esac
+    [ -z "$current" ] || answered=1
+    moved=0
+    case "$relation" in
+      not) [ -z "$current" ] || [ "$current" = "$revision" ] || moved=1 ;;
+      is) [ "$current" != "$revision" ] || moved=1 ;;
+    esac
+    if [ "$moved" -eq 1 ] && [ "$current" = "$applied" ] && [ -z "$phase" ]; then echo applied; return; fi
+    if [ "$waited" -ge "${LIVE_REFUSAL_SECONDS:-30}" ]; then
+      [ "$answered" -eq 1 ] || { echo unreachable; return; }
+      if [ -z "$phase" ] && [ "$drained" -eq 0 ]; then echo refused; return; fi
     fi
-    if [ -z "$phase" ] && [ "$drained" -eq 0 ] && [ "$waited" -ge "${LIVE_REFUSAL_SECONDS:-30}" ]; then echo refused; return; fi
     [ "$waited" -lt "${LIVE_SETTLE_SECONDS:-90}" ] || { echo pending; return; }
     sleep "$step"
     waited=$((waited + step))
@@ -299,7 +324,7 @@ prepare() {
 activate() {
   [ "$#" -eq 2 ] || usage
   local prepared approval framework instance runtime transaction version data runtime_root current control instance_id db
-  local report previous_runtime live_state live_config config_rollback workspace_rollback state_rollback candidate_package candidate_bin candidate_config active=1 previous_patch_set="" stock_needed=0
+  local port report previous_runtime live_state live_config config_rollback workspace_rollback state_rollback candidate_package candidate_bin candidate_config active=1 previous_patch_set="" stock_needed=0
   local cutover_started=0 state_backed_up=0 package_installed=0 config_replaced=0 workspace_applied=0 runtime_switched=0
   prepared=$(CDPATH= cd -- "$(dirname "$1")" && pwd)/$(basename "$1")
   approval=$(CDPATH= cd -- "$(dirname "$2")" && pwd)/$(basename "$2")
@@ -343,9 +368,16 @@ activate() {
   printf '%s\n' "$previous_runtime" > "$report/previous-runtime"
   candidate_gateway status --json > "$report/gateway-pre-suspend-status.json"
   deploy_path "$previous_runtime" "$runtime" "$live_config" "$PACKAGE_TARGET" "$version" "$report/migrations" > "$report/path"
-  # A gateway that is not serving has nothing to keep running; the restart path starts it.
-  if [ "$(head -1 "$report/path")" != restart ] && ! $JQ -e '.service.loaded == true and .rpc.ok == true' "$report/gateway-pre-suspend-status.json" >/dev/null; then
-    printf 'restart\nthe gateway is not running\n' > "$report/path"
+  port=$($JQ -r '.port.port // empty' "$report/gateway-pre-suspend-status.json")
+  [ -n "$port" ] || port=$($JQ -r '.gateway.port // 18789' "$live_config")
+  # A gateway that is not serving has nothing to keep running, and one reporting a plugin it could
+  # not replace needs the restart it is asking for.
+  if [ "$(head -1 "$report/path")" != restart ]; then
+    if ! $JQ -e '.service.loaded == true and .rpc.ok == true' "$report/gateway-pre-suspend-status.json" >/dev/null; then
+      printf 'restart\nthe gateway is not running\n' > "$report/path"
+    elif [ "$(gateway_phase "$port")" = failed ]; then
+      printf 'restart\nthe gateway reports a plugin it could not replace\n' > "$report/path"
+    fi
   fi
   if [ "$(head -1 "$report/path")" != restart ]; then
     activate_live
@@ -490,13 +522,19 @@ activate() {
 # The deploy that leaves the gateway running, entered from `activate` with its variables: project
 # the workspaces, repoint `current`, and for a reload write the config the gateway then applies
 # by itself. Rollback restores those three and lets the gateway follow the restored config; only
-# a gateway that then still reports a plugin it could not restore is restarted on the previous build.
+# a gateway that then reports a plugin it could not restore, or does not answer, is restarted on
+# the previous build.
 activate_live() {
-  local deploy port revision="" outcome=untouched before after gateway=same
+  local deploy revision="" applied="" phase="" draining=0 outcome=untouched gateway attempt
   deploy=$(head -1 "$report/path")
-  port=$($JQ -r '.gateway.port // 18789' "$live_config")
-  gateway_identity > "$report/gateway-before.json"
-  [ "$deploy" != reload ] || revision=$("$OPENCLAW_BIN" gateway call config.get --json | $JQ -er .configRevisionHash)
+  gateway_identity "$port" > "$report/gateway-before.json" || { echo "Deploy refused: the gateway process could not be identified. Nothing was changed." >&2; exit 1; }
+  if [ "$deploy" = reload ]; then
+    IFS='|' read -r revision applied phase <<< "$(gateway_state "$port")"
+    [ -n "$revision" ] || { echo "Deploy refused: the gateway did not report its config state. Nothing was changed." >&2; exit 1; }
+    # A gateway still holding an earlier unapplied config is waiting on in-flight runs. It takes
+    # this config up together with that one when they finish, and does not drain again.
+    [ "$revision" = "$applied" ] || draining=1
+  fi
   # Nothing is interrupted, so active sessions never block a live deploy; the freeze and the
   # single-use approval still apply.
   "$framework/scripts/runtime-restart-guard.sh" consume "$control" "$approval" "$instance_id" 0 "$report/restart-approval.json" > "$report/consumed-approval-path"
@@ -518,12 +556,22 @@ activate_live() {
       fi
       if [ "$config_replaced" -eq 1 ]; then
         write_config "$config_rollback"
-        if [ "$(gateway_settle "$port" is "$revision")" != applied ]; then
-          echo "The running gateway did not return to the previous config; restarting it on the previous build." >&2
-          "$OPENCLAW_BIN" gateway restart --json > "$report/rollback-gateway-restart.json" 2>&1
-        fi
+        case "$(gateway_settle "$port" is "$revision" 1)" in
+          failed|unreachable)
+            echo "The gateway did not recover on the restored config; restarting it on the previous build." >&2
+            "$OPENCLAW_BIN" gateway restart --json > "$report/rollback-gateway-restart.json" 2>&1
+            attempt=1
+            until "$OPENCLAW_BIN" gateway status --require-rpc --json > "$report/rollback-gateway-status.json" 2>&1; do
+              if [ "$attempt" -ge 12 ]; then
+                echo "Live rollback left the gateway down: $report/rollback-gateway-status.json" >&2
+                break
+              fi
+              attempt=$((attempt + 1))
+              sleep "${LIVE_SETTLE_INTERVAL:-5}"
+            done ;;
+        esac
       fi
-      echo "Live deploy failed; the previous build was restored. Inspect the report before retrying: $report" >&2
+      echo "Live deploy failed; the previous build, config and workspaces were restored. Inspect the report before retrying: $report" >&2
     fi
     exit "$status"
   }
@@ -540,22 +588,30 @@ activate_live() {
   if [ "$deploy" = reload ]; then
     write_config "$candidate_config"
     config_replaced=1
-    outcome=$(gateway_settle "$port" not "$revision")
+    outcome=$(gateway_settle "$port" not "$revision" "$draining")
     case "$outcome" in
       failed) echo "The gateway could not replace a plugin from the new build: $("$CURL" -s -m 5 "http://127.0.0.1:$port/readyz" | $JQ -c .pluginReload)" >&2; exit 1 ;;
       refused) echo "The gateway did not take up the new build's plugins and kept the previous ones; its log says why." >&2; exit 1 ;;
+      unreachable) echo "The gateway stopped answering after the new config was written." >&2; exit 1 ;;
     esac
   fi
   "$OPENCLAW_BIN" gateway status --require-rpc --json > "$report/gateway-status.json" 2> "$report/gateway-status.err"
   trap - EXIT HUP INT TERM
-  gateway_identity > "$report/gateway-after.json"
-  before=$($JQ -c . "$report/gateway-before.json")
-  after=$($JQ -c . "$report/gateway-after.json")
+  gateway_identity "$port" > "$report/gateway-after.json" || {
+    echo '{"pid": null, "started": "", "uptimeMs": null}' > "$report/gateway-after.json"
+    echo "The gateway process could not be read after the deploy, so that it kept running is unverified." >&2
+  }
   # A gateway that restarted itself applied a setting this script wrongly judged live. It is up on
-  # the new build, so nothing is rolled back; the report must not claim a live deploy.
-  [ "$before" = "$after" ] || { gateway=restarted-unexpectedly; outcome=loaded-at-restart; }
-  $JQ -n --arg path "$deploy" --arg plugins "$outcome" --arg gateway "$gateway" --argjson before "$before" --argjson after "$after" \
-    --rawfile why "$report/path" '{path: $path, why: ($why | split("\n") | .[1:] | map(select(length > 0))), plugins: $plugins, gateway: $gateway, gatewayBefore: $before, gatewayAfter: $after}' > "$report/result.json"
+  # the new build, so nothing is rolled back; the report must not claim a live deploy. A restart
+  # inside the same process keeps its pid and start time, and shows as a shorter uptime.
+  gateway=$($JQ -rn --slurpfile before "$report/gateway-before.json" --slurpfile after "$report/gateway-after.json" '
+    $before[0] as $b | $after[0] as $a
+    | if $a.pid == null then "unverified"
+      elif $a.pid == $b.pid and $a.started == $b.started and ($a.uptimeMs == null or $b.uptimeMs == null or $a.uptimeMs >= $b.uptimeMs) then "same"
+      else "restarted-unexpectedly" end')
+  [ "$gateway" != restarted-unexpectedly ] || outcome=loaded-at-restart
+  $JQ -n --arg path "$deploy" --arg plugins "$outcome" --arg gateway "$gateway" --slurpfile before "$report/gateway-before.json" --slurpfile after "$report/gateway-after.json" \
+    --rawfile why "$report/path" '{path: $path, why: ($why | split("\n") | .[1:] | map(select(length > 0))), plugins: $plugins, gateway: $gateway, gatewayBefore: $before[0], gatewayAfter: $after[0]}' > "$report/result.json"
   [ -z "$previous_runtime" ] || services "$previous_runtime" "$runtime" > "$report/services.log" 2>&1 ||
     echo "A local service did not restart: $report/services.log" >&2
   [ "$outcome" != pending ] || echo "Plugin replacement is pending: in-flight runs outlasted the gateway's drain, and it applies the new plugins by itself when they finish."

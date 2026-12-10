@@ -137,7 +137,8 @@ def schedule_wake(args, approval_id, report, channel):
         'Read the cutover logs and active runtime manifest. Post one line to the channel stating success or the precise '
         'failure and the deploy path taken (switch, reload, or restart), then put the evidence in the first reply in that '
         'thread: the `Deploy complete` line, and for a switch or reload whether the gateway process and start time are '
-        'unchanged and whether plugin replacement is applied or still pending. Answer NO_REPLY so nothing else is posted. '
+        'unchanged. When the deploy reported plugin replacement as pending, run `openclaw gateway call config.get --json` and '
+        'say whether appliedConfigHash now equals configRevisionHash. Answer NO_REPLY so nothing else is posted. '
         'Do not start, retry, or restart anything. If the cutover is still running, schedule one new check 15 minutes later '
         'to the same channel before ending.'
     )

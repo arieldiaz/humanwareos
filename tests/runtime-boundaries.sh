@@ -107,7 +107,8 @@ CHANGED_BUILD=$(printf '%s\n' "$CHANGED_OUTPUT" | sed -n 's/^build-runtime: buil
 [ -d "$CHANGED_BUILD" ]
 CHANGED_CODE=$("$JQ" -er .gatewayCode "$CHANGED_BUILD/manifest.json")
 [ "$CHANGED_CODE" != "$(basename "$GATEWAY_CODE")" ]
-[ -d "$RUNTIME/gateway-code/$CHANGED_CODE" ] && [ -d "$GATEWAY_CODE" ]
+[ -d "$RUNTIME/gateway-code/$CHANGED_CODE" ]
+[ -d "$GATEWAY_CODE" ]
 if cmp -s "$CHANGED_BUILD/config/openclaw/openclaw.json" "$DEPENDENCY_BUILD/config/openclaw/openclaw.json"; then
   printf '%s\n' "runtime-boundaries: changed plugin code did not change the rendered config" >&2
   exit 1
