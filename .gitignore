@@ -32,3 +32,6 @@ __pycache__/
 
 # Service dependencies are installed by npm ci, never committed.
 node_modules/
+
+# Built menu bar app bundle (surfaces/macos/HumanwareOS/build-app.sh).
+/surfaces/macos/HumanwareOS/HumanwareOS.app/
