@@ -417,10 +417,28 @@ def run_tree(events, root_session_id):
     roots = []
     for node in runs.values():
         total = usage_total(reports[node['runId']])
-        node.update(tokens=total.pop('tokens'), cost=total)
+        # A registry run that names no model takes the one its own usage reports observed.
+        observed = next((row['cost']['model'] for row in reports[node['runId']] if row['cost'].get('model')), None)
+        node.update(model=node['model'] or observed, tokens=total.pop('tokens'), cost=total)
         parent = runs.get(node['parentRunId']) or by_session.get(node['parentSessionId'], [None])[0]
         (parent['children'] if parent and parent is not node else roots).append(node)
     return roots
+
+
+def worker_runs(events, root_session_id):
+    """Every worker run under one root session, flattened in start order, for a one-line-per-worker report.
+
+    Metadata only: model, outcome, duration, observed tokens and the API list-price
+    equivalent. `local` marks a provider with no API price. Unknown stays None.
+    """
+    rows, pending = [], run_tree(events, root_session_id)
+    while pending:
+        node = pending.pop(0)
+        pending.extend(node['children'])
+        rows.append({'runId': node['runId'], 'model': node['model'], 'local': bool(pricing.local_provider(node['model'])),
+                     'status': node['status'], 'startedAt': node['startedAt'], 'durationMs': node['durationMs'],
+                     'tokens': node['tokens'].get('total'), 'amount': node['cost']['amount']})
+    return sorted(rows, key=lambda row: (row['startedAt'] or '', row['runId']))
 
 
 def cost_summary(events, root_session_id, run_limit=25):
