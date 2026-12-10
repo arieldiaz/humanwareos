@@ -89,7 +89,7 @@ cp -R "$FRAMEWORK_DIR/ops/openclaw/patches/." "$BUILD_DIR/framework/ops/openclaw
 cp -R "$FRAMEWORK_DIR/ops/openclaw/runtime/." "$BUILD_DIR/framework/ops/openclaw/runtime/"
 cp -R "$FRAMEWORK_DIR/ops/channels/." "$BUILD_DIR/framework/ops/channels/"
 cp "$FRAMEWORK_DIR/ops/openclaw/slack-spin-out.mjs" "$BUILD_DIR/framework/ops/openclaw/slack-spin-out.mjs"
-for component in menubar session-console session-records calendar email-intake artifacts meals; do cp -R "$FRAMEWORK_DIR/ops/$component" "$BUILD_DIR/framework/ops/$component"; done
+for component in menubar session-console session-records calendar email-intake artifacts meals journal photos; do cp -R "$FRAMEWORK_DIR/ops/$component" "$BUILD_DIR/framework/ops/$component"; done
 rsync -a --exclude node_modules "$FRAMEWORK_DIR/services/" "$BUILD_DIR/framework/services/"
 mkdir -p "$BUILD_DIR/framework/ops/lib"
 cp -R "$FRAMEWORK_DIR/ops/lib/." "$BUILD_DIR/framework/ops/lib/"
