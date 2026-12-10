@@ -11,7 +11,7 @@ A thin native shell for the phone: capture, a glance, and the open-thread list. 
 
 ## Versioning
 
-The user-facing version is `MAJOR.MINOR.ITERATION`, owned by `MARKETING_VERSION` in `project.yml` and shared by the iOS app, its extensions and the embedded Watch targets. The baseline is `0.2.8`; this starts the iteration counter, not a reconstruction of past uploads. Only the human authorizes a change to MAJOR or MINOR. Each subsequent shipped app iteration increments the third number (`0.2.9`, `0.2.10`, and so on); agents do not infer a minor or major bump from the size or kind of a change. A human-authorized major or minor change resets the iteration to zero unless the human specifies otherwise.
+The user-facing version is `MAJOR.MINOR.ITERATION`, stored in `MARKETING_VERSION` in `project.yml` and shared by the iOS app, its extensions and the embedded Watch targets. The baseline is `0.2.8`; this starts the iteration counter, not a reconstruction of past uploads. Set the third component explicitly for each subsequent shipped app iteration (`0.2.9`, `0.2.10`, and so on); it is not derived from commit count. A major or minor change resets the iteration to zero unless an explicit version is supplied.
 
 `CURRENT_PROJECT_VERSION` is a separate upload identifier: `build-testflight.sh` assigns the UTC timestamp to satisfy TestFlight's build ordering. Rebuilding or retrying an upload does not itself change the user-facing version. Previously uploaded builds keep their original version; the baseline takes effect with the next upload.
 
