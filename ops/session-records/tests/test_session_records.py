@@ -15,8 +15,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import session_records as R  # noqa: E402
 
-THREAD = "agent:{}:slack:channel:c1:thread:100.1"
-LOGICAL = "slack:C1:100.1"
+THREAD = "agent:{}:slack:channel:c1:thread:1795176000.000100"
+LOGICAL = "slack:C1:1795176000.000100"
 CLI_BOUND = "11111111-1111-4111-8111-111111111111"
 CLI_MARKED = "22222222-2222-4222-8222-222222222222"
 CLI_DIRECT = "33333333-3333-4333-8333-333333333333"
@@ -112,7 +112,7 @@ class Fixture:
         (project / CLI_BOUND / "subagents").mkdir(parents=True)
         (project / CLI_BOUND / "subagents" / "agent-1.jsonl").write_text("{}\n")
         self.claude_line(project / f"{CLI_BOUND}.jsonl", "bound")
-        self.claude_line(project / f"{CLI_MARKED}.jsonl", "Runtime: agent=max | session=agent:max:slack:channel:c1:thread:100.1 | host=x")
+        self.claude_line(project / f"{CLI_MARKED}.jsonl", "Runtime: agent=max | session=agent:max:slack:channel:c1:thread:1795176000.000100 | host=x")
         self.claude_line(project / f"{CLI_DIRECT}.jsonl", "direct question")
         for cli_id, day in ((CODEX_CLAIMED, "20"), (CODEX_DIRECT, "21")):
             path = self.codex / "sessions" / "2026" / "11" / day / f"rollout-2026-11-{day}T10-00-00-{cli_id}.jsonl"
@@ -189,7 +189,7 @@ class SessionRecordsTest(unittest.TestCase):
         self.assertTrue(record["verified"])
         self.assertTrue(all(entry["verified"] for entry in record["sources"]))
         self.assertEqual(record["agents"], ["liv", "max"])
-        self.assertEqual(record["thread"], {"channelId": "C1", "threadId": "100.1"})
+        self.assertEqual(record["thread"], {"channelId": "C1", "threadId": "1795176000.000100"})
         self.assertEqual(record["openclaw"]["sessionIds"], ["liv-gone", "liv-old", "liv-window", "max-window"])
         self.assertEqual(record["startedAt"], R.iso(START - 10000))
         raw = (folder / "tools/openclaw-liv-liv-window.jsonl").read_bytes()
@@ -198,10 +198,12 @@ class SessionRecordsTest(unittest.TestCase):
         self.assertEqual((folder / f"tools/claude-{CLI_BOUND}.jsonl").read_bytes(),
                          (self.f.claude / "projects/-tmp-work" / f"{CLI_BOUND}.jsonl").read_bytes())
         lines = [json.loads(line) for line in (folder / "transcript.jsonl").read_text().splitlines()]
-        self.assertEqual([line["id"] for line in lines], ["openclaw:liv:a1", "openclaw:liv:o1", "openclaw:liv:e1", "openclaw:liv:e2",
-                                                          "openclaw:liv:e3", "openclaw:max:m1"])
-        self.assertEqual(lines[3]["toolCalls"][0]["name"], "exec")
-        self.assertEqual(lines[4]["toolResults"][0]["toolCallId"], "t1")
+        self.assertEqual([line["id"] for line in lines], ["openclaw:liv:a1", "openclaw:liv:o1", f"claude:{CLI_BOUND}:{CLI_BOUND}-a", f"claude:{CLI_MARKED}:{CLI_MARKED}-a",
+                                                          "openclaw:liv:e1", "openclaw:liv:e2", "openclaw:liv:e3", "openclaw:max:m1"],
+                         "a CLI transcript the session owns adds its tool calls and results, not its messages")
+        self.assertEqual((lines[2]["toolCalls"], lines[2]["model"]), ([{"id": "x", "name": "Read", "input": {}}], "claude-model"))
+        self.assertEqual(lines[5]["toolCalls"][0]["name"], "exec")
+        self.assertEqual(lines[6]["toolResults"][0]["toolCallId"], "t1")
         usage = json.loads((folder / "usage.json").read_text())
         self.assertEqual((usage["reports"], usage["totals"]), (1, {"input": 12, "output": 6}))
         self.assertEqual(self.verify(folder), 0)
@@ -304,13 +306,17 @@ class SessionRecordsTest(unittest.TestCase):
     def test_seal_records_each_step_and_a_retry_fills_only_what_is_missing(self):
         folder = self.f.folder()
         closed = R.iso(START + 60000)
-        first = self.seal({"closeId": "c1", "closedAt": closed, "steps": {"capture": {}}})
+        words = {"summary": "Asked for X; did X.", "technical": "Touched repo r, PR 1.\n", "followUps": ["rerun the backup"]}
+        first = self.seal({"closeId": "c1", "closedAt": closed, "summaries": words, "steps": {"capture": {}}})
         self.assertEqual(first["folder"], str(folder))
+        self.assertEqual({name: first["close"][name] for name in R.WORDS}, words, "the closing agent's words come back to the gateway")
+        self.assertFalse((folder / "technical.md").exists(), "written with the summary, not before")
         self.assertEqual(first["close"]["steps"]["capture"]["status"], "ok")
         self.assertTrue((folder / "transcript.jsonl").exists())
-        self.seal({"closeId": "c1", "steps": {"slackThread": {"data": {"messages": [{"ts": "100.1"}], "files": []}},
+        self.seal({"closeId": "c1", "steps": {"slackThread": {"data": {"messages": [{"ts": "1795176000.000100"}], "files": []}},
                                               "summary": {"text": "**Session closed**"}}})
         self.assertEqual((folder / "summary.md").read_text(), "**Session closed**\n")
+        self.assertEqual((folder / "technical.md").read_text(), "Touched repo r, PR 1.\n")
         exported = (folder / "slack-thread.json").read_bytes()
         half = self.seal({"closeId": "c1", "steps": {"ledger": {}, "post": {"error": "slack down"}}})["close"]
         self.assertEqual([(name, step["status"]) for name, step in half["steps"].items()],
@@ -318,8 +324,11 @@ class SessionRecordsTest(unittest.TestCase):
         self.assertEqual((half["complete"], half["steps"]["post"]["error"]), (False, "slack down"))
         self.assertEqual(self.verify(folder), 1)
         self.assertEqual(self.index()[0][-1], "unsealed")
-        retry = self.seal({"retry": True, "steps": {name: {"data": {"other": 1}, "text": "other"} for name in R.CLOSE_STEPS}})["close"]
+        retry = self.seal({"retry": True, "summaries": {"summary": "other", "technical": "other", "followUps": ["other"]},
+                           "steps": {name: {"data": {"other": 1}, "text": "other"} for name in R.CLOSE_STEPS}})["close"]
         self.assertTrue(retry["complete"])
+        self.assertEqual({name: retry[name] for name in R.WORDS}, words, "a retry keeps what the first attempt said")
+        self.assertEqual((folder / "technical.md").read_text(), "Touched repo r, PR 1.\n")
         self.assertEqual({name: retry["steps"][name]["at"] for name in R.CLOSE_STEPS[:4]}, {name: half["steps"][name]["at"] for name in R.CLOSE_STEPS[:4]})
         self.assertEqual((folder / "slack-thread.json").read_bytes(), exported)
         self.assertEqual((folder / "summary.md").read_text(), "**Session closed**\n")
@@ -334,6 +343,7 @@ class SessionRecordsTest(unittest.TestCase):
         (folder / "slack-thread.json").write_bytes(exported)
         again = self.seal({"closeId": "c2", "closedAt": closed, "steps": {"capture": {}}})["close"]
         self.assertEqual((again["closeId"], [close["closeId"] for close in again["previous"]], again["complete"]), ("c2", ["c1"], False))
+        self.assertEqual((again.get("summary"), again["previous"][0]["summary"]), (None, words["summary"]), "a new close starts with its own words")
 
     def test_seal_returns_the_ledger_usage_priced_like_the_session_console(self):
         """Root reports plus a worker's, Fable 1-hour cache writes priced, one report on an unpriced model counted.
@@ -365,6 +375,9 @@ class SessionRecordsTest(unittest.TestCase):
             # A local model has no API price: its tokens count and its amount is zero, whatever token classes it reports.
             {"runId": "w2", "model": "ollama/qwen3-coder:30b", "local": True, "status": "ok", "startedAt": "2026-11-20T12:25:00Z", "durationMs": 12000, "tokens": 1000, "amount": 0.0}]})
         self.assertNotIn("usage", self.seal({"closeId": "c1", "steps": {"ledger": {}}}), "only the capture step reads the ledger")
+        recorded = json.loads((self.f.folder() / "usage.json").read_text())
+        self.assertEqual(recorded["rollup"], usage, "the folder names its workers and carries the same roll-up")
+        self.assertEqual(recorded["reports"], 2, "beside the session's own reports by run")
 
     def test_seal_records_a_failed_capture_and_still_writes_the_close(self):
         result = self.seal({"closeId": "c1", "closedAt": R.iso(START), "steps": {"capture": {}, "summary": {"text": "report"}}}, "slack:C7:5.5")
@@ -382,7 +395,7 @@ class SessionRecordsTest(unittest.TestCase):
         self.assertEqual(self.index()[0][-1], "unsealed", "sealed only once Notion has the entry")
         state = self.f.data / "operations" / "slack-notion-sync" / "state.json"
         state.parent.mkdir(parents=True)
-        state.write_text(json.dumps({"threads": {"C1:100.1": {"projectedStatus": R.NOTION_CLOSED},
+        state.write_text(json.dumps({"threads": {"C1:1795176000.000100": {"projectedStatus": R.NOTION_CLOSED},
                                                  "C2:1790000000.000001": {"projectedStatus": R.NOTION_CLOSED},
                                                  "C3:1700000000.000001": {"projectedStatus": R.NOTION_CLOSED},
                                                  "C4:1790000000.000001": {"projectedStatus": None}}}))

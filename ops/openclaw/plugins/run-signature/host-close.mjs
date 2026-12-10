@@ -11,7 +11,7 @@ import {STATUS, queueThreadStatus} from "./status-command.mjs";
 const reply = (text, isError) => ({content: [{type: "text", text}], ...(isError ? {isError} : {})});
 const message = error => String(error?.message ?? error);
 // The close steps session_records.py records in close.json, in order, with the name the thread sees.
-const STEPS = {capture: "session record", slackThread: "Slack export", summary: "summary file", ledger: "ledger event", post: "close report post", notion: "Notion entry"};
+const STEPS = {capture: "session record", slackThread: "Slack export", summary: "summary files", ledger: "ledger event", post: "close report post", notion: "Notion entry"};
 
 // Step f is the Notion projector's: it reads this journal, sets the root's bot-owned closed status (the owner
 // asked for the close), writes the session's entry from the sealed folder, and records the page id in close.json.
@@ -29,17 +29,24 @@ export function closeThreadTool(context, {lifecycle}) {
   if (!route) return;
   return {
     name: "close_thread",
-    description: "Close this Slack thread. Call it only when the owner asks to close the thread, after finishing the other requested work. The host records closure, seals the session record and posts the close report at once; your final reply follows it. Do not announce the closure or touch any other state after calling it.",
-    parameters: {type: "object", additionalProperties: false, properties: {
-      retry: {type: "boolean", description: "Only to finish an earlier close whose report named a step that was not saved: runs just the missing or failed steps."},
+    description: "Close this Slack thread. Call it only when the owner asks to close the thread, after finishing the other requested work. You write the session's two summaries; the host records closure, seals the session record with them and posts the close report, which leads with your summary, at once. Your final reply follows it. Do not announce the closure, repeat the summary or touch any other state after calling it.",
+    parameters: {type: "object", additionalProperties: false, required: ["summary", "technical"], properties: {
+      summary: {type: "string", description: "For the owner, two to four plain sentences in one paragraph: what was asked, what was decided, what changed, and what is still open. No headings, lists or internal identifiers."},
+      technical: {type: "string", description: "For whoever picks this work up later, in Markdown: repositories, pull requests, files and services touched, the commands that mattered, the evidence read, and known gaps."},
+      followUps: {type: "array", items: {type: "string"}, description: "Work still open after this close, one short item each. Omit when nothing is open."},
+      retry: {type: "boolean", description: "Only to finish an earlier close whose report named a step that was not saved: runs just the missing or failed steps and keeps the summaries that close recorded."},
     }},
     // No sender check: OpenClaw hands external-harness runs senderIsOwner=false
     // unconditionally, so the owner's request as the agent understood it is the authority.
     async execute(_toolCallId, params) {
+      const text = value => typeof value === "string" ? value.trim() : "";
+      const summaries = {summary: text(params?.summary).replace(/\s*\n\s*/g, " "), technical: text(params?.technical),
+        followUps: (Array.isArray(params?.followUps) ? params.followUps : []).map(text).filter(Boolean)};
+      if (!summaries.summary || !summaries.technical) return reply("close_thread needs both summary and technical; nothing was closed.", true);
       let failed;
       try {
         context.assertInvocationCurrent?.();
-        failed = await lifecycle.close({route, sessionKey: context.sessionKey, accountId, retry: params?.retry === true});
+        failed = await lifecycle.close({route, sessionKey: context.sessionKey, accountId, retry: params?.retry === true, summaries});
       } catch (error) {
         return reply(message(error), true);
       }
@@ -70,7 +77,7 @@ export function registerHostClose(api, {
 
   // The close sequence. Every step is idempotent and recorded in the session folder's close.json, a failed
   // step never stops the ones that do not need it, and a retry runs only the steps not yet ok.
-  // Slack is fetched and posted here; session_records.py writes every file.
+  // Slack is fetched and posted here; session_records.py writes every file, the agent's two summaries included.
   async function sealThread(turn) {
     const {channel, threadId} = turn.route;
     const dataRoot = dataRootFor(turn.accountId);
@@ -80,7 +87,7 @@ export function registerHostClose(api, {
     const seal = async steps => {
       try {
         const sealed = JSON.parse(await records(dataRoot, ["seal", "--session", slackRouteKey(turn.route)],
-          {input: JSON.stringify({closeId: close.closeId, closedAt: close.closedAt, retry: !close.closeId, steps})}));
+          {input: JSON.stringify({closeId: close.closeId, closedAt: close.closedAt, retry: !close.closeId, summaries: turn.summaries, steps})}));
         ({close, folder} = sealed);
         usage ??= sealed.usage;  // the capture step returns the ledger usage the report prints
       } catch (error) {
@@ -100,7 +107,9 @@ export function registerHostClose(api, {
       } catch (error) { slackError = error; }
     }
     const stats = thread?.messages.length ? measureSlackThread(thread.messages) : undefined;
-    const report = formatCloseReport({stats, usage, pullRequests: await loadPullRequests(stats?.pullRequests)});
+    // The words this close first recorded, so a retry repeats them; the agent's own when the record could not be read.
+    const {summary, followUps} = close.summary ? close : turn.summaries ?? {};
+    const report = formatCloseReport({summary, followUps, stats, usage, pullRequests: await loadPullRequests(stats?.pullRequests)});
     const files = {
       ...(pending("slackThread") ? {slackThread: thread ? {data: thread} : {error: message(slackError)}} : {}),
       ...(pending("summary") ? {summary: {text: report}} : {}),
@@ -110,7 +119,7 @@ export function registerHostClose(api, {
     const outcome = task => task.then(() => ({}), error => ({error: message(error)}));
     const done = {};
     if (pending("ledger")) done.ledger = await outcome(recordSessionClose({dataRoot, channel, thread: threadId, agent: turn.accountId,
-      summary: stats?.topic || "Session closed", stats, usage, operationId: close.closeId, now: new Date(close.closedAt)}));
+      summary: summary || "Session closed", followUps, stats, usage, operationId: close.closeId, now: new Date(close.closedAt)}));
     if (pending("post")) {
       const post = text => token ? slackApi("chat.postMessage", token, {channel, thread_ts: threadId, text, unfurl_links: false})
         : Promise.reject(slackError ?? new Error("no Slack token"));

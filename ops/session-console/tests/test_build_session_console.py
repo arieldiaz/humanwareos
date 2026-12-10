@@ -225,6 +225,23 @@ class SubagentRunCaptureTest(unittest.TestCase):
     def build(self):
         return MODULE.build(str(self.root / 'data'), str(self.root / 'agents'), claude_root=str(self.claude))
 
+    def test_a_pass_that_appends_usage_reports_captures_those_session_records_again(self):
+        captured = []
+        build = lambda: MODULE.build(str(self.root / 'data'), str(self.root / 'agents'), claude_root=str(self.claude), capture=lambda *args: captured.append(args))
+        build()
+        self.assertEqual(captured, [(str(self.root / 'data'), str(self.root / 'agents'), str(self.claude),
+                                     ['agent:liv:subagent:b', 'openclaw:liv:child-a', 'slack:C1:123.45'])], 'once, after the reports are in the ledger')
+        build()
+        self.assertEqual(len(captured), 1, 'a pass that appends nothing captures nothing')
+        runs = []
+        fake = lambda argv, **options: runs.append(argv) or subprocess.CompletedProcess(argv, 1, '', 'Traceback\nKeyError: gone\n')
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            MODULE.capture_session_records('data', str(self.root / 'agents') + '/', '/claude', ['slack:C1:123.45', 'gone'], run=fake)
+        self.assertEqual([argv[1:] for argv in runs], [[str(SCRIPT.parents[1] / 'session-records/session_records.py'), '--data-root', os.path.abspath('data'),
+                                                        '--openclaw-state', str(self.root), '--claude-root', '/claude', 'write', '--session', session]
+                                                       for session in ('slack:C1:123.45', 'gone')])
+        self.assertIn('"error": "KeyError: gone"', err.getvalue(), 'a failed capture is reported and the next still runs')
+
     def ledger(self):
         return [json.loads(line) for path in sorted((self.root / 'data/evidence/sessions/events').glob('*.jsonl'))
                 for line in path.read_text().splitlines()]

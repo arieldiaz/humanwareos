@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -34,6 +35,7 @@ MAX_SESSIONS = 150
 MAX_EVENTS_PER_SESSION = 100
 # The OpenClaw plugin rewrites this file at every run end and lifecycle change; launchd starts a build when it changes.
 CHANGE_MARKER = os.path.join("generated", "sessions", ".changed")
+SESSION_RECORDS = pathlib.Path(__file__).resolve().parents[1] / "session-records" / "session_records.py"
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -653,7 +655,17 @@ def classify(descriptor: dict, workflow: dict | None, now: datetime) -> str:
     return "idle"
 
 
-def build(data_root: str, openclaw_root: str, dry_run=False, claude_root=DEFAULT_CLAUDE_ROOT):
+def capture_session_records(data_root: str, openclaw_root: str, claude_root: str, sessions, run=subprocess.run):
+    """Capture each session's record again. A run's usage report is appended by this build, after the gateway's
+    run-end capture has read the ledger, so without this the newest run is missing from the record's usage."""
+    for session in sessions:
+        done = run([sys.executable, str(SESSION_RECORDS), "--data-root", os.path.abspath(data_root), "--openclaw-state", os.path.dirname(openclaw_root.rstrip("/")),
+                    "--claude-root", claude_root, "write", "--session", session], capture_output=True, text=True)
+        if done.returncode:  # the record is the writer's; a failure there never stops a build
+            print(json.dumps({"event": "session_record_capture_failed", "session": session, "error": done.stderr.strip().split("\n")[-1]}), file=sys.stderr)
+
+
+def build(data_root: str, openclaw_root: str, dry_run=False, claude_root=DEFAULT_CLAUDE_ROOT, capture=None):
     events_root = os.path.join(data_root, "evidence", "sessions", "events")
     raw_root = os.path.join(data_root, "evidence", "sessions", "raw", "openclaw")
     derived_root = os.path.join(data_root, "generated", "sessions")
@@ -757,6 +769,8 @@ def build(data_root: str, openclaw_root: str, dry_run=False, claude_root=DEFAULT
     full_trace.extend(full_additions)
     if additions and not dry_run:
         append_events(events_root, additions)
+        if capture:
+            capture(data_root, openclaw_root, claude_root, sorted({event["logicalSessionId"] for event in additions if event.get("kind") == "usage.cost"}))
     ledger.extend(additions)
     ledger.extend(e for e in activity.evidence_records(data_root, ("memory",)) if activity.project(e) is not None)
     ledger.sort(key=lambda item: item.get("ts") or "")
@@ -894,7 +908,7 @@ def main():
     changed_at = lambda: os.stat(marker).st_mtime_ns if os.path.exists(marker) else None
     while True:  # launchd does not start a job that is running, so a change during a pass earns another pass here
         seen = changed_at()
-        result, additions = build(args.data_root, args.openclaw_root, args.dry_run, args.claude_root)
+        result, additions = build(args.data_root, args.openclaw_root, args.dry_run, args.claude_root, capture_session_records)
         print(json.dumps({"sessions": result["summary"]["total"] if result else None, "newEvents": additions,
                           "skipped": result is None, "dryRun": args.dry_run}))
         if args.dry_run or changed_at() == seen:

@@ -24,7 +24,6 @@ export function measureSlackThread(messages = []) {
   return {
     elapsed: formatElapsed(Number(ordered.at(-1).ts) - Number(ordered[0].ts)),
     elapsedSeconds: Number(ordered.at(-1).ts) - Number(ordered[0].ts),
-    topic: String(ordered[0].text ?? "").split("\n")[0].replace(/<[^|>]*\|([^>]*)>/g, "$1").trim().slice(0, 120),
     pullRequests: [...new Set(ordered.flatMap((message) => String(message.text ?? "").match(PR_URL) ?? []))],
     totalMessages: ordered.length,
     humanMessages: human.length,
@@ -86,14 +85,13 @@ export function workerLines(workers, limit = WORKER_LINES) {
   return lines;
 }
 
-export function formatCloseReport({ stats, usage, followUps = [], pullRequests = [] }) {
+// The closing agent's summary leads; the statistics follow. The same text is the Slack post and summary.md.
+export function formatCloseReport({ summary, stats, usage, followUps = [], pullRequests = [] }) {
   const header = ["**Session closed**", stats?.elapsedSeconds != null && duration(stats.elapsedSeconds), stats && `${stats.totalMessages} msgs`].filter(Boolean).join(" · ");
-  const lines = [header];
-  if (stats?.topic) lines.push(`- What: ${stats.topic}`);
-  lines.push(usageLine(usage), ...workerLines(usage?.workers));
+  const lines = [header, ...(summary ? [summary] : []), usageLine(usage), ...workerLines(usage?.workers)];
   if (pullRequests.length) lines.push(`- Code: ${pullRequests.map(pr => [`[PR #${pr.number}](${pr.url})`, pr.state?.toLowerCase(),
     pr.additions != null && `+${pr.additions}/−${pr.deletions}`, pr.changedFiles != null && `${pr.changedFiles} files`].filter(Boolean).join(" · ")).join("; ")}`);
-  lines.push(`- Follow-up: ${followUps.length ? followUps.join("; ") : "none"}`);
+  if (followUps.length) lines.push(`- Follow-up: ${followUps.join("; ")}`);
   return lines.join("\n");
 }
 
@@ -114,7 +112,7 @@ export async function loadSlackThreadSnapshot({channel, threadId, latest, token,
   return messages;
 }
 
-export async function recordSessionClose({ dataRoot, channel, thread, agent, summary, stats, usage, operationId, now = new Date() }) {
+export async function recordSessionClose({ dataRoot, channel, thread, agent, summary, followUps = [], stats, usage, operationId, now = new Date() }) {
   const ts = now.toISOString();
   const logicalSessionId = `slack:${channel}:${thread}`;
   const id = operationId;
@@ -130,7 +128,7 @@ export async function recordSessionClose({ dataRoot, channel, thread, agent, sum
     kind: "session.completed",
     level: "normal",
     summary,
-    details: { channelId: channel, threadId: thread, threadStats: stats, usage: usage ?? null },
+    details: { channelId: channel, threadId: thread, followUps, threadStats: stats, usage: usage ?? null },
     sourceRef: { sessionKey: logicalSessionId, messageId: thread },
   };
   const eventsPath = join(dataRoot, "evidence", "sessions", "events", `${ts.slice(0, 10)}.jsonl`);

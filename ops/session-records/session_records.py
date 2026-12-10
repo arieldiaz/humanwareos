@@ -42,7 +42,8 @@ ISO = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d
 UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 CURSOR_TOOLS = ("cursor-agent", "cursor-ask")
 PROJECTIONS = ("transcript.jsonl", "usage.json", "summary.md")
-SEALED = ("slack-thread.json", "close.json")
+SEALED = ("slack-thread.json", "close.json", "technical.md")
+WORDS = ("summary", "technical", "followUps")  # what the closing agent wrote; close.json keeps the first attempt's
 CLOSE_STEPS = ("capture", "slackThread", "summary", "ledger", "post", "notion")
 NOTION_CLOSED = "\u2705 Closed"  # the Notion projector's label for a thread its owner closed
 
@@ -547,10 +548,16 @@ def _plan(logical, origin, **fields):
     return plan
 
 
-def _add_claude(plan, path):
+def _add_claude(plan, path, owned=False):
     plan["sources"] += claude_sources(path)
     plan["toolSessions"].append({"tool": "claude", "id": path.stem, "path": str(path)})
     plan["harnesses"].add("claude-cli")
+    for index, record in _jsonl(_read_jsonl(path)):
+        line = normalize_claude(record, path.stem, index)
+        # An OpenClaw session already holds the messages as its own events; the CLI transcript adds the calls and results.
+        if line and (not owned or line.get("toolCalls") or line.get("toolResults")):
+            plan["lines"].append(line)
+            plan["models"].update(filter(None, [line.get("model")]))
     memory = path.parent / "memory"
     if memory.is_dir() and memory not in plan["notes"]:
         plan["notes"].append(memory)
@@ -601,7 +608,7 @@ def plan_openclaw(stores, catalog, logical, claude_paths):
         for index, event in _jsonl(text):
             _openclaw_event(plan, event, agent, LEGACY_FILE.match(path.name).group(1), index)
     for path in sorted(set(claude_paths)):
-        _add_claude(plan, path)
+        _add_claude(plan, path, owned=True)
     for cli_id, path in sorted(codex_files(stores, plan["codex"]).items()):
         plan["sources"].append(file_sources(path, f"tools/codex-{safe(cli_id)}.jsonl", "codex"))
         plan["toolSessions"].append({"tool": "codex", "id": cli_id, "path": str(path)})
@@ -640,11 +647,6 @@ def plan_claude(stores, path):
     key = claude_marker(path)[0]
     if key:
         plan["windows"].append({"sessionKey": key, "sessionId": None, "note": "named by the CLI transcript; not in the store"})
-    for index, record in _jsonl(_read_jsonl(path)):
-        line = normalize_claude(record, path.stem, index)
-        if line:
-            plan["lines"].append(line)
-            plan["models"].update(filter(None, [line.get("model")]))
     stamps = [millis(line["ts"]) for line in plan["lines"] if line.get("ts")]
     plan["start"] = min(filter(None, stamps), default=int(path.stat().st_mtime * 1000))
     return plan
@@ -702,38 +704,32 @@ def plan_cursor(stores, chat_id, path):
 # --- ledger and summaries -----------------------------------------------------------
 
 class Ledger:
-    """usage.cost reports by logical session; the latest report per usageId wins."""
+    """The ledger's usage reports by logical session and worker runs by root session, read once."""
 
-    def __init__(self, stores, preload=False):
+    def __init__(self, stores):
         self.root = stores.sessions / "events"
-        self.cache = None
-        if preload:
-            self.cache = self._scan(None, None)
+        self.events = None
 
-    def _scan(self, logical, first_day):
-        found = defaultdict(dict)
-        for path in sorted(self.root.glob("*.jsonl")) if self.root.is_dir() else []:
-            if first_day and path.stem < first_day:
-                continue
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                for raw in handle:
-                    if "usage.cost" not in raw or (logical and logical not in raw):
-                        continue
-                    try:
-                        event = json.loads(raw)
-                    except json.JSONDecodeError:
-                        continue
-                    if event.get("kind") == "usage.cost" and (logical is None or event.get("logicalSessionId") == logical):
-                        cost = event.get("cost") or {}
-                        found[event.get("logicalSessionId")][cost.get("usageId") or event.get("id")] = event
-        return found
+    def _load(self):
+        if self.events is None:
+            usage, runs = defaultdict(list), defaultdict(list)
+            for path in sorted(self.root.glob("*.jsonl")) if self.root.is_dir() else []:
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    for raw in handle:
+                        try:
+                            event = json.loads(raw) if "usage.cost" in raw or '"run.' in raw else {}
+                        except json.JSONDecodeError:  # a line still being appended
+                            continue
+                        if event.get("kind") == "usage.cost":
+                            usage[event.get("logicalSessionId")].append(event)
+                        elif event.get("kind") in ("run.spawned", "run.completed"):
+                            runs[(event.get("run") or {}).get("rootSessionId")].append(event)
+            self.events = usage, runs
+        return self.events
 
-    def usage(self, logical, start):
-        if self.cache is not None:
-            reports = self.cache.get(logical, {})
-        else:
-            first = iso(start - 86400000)[:10] if start else None
-            reports = self._scan(logical, first).get(logical, {})
+    def usage(self, logical):
+        """The session's own reports by run; the latest report per usageId wins."""
+        reports = {(event.get("cost") or {}).get("usageId") or event.get("id"): event for event in self._load()[0].get(logical, [])}
         runs, totals, unavailable = {}, defaultdict(int), 0
         for event in sorted(reports.values(), key=lambda e: (e.get("ts") or "", e.get("id") or "")):
             cost = event.get("cost") or {}
@@ -758,21 +754,19 @@ class Ledger:
         """The session's API list-price equivalent: its own usage reports plus its workers', rolled up and priced
         by the session console's code (`activity.cost_summary`, `pricing`), so every surface shows one number.
         `workers` lists each worker run the registry observed under this session (`activity.worker_runs`)."""
-        events = []
-        for path in sorted(self.root.glob("*.jsonl")) if self.root.is_dir() else []:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                for raw in handle:
-                    try:
-                        event = json.loads(raw) if "usage.cost" in raw or '"run.' in raw else {}
-                    except json.JSONDecodeError:  # a line still being appended
-                        continue
-                    if event.get("kind") in activity.USAGE_KINDS + ("run.spawned",):
-                        events.append(event)
-        runs = [e for e in events if str(e["kind"]).startswith("run.") and (e.get("run") or {}).get("rootSessionId") == logical]
-        scope = {logical} | {e["run"]["childSessionId"] for e in runs}
-        model = activity.read_model(runs + [e for e in events if e["kind"] == "usage.cost" and e.get("logicalSessionId") in scope])[0]
+        usage, runs = self._load()
+        runs = runs.get(logical, [])
+        scope = [logical] + sorted({event["run"]["childSessionId"] for event in runs} - {logical})
+        model = activity.read_model(runs + [event for session in scope for event in usage.get(session, [])])[0]
         total = activity.cost_summary(model, logical)
         return dict({key: total[key] for key in ("amount", "reports", "unavailable", "tokens")}, workers=activity.worker_runs(model, logical))
+
+    def rollup(self, logical):
+        """`cost`, or the error that kept it from being read: a capture and a close go on without it."""
+        try:
+            return self.cost(logical)
+        except Exception as error:
+            return {"error": f"{type(error).__name__}: {error}"}
 
 
 def summary_path(stores, logical):
@@ -888,7 +882,7 @@ def _write_plan(stores, plan, ledger, folder, dry):
     names = {entry["name"] for entry in sources}
     sources += [entry for name, entry in old.items() if name not in names]
     appended, lines = _append_transcript(folder, plan["lines"], dry)
-    usage = ledger.usage(plan["logicalId"], plan.get("start"))
+    usage = dict(ledger.usage(plan["logicalId"]), rollup=ledger.rollup(plan["logicalId"]))
     changed = {"usage.json": _projection(folder / "usage.json", pretty(usage), dry)}
     if manifest:
         changed["notes/manifest.json"] = _projection(folder / "notes" / "manifest.json", pretty({
@@ -971,8 +965,9 @@ def command_write(stores, query):
 def command_seal(stores, query, payload):
     """Run or record the close steps the payload names, skipping any already ok for this close.
 
-    The gateway owns Slack: it hands over the exported thread, the close report and the outcome of
-    each step it performs itself. This writes every file and close.json. `retry` reopens the last close.
+    The gateway owns Slack: it hands over the closing agent's summaries, the exported thread, the close
+    report and the outcome of each step it performs itself. This writes every file and close.json.
+    `retry` reopens the last close, whose summaries are kept.
     """
     fid, steps, retry = folder_id(query), payload.get("steps") or {}, bool(payload.get("retry"))
     folder = existing_folder(stores, fid)
@@ -988,12 +983,7 @@ def command_seal(stores, query, payload):
         except Exception as error:  # the rest of the close still runs
             errors["capture"] = f"{type(error).__name__}: {error}"
         folder = existing_folder(stores, fid)
-    usage = None
-    if "capture" in steps:  # the close report's token and cost line; an error here never stops the close
-        try:
-            usage = Ledger(stores).cost(query)
-        except Exception as error:
-            usage = {"error": f"{type(error).__name__}: {error}"}
+    usage = Ledger(stores).rollup(query) if "capture" in steps else None  # the close report's token, cost and worker lines
     if folder is None:
         closed = datetime.fromtimestamp((millis(payload.get("closedAt")) or millis(now())) / 1000, timezone.utc)
         folder = stores.sessions / f"{closed:%Y}" / f"{closed:%m}" / fid
@@ -1005,6 +995,9 @@ def command_seal(stores, query, payload):
             previous = prior.pop("previous", []) + ([prior] if prior else [])
             record = dict({"schemaVersion": SCHEMA_VERSION, "session": query, "closeId": close_id,
                            "closedAt": payload.get("closedAt") or now(), "steps": {}}, **({"previous": previous} if previous else {}))
+        for name, value in (payload.get("summaries") or {}).items():
+            if name in WORDS and value and not record.get(name):
+                record[name] = value
         for name in CLOSE_STEPS:
             if name not in steps or record["steps"].get(name, {}).get("status") == "ok":
                 continue
@@ -1014,6 +1007,8 @@ def command_seal(stores, query, payload):
                     write_atomic(folder / "slack-thread.json", pretty(steps[name]["data"]))
                 elif not error and name == "summary":
                     write_atomic(folder / "summary.md", steps[name]["text"].rstrip("\n").encode() + b"\n")
+                    if record.get("technical"):
+                        write_atomic(folder / "technical.md", record["technical"].rstrip("\n").encode() + b"\n")
             except (KeyError, TypeError, AttributeError, OSError) as failure:
                 error = f"{type(failure).__name__}: {failure}"
             record["steps"][name] = dict({"status": "failed" if error else "ok", "at": now()}, **({"error": str(error)[:2000]} if error else {}),
@@ -1061,7 +1056,7 @@ def command_audit(stores, since=None):
 
 def command_backfill(stores, dry=False, since=None, limit=None, log=None):
     catalog = Catalog(stores)
-    ledger = Ledger(stores, preload=True)
+    ledger = Ledger(stores)
     since_ms = millis(f"{since}T00:00:00Z") if since else None
     report = {"dryRun": dry, "sessions": defaultdict(int), "openclawByAgent": defaultdict(int), "bytes": 0,
               "transcriptLines": 0, "errors": list(catalog.errors)}
