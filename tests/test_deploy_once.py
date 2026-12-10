@@ -74,6 +74,10 @@ class ApprovalTests(unittest.TestCase):
     def test_record_is_scoped_and_expires_in_thirty_minutes(self):
         now = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
         record = once.approval_record('example-os', 'Operator', 'deploy', 'https://pr', 'session', 'thread', False, now)
+        # A restart is never implied: the record allows one only when the launch asked for it.
+        self.assertIs(record['allowRestart'], False)
+        self.assertIs(once.approval_record('example-os', 'Operator', 'deploy', 'https://pr', 'session', 'thread', False, now,
+                                           allow_restart=True)['allowRestart'], True)
         self.assertEqual((record['action'], record['decision'], record['instanceId']), ('gateway-restart', 'approve', 'example-os'))
         self.assertEqual((record['approvedAt'], record['expiresAt']), ('2026-10-02T12:00:00Z', '2026-10-02T12:30:00Z'))
         self.assertIs(record['allowActiveSessions'], False)

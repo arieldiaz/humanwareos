@@ -89,22 +89,29 @@ export function applySlackChannel(sourceConfig, channelConfig, manifest) {
   return source;
 }
 
-export function renderOpenClawConfig({base = {}, source, profiles, slack, manifest, runtimeRoot}) {
+// __HUMANWARE_GATEWAY_CODE__ is the directory the gateway loads its plugins and
+// secret helper from. The build names it by its content, so the rendered config
+// changes only when that code does. __HUMANWARE_RUNTIME_ROOT__ is the build itself.
+export function renderOpenClawConfig({base = {}, source, profiles, slack, manifest, runtimeRoot, gatewayCode}) {
   const merged = mergeConfig(bindSecretsProvider(base, manifest), source);
   const configured = applySlackChannel(merged, slack, manifest);
   const rendered = applyRuntimeProfiles(configured, profiles);
   let serialized = JSON.stringify(rendered, null, 2);
-  if (serialized.includes("__HUMANWARE_RUNTIME_ROOT__")) {
-    if (!runtimeRoot) fail("source config requires a runtime root");
-    serialized = serialized.replaceAll("__HUMANWARE_RUNTIME_ROOT__", JSON.stringify(canonicalRuntimeRoot(runtimeRoot)).slice(1, -1));
+  for (const [placeholder, path, label] of [
+    ["__HUMANWARE_RUNTIME_ROOT__", runtimeRoot, "a runtime root"],
+    ["__HUMANWARE_GATEWAY_CODE__", gatewayCode, "a gateway code directory"],
+  ]) {
+    if (!serialized.includes(placeholder)) continue;
+    if (!path) fail(`source config requires ${label}`);
+    serialized = serialized.replaceAll(placeholder, JSON.stringify(canonicalRuntimeRoot(path)).slice(1, -1));
   }
   return `${serialized}\n`;
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  const [sourcePath, profilesPath, slackPath, manifestPath, outputPath, runtimeRoot] = process.argv.slice(2);
-  if (!sourcePath || !profilesPath || !slackPath || !manifestPath || !outputPath || !runtimeRoot) {
-    console.error("Usage: render-openclaw-config.mjs SOURCE PROFILES SLACK MANIFEST OUTPUT RUNTIME_ROOT");
+  const [sourcePath, profilesPath, slackPath, manifestPath, outputPath, runtimeRoot, gatewayCode] = process.argv.slice(2);
+  if (!sourcePath || !profilesPath || !slackPath || !manifestPath || !outputPath || !runtimeRoot || !gatewayCode) {
+    console.error("Usage: render-openclaw-config.mjs SOURCE PROFILES SLACK MANIFEST OUTPUT RUNTIME_ROOT GATEWAY_CODE");
     process.exit(2);
   }
   try {
@@ -115,6 +122,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
       slack: JSON.parse(readFileSync(slackPath, "utf8")),
       manifest: JSON.parse(readFileSync(manifestPath, "utf8")),
       runtimeRoot,
+      gatewayCode,
     });
     writeFileSync(outputPath, rendered, {mode: 0o600});
   } catch (error) {

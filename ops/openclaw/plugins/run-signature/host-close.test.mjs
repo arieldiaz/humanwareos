@@ -375,10 +375,10 @@ test('large thread snapshots page with a cursor and fail closed without one', as
     call: async () => ({messages: [], has_more: true, response_metadata: {}})}), /continuation cursor/);
 });
 
-test('the writer is found from the configured plugin path, not from the private copy the gateway runs', () => {
-  const loaded = '/runtime/build-1/framework/ops/openclaw/plugins/run-signature';
+test('the writer is the active build\'s, found from the configured plugin path, not from the private copy the gateway runs', () => {
+  const loaded = '/runtime-root/gateway-code/0123456789abcdef/plugins/run-signature';
   assert.equal(sessionRecordsScript({plugins: {load: {paths: ['/elsewhere/voice-slack', loaded]}}}),
-    '/runtime/build-1/framework/ops/session-records/session_records.py');
+    '/runtime-root/current/framework/ops/session-records/session_records.py');
   assert.match(sessionRecordsScript({}), /ops\/session-records\/session_records\.py$/);
 });
 

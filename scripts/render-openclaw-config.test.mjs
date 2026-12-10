@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {realpathSync} from "node:fs";
+import {mkdtempSync, realpathSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {loadJson5} from "./render-openclaw-runtime-profiles.mjs";
 import {bindSecretsProvider, configBasePath, mergeConfig, renderOpenClawConfig} from "./render-openclaw-config.mjs";
 
 const base = loadJson5(configBasePath);
 const runtimeRoot = realpathSync(tmpdir());
+const gatewayCode = mkdtempSync(`${runtimeRoot}/gateway-code-`);
 
 const source = {
   secrets: {providers: {private_secrets: {source: "exec"}}},
@@ -45,6 +46,7 @@ test("renders Slack references and routing from the instance declarations", () =
     slack,
     manifest: {secrets: {openclawProvider: "private_secrets"}},
     runtimeRoot: "/runtime/build",
+    gatewayCode: "/runtime/gateway-code/0123456789abcdef",
   }));
   assert.deepEqual(rendered.channels.slack.accounts.liv.botToken, {source: "exec", provider: "private_secrets", id: "liv/BOT"});
   assert.deepEqual(Object.keys(rendered.channels.slack.accounts), ["liv", "max"]);
@@ -72,9 +74,13 @@ test("merges the instance overlay over the framework base as a JSON merge patch"
     slack,
     manifest: {secrets: {openclawProvider: "private_secrets"}},
     runtimeRoot,
+    gatewayCode,
   }));
   const provider = rendered.secrets.providers.private_secrets;
-  assert.equal(provider.command, `${runtimeRoot}/framework/ops/openclaw/runtime/secret-exec.sh`);
+  // Everything the gateway loads by path lives in the content-named directory, never in the build.
+  assert.equal(provider.command, `${gatewayCode}/runtime/secret-exec.sh`);
+  assert.deepEqual(provider.trustedDirs, [`${gatewayCode}/runtime`]);
+  assert.deepEqual(rendered.plugins.load.paths, [`${gatewayCode}/plugins/run-signature`, `${gatewayCode}/plugins/voice-slack`]);
   assert.equal(provider.jsonOnly, true);
   assert.deepEqual(provider.env, {PATH: base.secrets.providers.__HUMANWARE_SECRETS_PROVIDER__.env.PATH, HOME: "/Users/me", HUMANWARE_DOPPLER_ENV_FILE: "/Users/me/.config/doppler.env"});
   assert.equal(rendered.secrets.providers.__HUMANWARE_SECRETS_PROVIDER__, undefined);
@@ -99,6 +105,7 @@ test("drops the secrets provider template when the manifest names no OpenClaw pr
     slack: {id: "slack", adapter: "slack", enabled: false},
     manifest: {secrets: {provider: "doppler", bootstrap: "external"}},
     runtimeRoot,
+    gatewayCode,
   }));
   assert.equal(rendered.secrets, undefined);
   assert.equal(rendered.channels.slack.enabled, false);
@@ -106,7 +113,7 @@ test("drops the secrets provider template when the manifest names no OpenClaw pr
 });
 
 test("workers are leaves without channel, memory, automation, or control tools", () => {
-  const rendered = JSON.parse(renderOpenClawConfig({base, source, profiles, slack, manifest: {secrets: {openclawProvider: "private_secrets"}}, runtimeRoot}));
+  const rendered = JSON.parse(renderOpenClawConfig({base, source, profiles, slack, manifest: {secrets: {openclawProvider: "private_secrets"}}, runtimeRoot, gatewayCode}));
   assert.equal(rendered.agents.defaults.subagents.maxSpawnDepth, 1);
   assert.equal(rendered.agents.defaults.subagents.delegationMode, "prefer");
   const denied = new Set(rendered.tools.subagents.tools.deny);
