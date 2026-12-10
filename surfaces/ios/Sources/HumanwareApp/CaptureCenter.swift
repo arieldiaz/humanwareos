@@ -38,6 +38,9 @@ public final class CaptureCenter {
     public private(set) var notice: String?
     /// Selected context id; nil is the default inbox.
     public var context: String?
+    /// A quick action or `OpenCaptureIntent` asked for this, perhaps before any
+    /// screen existed. `RootView` takes it and hands it to the Capture screen.
+    public var requested: CaptureAction?
 
     public let environment: CaptureEnvironment
     public let recorder: VoiceRecorder
@@ -276,8 +279,10 @@ public final class CaptureCenter {
     }
 }
 
-/// The recording intents reach the recorder through this.
-extension CaptureCenter: CaptureControlling {}
+/// The intents and the Home Screen quick actions reach the app through this.
+extension CaptureCenter: CaptureControlling {
+    public func open(_ action: CaptureAction) { requested = action }
+}
 
 extension Notification.Name {
     /// Posted when a recording from the Watch was staged on this phone.

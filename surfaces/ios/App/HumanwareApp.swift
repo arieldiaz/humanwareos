@@ -44,7 +44,20 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         _ = runtime
+        // The Home Screen quick actions. iOS keeps them once set, so they show while the app is not running.
+        application.shortcutItems = CaptureAction.allCases.map {
+            UIApplicationShortcutItem(type: $0.rawValue, localizedTitle: $0.title, localizedSubtitle: nil,
+                                      icon: UIApplicationShortcutIcon(systemImageName: $0.symbol))
+        }
         return true
+    }
+
+    /// Quick actions are delivered to a scene delegate, never to the app delegate, so the scene gets one.
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = SceneDelegate.self
+        return configuration
     }
 
     /// iOS relaunched or resumed the app because uploads finished while it was
@@ -55,6 +68,28 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         let done = UncheckedHandler(completionHandler)
         guard case .success(let runtime) = runtime else { completionHandler(); return }
         runtime.center.handleBackgroundEvents(session: identifier) { done.call() }
+    }
+}
+
+/// Receives a Home Screen quick action, at launch or while the app is running,
+/// and passes it to `CaptureCenter`, which the Capture screen follows. SwiftUI
+/// still owns the window.
+@MainActor
+final class SceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        if let item = options.shortcutItem { open(item) }
+    }
+
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
+                     completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(open(shortcutItem))
+    }
+
+    @discardableResult
+    private func open(_ item: UIApplicationShortcutItem) -> Bool {
+        guard let action = CaptureAction(rawValue: item.type), let center = CaptureIntentTarget.current else { return false }
+        center.open(action)
+        return true
     }
 }
 

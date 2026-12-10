@@ -7,6 +7,8 @@ public struct RootView: View {
     @State private var center: CaptureCenter
     @State private var threads: ThreadsModel
     @State private var tab = Tab.capture
+    /// A quick action on its way to the Capture screen.
+    @State private var action: CaptureAction?
     @Environment(\.scenePhase) private var phase
     private let today: URL
 
@@ -23,12 +25,19 @@ public struct RootView: View {
 
     public var body: some View {
         TabView(selection: $tab) {
-            CaptureView(center: center).tabItem { Label("Capture", systemImage: "mic") }.tag(Tab.capture)
+            CaptureView(center: center, action: $action).tabItem { Label("Capture", systemImage: "mic") }.tag(Tab.capture)
             TodayView(threads: threads, page: today).tabItem { Label("Today", systemImage: "sun.max") }.tag(Tab.today)
             ThreadsView(model: threads).tabItem { Label("Threads", systemImage: "list.bullet") }.tag(Tab.threads)
         }
         .onChange(of: center.recorder.isRecording, initial: true) { _, recording in
             if recording { tab = .capture }
+        }
+        // `initial` covers a cold launch, when the request was made before this screen existed.
+        .onChange(of: center.requested, initial: true) { _, requested in
+            guard let requested else { return }
+            center.requested = nil
+            tab = .capture
+            action = requested
         }
         .onChange(of: phase, initial: true) { _, phase in
             // Coming forward: hand over recordings, and send now what waits, including retries in their backoff.

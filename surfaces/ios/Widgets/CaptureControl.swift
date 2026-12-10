@@ -8,6 +8,9 @@ import WidgetKit
 struct HumanwareWidgets: WidgetBundle {
     var body: some Widget {
         CaptureControl()
+        PhotoControl()
+        MealControl()
+        NoteControl()
         RecordingLiveActivity()
     }
 }
@@ -26,6 +29,32 @@ struct CaptureControl: ControlWidget {
         .displayName("Capture")
         .description("Record a voice note for your inbox.")
     }
+}
+
+/// The three controls that open the app: the camera, the camera for a meal,
+/// and the note field. Each runs `OpenCaptureIntent`, which the system
+/// performs in the app after bringing it forward.
+struct PhotoControl: ControlWidget {
+    var body: some ControlWidgetConfiguration { openControl(.photo, "Take a photo to send to your inbox.") }
+}
+
+struct MealControl: ControlWidget {
+    var body: some ControlWidgetConfiguration { openControl(.meal, "Photograph a meal for your meal log.") }
+}
+
+struct NoteControl: ControlWidget {
+    var body: some ControlWidgetConfiguration { openControl(.note, "Type a note for your inbox.") }
+}
+
+@MainActor
+private func openControl(_ action: CaptureAction, _ description: LocalizedStringResource) -> some ControlWidgetConfiguration {
+    StaticControlConfiguration(kind: "humanware.open.\(action.rawValue)") {
+        ControlWidgetButton(action: OpenCaptureIntent(action)) {
+            Label(action.title, systemImage: action.symbol)
+        }
+    }
+    .displayName(LocalizedStringResource(stringLiteral: action.title))
+    .description(description)
 }
 
 /// Shown for as long as a recording runs, wherever it was started: the

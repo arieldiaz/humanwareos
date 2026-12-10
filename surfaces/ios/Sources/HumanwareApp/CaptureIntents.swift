@@ -10,10 +10,37 @@ import ActivityKit
 // they are Live Activity intents (see below); in the extension nothing is
 // registered as the recorder.
 
-/// What the recording intents drive: the app's `CaptureCenter`, registered at launch.
+/// What the app can be opened straight into. The Home Screen quick actions
+/// (a long press on the app's icon), `OpenCaptureIntent` and the controls that
+/// run it are all made from these four, in this order.
+public enum CaptureAction: String, CaseIterable, Sendable, AppEnum {
+    case photo, voice, meal, note
+
+    public static let typeDisplayRepresentation: TypeDisplayRepresentation = "Capture Action"
+    public static let caseDisplayRepresentations: [CaptureAction: DisplayRepresentation] = [
+        .photo: "Take Photo", .voice: "Voice Note", .meal: "Log Meal", .note: "Quick Note",
+    ]
+
+    public var title: String {
+        Self.caseDisplayRepresentations[self].map { String(localized: $0.title) } ?? rawValue
+    }
+
+    public var symbol: String {
+        switch self {
+        case .photo: "camera"
+        case .voice: "mic"
+        case .meal: "fork.knife"
+        case .note: "square.and.pencil"
+        }
+    }
+}
+
+/// What the intents drive: the app's `CaptureCenter`, registered at launch.
 @MainActor public protocol CaptureControlling: AnyObject {
     func startRecording() async throws
     func stopRecording() async
+    /// Brings the Capture screen forward already doing this.
+    func open(_ action: CaptureAction)
 }
 
 @MainActor public enum CaptureIntentTarget {
@@ -72,6 +99,33 @@ public struct StopCaptureIntent: LiveActivityIntent {
     @MainActor
     public func perform() async throws -> some IntentResult {
         await CaptureIntentTarget.current?.stopRecording()
+        return .result()
+    }
+}
+
+/// Opens the app on the Capture screen already doing one thing: the camera,
+/// the camera for a meal, the note field with the keyboard up, or recording.
+/// Siri, Shortcuts, Spotlight and the controls beside Capture run it; the
+/// Home Screen quick actions reach the same place without it (see
+/// `SceneDelegate`). Unlike `StartCaptureIntent` it always opens the app,
+/// because a camera or a keyboard needs the screen.
+///
+/// Compiled for the iPhone simulator and iPhoneOS SDKs, never run on a device.
+public struct OpenCaptureIntent: OpenIntent {
+    public static let title: LocalizedStringResource = "Open Capture"
+    public static let description = IntentDescription("Opens the app ready to take a photo, record a voice note, log a meal or type a note.")
+
+    @Parameter(title: "Action") public var target: CaptureAction
+
+    public init() {}
+    public init(_ target: CaptureAction) { self.target = target }
+
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        guard let center = CaptureIntentTarget.current else {
+            throw CaptureIntentError("Open the app once to finish setting it up, then try again.")
+        }
+        center.open(target)
         return .result()
     }
 }
