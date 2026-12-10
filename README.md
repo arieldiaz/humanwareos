@@ -59,7 +59,7 @@ humanwareos/
 ├── STREAM.md          raw-evidence stream contract
 ├── install.sh         create a private instance and its first runtime
 ├── agents/            reusable identity templates
-├── commands/          operating-loop commands
+├── commands/          operating-loop and task commands
 ├── docs/              architecture and behavior contracts
 ├── infra/             secrets runbook and host infrastructure notes
 ├── ops/               reusable host and data-plane mechanisms
@@ -67,7 +67,7 @@ humanwareos/
 ├── schemas/           typed instance contracts
 ├── scripts/           validation, data initialization, runtime build
 ├── services/          reusable background services and bridges
-├── skills/            operating-loop skills
+├── skills/            operating-loop and task skills
 ├── surfaces/          domain web frontend and macOS app
 ├── templates/         private-instance and data-plane seeds
 └── tests/             shell and deploy contract tests
