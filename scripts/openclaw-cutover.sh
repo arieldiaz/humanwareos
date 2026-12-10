@@ -351,6 +351,12 @@ activate() {
     activate_live
     return
   fi
+  # A restart happens only under an approval that allows one. Otherwise the deploy stops here with
+  # nothing changed and the approval unconsumed, to be launched again in a quiet hour.
+  if ! $JQ -e '.allowRestart == true' "$approval" >/dev/null; then
+    echo "Deploy refused: this change needs a gateway restart ($(/usr/bin/sed -n '2,$p' "$report/path" | /usr/bin/paste -sd ';' - | /usr/bin/sed 's/;/; /g')) and its approval does not allow one. Nothing was changed. Launch it with --allow-restart in a quiet hour." >&2
+    exit 76
+  fi
 
   # Drain, then consume the approval, then stop: the suspension window is short,
   # so nothing slow may sit between the drain and the stop.

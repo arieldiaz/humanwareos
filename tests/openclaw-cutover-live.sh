@@ -119,8 +119,8 @@ deploy() {
   : > "$transaction/staged/node_modules/openclaw/openclaw.mjs"
   "$JQ" -n --arg framework "$FRAMEWORK" --arg instance "$INSTANCE" --arg runtime "$1" --arg transaction "$transaction" \
     '{schemaVersion: 1, framework: $framework, instance: $instance, runtime: $runtime, transaction: $transaction, version: "2026.11.2"}' > "$transaction/prepared.json"
-  "$JQ" -n --arg id "run$RUN" --arg approvedAt "$(/bin/date -u -v-1M +%Y-%m-%dT%H:%M:%SZ)" --arg expiresAt "$(/bin/date -u -v+10M +%Y-%m-%dT%H:%M:%SZ)" \
-    '{schemaVersion: 1, approvalId: $id, decision: "approve", action: "gateway-restart", instanceId: "test-instance", approvedBy: "Test Operator", approvedAt: $approvedAt, expiresAt: $expiresAt, reason: "test", allowActiveSessions: false, provenance: {initiatingSession: "s", initiatingThread: "t", pullRequest: "https://example.invalid/pull/1"}}' > "$approval"
+  "$JQ" -n --arg id "run$RUN" --argjson allowRestart "${ALLOW_RESTART:-false}" --arg approvedAt "$(/bin/date -u -v-1M +%Y-%m-%dT%H:%M:%SZ)" --arg expiresAt "$(/bin/date -u -v+10M +%Y-%m-%dT%H:%M:%SZ)" \
+    '{schemaVersion: 1, approvalId: $id, decision: "approve", action: "gateway-restart", instanceId: "test-instance", approvedBy: "Test Operator", approvedAt: $approvedAt, expiresAt: $expiresAt, reason: "test", allowActiveSessions: false, allowRestart: $allowRestart, provenance: {initiatingSession: "s", initiatingThread: "t", pullRequest: "https://example.invalid/pull/1"}}' > "$approval"
   chmod 600 "$approval"
   REPORT="$transaction/activation"
   : > "$GATEWAY/calls"
@@ -200,9 +200,17 @@ refused
 grep -q '^gateway restart' "$GATEWAY/calls"
 grep -q 'restarting it on the previous build' "$TEST_ROOT/err"
 
-# Anything else takes the restart path, which drains the gateway first (the fake refuses it).
+# Anything else needs a restart, and a restart needs an approval that allows one: without it the
+# deploy is refused before the gateway is drained or anything changes, and says why.
 if deploy "$KEY"; then echo "a restart-only change deployed without a restart" >&2; exit 1; fi
 grep -Fqx 'config key agents.entries.liv.model changes' "$REPORT/path"
+grep -q 'needs a gateway restart (config key agents.entries.liv.model changes) and its approval does not allow one' "$TEST_ROOT/err"
+untouched_gateway
+[ "$(readlink "$RUNTIME_ROOT/current")" = "$OLD" ]
+[ -f "$CONTROL/restart-approvals/pending/run$RUN.json" ]
+# With that allowance it takes the restart path, which drains the gateway first (the fake refuses it).
+ALLOW_RESTART=true
+if deploy "$KEY"; then echo "the fake gateway unexpectedly completed a restart" >&2; exit 1; fi
 grep -q '^gateway suspend' "$GATEWAY/calls"
 [ "$(readlink "$RUNTIME_ROOT/current")" = "$OLD" ]
 

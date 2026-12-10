@@ -75,7 +75,7 @@ def check(pid, label):
     verify_supervisor(label, pid, result.stdout, spec, path, DEPLOY)
 
 
-def approval_record(instance_id, approved_by, reason, pull_request, session, thread, allow_active, now):
+def approval_record(instance_id, approved_by, reason, pull_request, session, thread, allow_active, now, allow_restart=False):
     stamp = lambda moment: moment.strftime('%Y-%m-%dT%H:%M:%SZ')
     return {
         'schemaVersion': 1,
@@ -86,6 +86,7 @@ def approval_record(instance_id, approved_by, reason, pull_request, session, thr
         'approvedBy': approved_by,
         'reason': reason,
         'allowActiveSessions': allow_active,
+        'allowRestart': allow_restart,
         'provenance': {'initiatingSession': session, 'initiatingThread': thread, 'pullRequest': pull_request},
         'approvedAt': stamp(now),
         'expiresAt': stamp(now + timedelta(minutes=30)),
@@ -95,7 +96,7 @@ def approval_record(instance_id, approved_by, reason, pull_request, session, thr
 def write_approval(manifest, args):
     thread = f'slack:{args.channel}:{args.thread}'
     record = approval_record(manifest['id'], args.approved_by, args.reason, args.pr, args.session, thread,
-                             args.allow_active_sessions, datetime.now(timezone.utc))
+                             args.allow_active_sessions, datetime.now(timezone.utc), args.allow_restart)
     if not all(record[key] for key in ('approvedBy', 'reason')) or not all(record['provenance'].values()):
         raise ValueError('approver, reason, PR, session and thread are required')
     path = Path(manifest['paths']['dataRoot']) / 'operations/control/restart-approvals/pending' / f"{record['approvalId']}.json"
@@ -201,7 +202,11 @@ def main():
     launch_command.add_argument('--channel', required=True)
     launch_command.add_argument('--session', required=True)
     launch_command.add_argument('--thread', required=True)
-    launch_command.add_argument('--allow-active-sessions', action='store_true')
+    launch_command.add_argument('--allow-restart', action='store_true',
+                                help='let this deploy restart the gateway when the change needs it; without it such a '
+                                     'deploy is refused with nothing changed')
+    launch_command.add_argument('--allow-active-sessions', action='store_true',
+                                help='let a restart interrupt sessions that are still running')
     launch_command.add_argument('--openclaw-version')
     verify = commands.add_parser('check')
     verify.add_argument('pid', type=int)
