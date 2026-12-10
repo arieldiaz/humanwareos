@@ -66,7 +66,8 @@ FINAL_DIR="$RUNTIME_ROOT/runtime/$BUILD_ID"
 
 mkdir -p "$RUNTIME_ROOT/runtime"
 BUILD_DIR=$(mktemp -d "$RUNTIME_ROOT/runtime/.build-$BUILD_ID.XXXXXX")
-trap 'rm -rf "$BUILD_DIR"' EXIT HUP INT TERM
+GATEWAY_STAGE=
+trap 'rm -rf "$BUILD_DIR" ${GATEWAY_STAGE:+"$GATEWAY_STAGE"}' EXIT HUP INT TERM
 
 mkdir -p "$BUILD_DIR/instructions" "$BUILD_DIR/config/openclaw" "$BUILD_DIR/framework/scripts" "$BUILD_DIR/framework/runtime" "$BUILD_DIR/framework/ops/openclaw/plugins" "$BUILD_DIR/framework/ops/openclaw/patches" "$BUILD_DIR/framework/ops/openclaw/runtime" "$BUILD_DIR/framework/ops/channels" "$BUILD_DIR/surface"
 cp "$FRAMEWORK_DIR/AGENTS.md" "$BUILD_DIR/instructions/AGENTS.md"
@@ -88,7 +89,6 @@ for plugin in run-signature voice-slack; do cp -R "$FRAMEWORK_DIR/ops/openclaw/p
 cp -R "$FRAMEWORK_DIR/ops/openclaw/patches/." "$BUILD_DIR/framework/ops/openclaw/patches/"
 cp -R "$FRAMEWORK_DIR/ops/openclaw/runtime/." "$BUILD_DIR/framework/ops/openclaw/runtime/"
 cp -R "$FRAMEWORK_DIR/ops/channels/." "$BUILD_DIR/framework/ops/channels/"
-cp "$FRAMEWORK_DIR/ops/openclaw/slack-spin-out.mjs" "$BUILD_DIR/framework/ops/openclaw/slack-spin-out.mjs"
 for component in menubar session-console session-records calendar email-intake artifacts meals journal photos; do cp -R "$FRAMEWORK_DIR/ops/$component" "$BUILD_DIR/framework/ops/$component"; done
 rsync -a --exclude node_modules "$FRAMEWORK_DIR/services/" "$BUILD_DIR/framework/services/"
 mkdir -p "$BUILD_DIR/framework/ops/lib"
@@ -131,13 +131,46 @@ if [ -d "$INSTANCE_DIR/services" ]; then
   done
 fi
 "$NODE_BIN" "$FRAMEWORK_DIR/scripts/render-openclaw-agent-context.mjs" "$BUILD_DIR"
+
+# The gateway loads its plugins and secret helper from a directory named by a
+# digest of their content (tests left out, symlinks resolved), shared by every
+# build that carries the same code. The rendered config, and with it the running
+# gateway, therefore changes only when that code does. Each plugin directory is
+# self-contained: the gateway cannot restore a plugin that imports outside it.
+tree_digest() {
+  (cd "$1" && find . -type f -print | LC_ALL=C sort | while IFS= read -r file; do
+    if [ -x "$file" ]; then mode=x; else mode=-; fi
+    printf '%s %s\n' "$mode" "$(shasum -a 256 "$file")"
+  done | shasum -a 256 | cut -c1-16)
+}
+mkdir -p "$RUNTIME_ROOT/gateway-code"
+GATEWAY_STAGE=$(mktemp -d "$RUNTIME_ROOT/gateway-code/.stage.XXXXXX")
+mkdir -p "$GATEWAY_STAGE/plugins" "$GATEWAY_STAGE/runtime"
+for plugin in run-signature voice-slack; do
+  rsync -aL --exclude '*.test.*' --exclude '*.test-*' "$FRAMEWORK_DIR/ops/openclaw/plugins/$plugin" "$GATEWAY_STAGE/plugins/"
+done
+cp "$FRAMEWORK_DIR/ops/openclaw/runtime/secret-exec.sh" "$GATEWAY_STAGE/runtime/secret-exec.sh"
+GATEWAY_DIGEST=$(tree_digest "$GATEWAY_STAGE")
+GATEWAY_CODE="$RUNTIME_ROOT/gateway-code/$GATEWAY_DIGEST"
+if [ ! -d "$GATEWAY_CODE" ]; then
+  # A concurrent build of the same code may land first, and this rename then nests inside it.
+  mv "$GATEWAY_STAGE" "$GATEWAY_CODE" 2>/dev/null || :
+  rm -rf "$GATEWAY_CODE/$(basename "$GATEWAY_STAGE")"
+fi
+rm -rf "$GATEWAY_STAGE"
+GATEWAY_STAGE=
+[ "$(tree_digest "$GATEWAY_CODE")" = "$GATEWAY_DIGEST" ] || {
+  printf 'build-runtime: gateway code does not match its name: %s\n' "$GATEWAY_CODE" >&2
+  exit 1
+}
 "$NODE_BIN" "$FRAMEWORK_DIR/scripts/render-openclaw-config.mjs" \
   "$INSTANCE_DIR/openclaw/config.patch.json5" \
   "$INSTANCE_DIR/runtime/profiles.json" \
   "$INSTANCE_DIR/channels/slack.json" \
   "$INSTANCE_DIR/humanware.instance.json" \
   "$BUILD_DIR/config/openclaw/openclaw.json" \
-  "$FINAL_DIR"
+  "$FINAL_DIR" \
+  "$GATEWAY_CODE"
 
 # The patch set fingerprint lets activation tell when the installed OpenClaw
 # text must return to stock before patches apply again.
@@ -147,6 +180,7 @@ cat > "$BUILD_DIR/manifest.json" <<EOF
   "schemaVersion": 1,
   "buildId": "$BUILD_ID",
   "patchSet": "$PATCH_SET",
+  "gatewayCode": "$GATEWAY_DIGEST",
   "createdAt": "$(date -u +%FT%TZ)",
   "frameworkRevision": "$FRAMEWORK_REVISION",
   "instanceRevision": "$INSTANCE_REVISION",
