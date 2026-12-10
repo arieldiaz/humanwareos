@@ -387,6 +387,8 @@ const ROOT_MAX = 120;
  * A channel root is one brief line. Split a channel post into that title and
  * the body that belongs in its thread: the first line, narrowed to a leading
  * bold title ("**Title** — rest") or, when still long, its first sentence.
+ * A long line with no early sentence end keeps its leading clause, or its
+ * opening words, at the root and goes whole into the thread.
  * Null when the post is already one brief line.
  */
 export function splitSlackChannelRoot(markdown) {
@@ -398,7 +400,20 @@ export function splitSlackChannelRoot(markdown) {
   const sentence = title.length > ROOT_MAX && /^(.{10,120}?[.!?])\s+(\S.*)$/.exec(title);
   if (bold) [, title, lead] = bold;
   else if (sentence) [, title, lead] = sentence;
+  else if (title.length > ROOT_MAX) [title, lead] = [briefOpening(title), title];
   const body = [lead, lines.slice(first + 1).join("\n").trim()].filter(Boolean).join("\n\n");
   if (!body) return null;
   return { title, body };
+}
+
+/** The leading clause of a long line, or its opening words, with no markup left open. */
+function briefOpening(line) {
+  const clause = /^(.{10,120}?)(?:[:;]| [—–-])\s/.exec(line);
+  let text = clause ? clause[1] : line.slice(0, ROOT_MAX).replace(/\s+\S*$/, "");
+  text = text.replace(/\s*\[[^\]]*(?:\]\([^)]*)?$/, "");
+  for (const mark of ["**", "`"]) {
+    const last = text.lastIndexOf(mark);
+    if (text.split(mark).length % 2 === 0) text = text.slice(0, last) + text.slice(last + mark.length);
+  }
+  return clause ? text.trim() : `${text.trim()}…`;
 }
