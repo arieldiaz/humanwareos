@@ -21,6 +21,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
 
     private var threadSnapshot: ThreadSnapshot?
     private var threadError: String?
+    private let timeTracking = TimeTrackingController()
 
     /// When true, the capture field is embedded as the top custom-view menu item
     /// and ⌥Space focuses it. Default false: AppKit does not reliably route key
@@ -118,6 +119,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
         allThreads.target = self
         menu.addItem(allThreads)
 
+        menu.addItem(.separator())
+        populateTimeTracking(menu)
+
         // Footer.
         menu.addItem(.separator())
         let settings = NSMenuItem(title: "Settings…", action: nil, keyEquivalent: ",")
@@ -132,6 +136,40 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
         let quit = NSMenuItem(title: "Quit HumanwareOS", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
+    }
+
+    /// The Time Tracking section: what the tracker is doing, one start/pause item, the
+    /// permission shortcut only while it is needed, and the owner's two ways to the data.
+    private func populateTimeTracking(_ menu: NSMenu) {
+        addSectionHeader(menu, "Time Tracking")
+        let missingAccess = timeTracking.isEnabled && !timeTracking.hasAccessibilityAccess
+        if !timeTracking.isEnabled {
+            addInfo(menu, timeTracking.hasEverRun ? "Paused" : "Off")
+        } else if missingAccess {
+            addInfo(menu, "Window titles need Accessibility access")
+        } else if let app = timeTracking.currentAppName {
+            addInfo(menu, "Tracking · \(app)")
+        } else {
+            addInfo(menu, "Tracking")
+        }
+
+        let toggle = NSMenuItem(
+            title: timeTracking.isEnabled ? "Pause Time Tracking" : "Start Time Tracking",
+            action: #selector(toggleTimeTracking), keyEquivalent: ""
+        )
+        toggle.target = self
+        menu.addItem(toggle)
+        if missingAccess {
+            let grant = NSMenuItem(title: "Grant Accessibility Access…", action: #selector(grantAccessibility), keyEquivalent: "")
+            grant.target = self
+            menu.addItem(grant)
+        }
+        let export = NSMenuItem(title: "Export Activity as CSV…", action: #selector(exportActivity), keyEquivalent: "")
+        export.target = self
+        menu.addItem(export)
+        let show = NSMenuItem(title: "Show Time Tracking Data", action: #selector(showTimeTrackingData), keyEquivalent: "")
+        show.target = self
+        menu.addItem(show)
     }
 
     private func populateThreads(_ menu: NSMenu) {
@@ -290,6 +328,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
     }
     @objc private func openDashboard() { open(UserDefaults.standard.string(forKey: "dashboardURL") ?? "http://127.0.0.1") }
     @objc private func checkForUpdates() { onCheckForUpdates?() }
+    @objc private func toggleTimeTracking() { timeTracking.toggle() }
+    @objc private func grantAccessibility() { timeTracking.requestAccessibilityAccess() }
+    @objc private func exportActivity() { timeTracking.exportCSV() }
+    @objc private func showTimeTrackingData() { timeTracking.showData() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func open(_ string: String) {

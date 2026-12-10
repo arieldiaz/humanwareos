@@ -1,5 +1,6 @@
 import AppKit
 import ServiceManagement
+import TimeTracking
 
 // HumanwareOS menu bar app — Milestone 1 shell.
 // A menu bar accessory: butterfly template icon, ⌥Space global hotkey opens a
@@ -93,6 +94,47 @@ if let index = CommandLine.arguments.firstIndex(of: "--selftest-net") {
     try? report.write(toFile: outPath, atomically: true, encoding: .utf8)
     FileHandle.standardError.write((report + "\n").data(using: .utf8)!)
     exit(report.contains("FAIL") ? 1 : 0)
+}
+
+// Self-test the activity tracker: `HumanwareOS --selftest-tracker <seconds>` runs
+// the real sampler, tracker and store for that long against a fresh temporary
+// folder (never the real data location), prints the rows written and exits
+// non-zero if there are none. It only checks the Accessibility permission, it
+// never asks for it. The folder is kept so the database can be inspected.
+if let index = CommandLine.arguments.firstIndex(of: "--selftest-tracker") {
+    let seconds = CommandLine.arguments.count > index + 1 ? Double(CommandLine.arguments[index + 1]) : nil
+    guard let seconds, seconds > 0 else {
+        FileHandle.standardError.write("selftest-tracker: expected a number of seconds\n".data(using: .utf8)!)
+        exit(2)
+    }
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("humanwareos-selftest-tracker-\(UUID().uuidString)", isDirectory: true)
+    let settings = TrackerSettings.load(from: TimeTrackingLocation.settingsURL(in: directory)).settings
+    do {
+        let store = try ActivityStore(directory: directory)
+        let tracker = ActivityTracker(store: store, settings: settings, device: TimeTrackingController.deviceName,
+                                      source: ActivitySampler())
+        tracker.onError = { print("selftest-tracker: write failed: \($0)") }
+        print("selftest-tracker: data folder \(directory.path)")
+        print("selftest-tracker: accessibility access \(ActivitySampler.hasAccessibilityAccess ? "granted" : "not granted, titles will be empty")")
+        let deadline = Date().addingTimeInterval(seconds)
+        repeat {
+            tracker.tick()
+            RunLoop.current.run(until: min(deadline, Date().addingTimeInterval(settings.sampleSeconds)))
+        } while Date() < deadline
+        let spans = try store.spans()
+        let when = DateFormatter()
+        when.dateFormat = "HH:mm:ss"
+        for span in spans {
+            print("row \(span.id): \(when.string(from: span.start))-\(when.string(from: span.end)) \(span.state.rawValue) "
+                  + "\(span.bundleId ?? "-") | \(span.appName ?? "-") | \(span.windowTitle ?? "-")")
+        }
+        print("selftest-tracker: \(spans.count) row(s) written")
+        exit(spans.isEmpty ? 1 : 0)
+    } catch {
+        FileHandle.standardError.write("selftest-tracker: FAILED — \(error)\n".data(using: .utf8)!)
+        exit(1)
+    }
 }
 
 let app = NSApplication.shared
