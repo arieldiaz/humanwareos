@@ -67,6 +67,22 @@ class PricingTest(unittest.TestCase):
         exact = report(status='exact', amount=1.5, currency='USD', basisRef={'type': 'event', 'id': 'provider-report'})
         self.assertEqual(P.price(exact, '2026-01-15T12:00:00Z', TABLE), exact)
 
+    def test_a_local_provider_is_priced_at_zero_whatever_tokens_it_reports(self):
+        table = dict(TABLE, localProviders={'ollama': 'Ollama on the instance host'})
+        for tokens in ({'input': 900, 'output': 100}, {}, TOKENS):
+            priced = P.price(report(model='ollama/qwen3-coder:30b', tokens=tokens), '2026-01-15T12:00:00Z', table)
+            self.assertEqual((priced['status'], priced['amount'], priced['currency'], priced['basisRef']),
+                             ('estimated', 0.0, 'USD', {'type': 'rate', 'id': 'local:ollama'}))
+            self.assertEqual(priced['tokens'], tokens)
+        # Only a provider prefix the table declares is local; the same model name elsewhere is unpriced.
+        for model in ('qwen3-coder:30b', 'openrouter/qwen3-coder:30b', 'ollama/', None):
+            self.assertIsNone(P.local_provider(model, table))
+            self.assertEqual(P.price(report(model=model), '2026-01-15T12:00:00Z', table)['status'], 'unavailable')
+        self.assertIsNone(P.local_provider('ollama/qwen3-coder:30b', TABLE))
+        self.assertEqual(P.local_provider('ollama/qwen3-coder:30b'), 'ollama')
+        exact = report(model='ollama/qwen3-coder:30b', status='exact', amount=1.5, currency='USD', basisRef={'type': 'event', 'id': 'provider-report'})
+        self.assertEqual(P.price(exact, '2026-01-15T12:00:00Z', table), exact)
+
     def test_one_hour_cache_writes_are_priced_at_their_own_rate_or_stay_unavailable(self):
         table = copy.deepcopy(TABLE)
         table['models']['model-a'][0]['cacheWrite1h'] = 4

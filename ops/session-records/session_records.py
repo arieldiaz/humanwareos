@@ -756,7 +756,8 @@ class Ledger:
 
     def cost(self, logical):
         """The session's API list-price equivalent: its own usage reports plus its workers', rolled up and priced
-        by the session console's code (`activity.cost_summary`, `pricing`), so every surface shows one number."""
+        by the session console's code (`activity.cost_summary`, `pricing`), so every surface shows one number.
+        `workers` lists each worker run the registry observed under this session (`activity.worker_runs`)."""
         events = []
         for path in sorted(self.root.glob("*.jsonl")) if self.root.is_dir() else []:
             with open(path, encoding="utf-8", errors="replace") as handle:
@@ -769,8 +770,9 @@ class Ledger:
                         events.append(event)
         runs = [e for e in events if str(e["kind"]).startswith("run.") and (e.get("run") or {}).get("rootSessionId") == logical]
         scope = {logical} | {e["run"]["childSessionId"] for e in runs}
-        total = activity.cost_summary(activity.read_model(runs + [e for e in events if e["kind"] == "usage.cost" and e.get("logicalSessionId") in scope])[0], logical)
-        return {key: total[key] for key in ("amount", "reports", "unavailable", "tokens")}
+        model = activity.read_model(runs + [e for e in events if e["kind"] == "usage.cost" and e.get("logicalSessionId") in scope])[0]
+        total = activity.cost_summary(model, logical)
+        return dict({key: total[key] for key in ("amount", "reports", "unavailable", "tokens")}, workers=activity.worker_runs(model, logical))
 
 
 def summary_path(stores, logical):
