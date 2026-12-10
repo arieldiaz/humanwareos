@@ -314,6 +314,17 @@ test("only the newest lifecycle command for a root is applied, and every older o
     [["C1:2.0", "🔄 Working", ["b"]], ["C1:1.0", "✋ Act", ["a", "c"]]]);
 });
 
+test("a conditional command queued behind a pending one does not discard it", () => {
+  const command = (id, status, when) => ({id, channelId: "C1", messageTs: "1.0", status, ...(when === undefined ? {} : {when})});
+  const reduce = (...commands) => latestStatusCommands(commands).map(({command, ids}) => [command.status, command.when, ids]);
+  // A run ends and its one-shot wake is removed a moment later: the root must still leave Working.
+  assert.deepEqual(reduce(command("end", "✋ Act"), command("unschedule", "✋ Act", "🗓️ Scheduled")), [["✋ Act", undefined, ["end", "unschedule"]]]);
+  assert.deepEqual(reduce(command("end", "✋ Act"), command("schedule", "🗓️ Scheduled", "✋ Act")), [["🗓️ Scheduled", undefined, ["end", "schedule"]]]);
+  assert.deepEqual(reduce(command("schedule", "🗓️ Scheduled", "✋ Act"), command("unschedule", "✋ Act", "🗓️ Scheduled")), [["✋ Act", "✋ Act", ["schedule", "unschedule"]]]);
+  assert.deepEqual(reduce(command("unschedule", "✋ Act", "🗓️ Scheduled")), [["✋ Act", "🗓️ Scheduled", ["unschedule"]]], "alone, it is judged against the live root");
+  assert.deepEqual(reduce(command("unschedule", "✋ Act", "🗓️ Scheduled"), command("start", "🔄 Working")), [["🔄 Working", undefined, ["unschedule", "start"]]]);
+});
+
 test("a bot status command never overrides a human status, and a conditional one needs the status it names", () => {
   const human = new Set(["UH"]), bots = new Set(["UB"]);
   const root = (...reactions) => ({reactions: reactions.map(([name, user]) => ({name, users: [user]}))});
