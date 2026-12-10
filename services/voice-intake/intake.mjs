@@ -5,6 +5,7 @@ import {chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync} from 'nod
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {SHORTCUT_VERSION} from './shortcut.mjs';
 
@@ -17,6 +18,18 @@ export const FFMPEG = '/opt/homebrew/bin/ffmpeg';
 // fallback. 📟 is the closest Unicode has to a tablet.
 export const DEVICE_EMOJI = [[/watch/i, '⌚'], [/mac/i, '💻'], [/ipad/i, '📟'], [/iphone/i, '📱'], [/./, '🎙️']];
 
+// Contexts the framework gives a procedure of its own, whichever agent the turn starts:
+// what the admitted turn is told beyond the mark. `meal` is the meal log in ops/meals.
+const MEALS = fileURLToPath(new URL('../../ops/meals/', import.meta.url));
+export const MARKS = {
+  meal: ({timeZone, dataRoot} = {}) => `This is something the owner ate or drank. Follow ${MEALS}README.md: estimate calories, macros and nutrition from the item and the note, log it with \`${dataRoot ? `HUMANWARE_DATA_ROOT=${quoted(dataRoot)} ` : ''}python3 ${quoted(`${MEALS}meals.py`)}${timeZone ? ` --tz ${quoted(timeZone)}` : ''} add\`, and reply with the estimate and the day's total. Log first; do not ask.`,
+  journal: () => 'This is an entry for the owner\'s journal, not a request. Reply in one line unless the capture itself asks for something.',
+};
+// A path or name as one shell word; the runtime root may contain a space.
+const quoted = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
+const marked = (context) => context != null && Object.hasOwn(MARKS, context);
+const capitalized = (word) => word[0].toUpperCase() + word.slice(1);
+
 // Container type is read from the bytes, never from the client's file name.
 export function audioType(bytes) {
   const ascii = (start, end) => bytes.subarray(start, end).toString('latin1');
@@ -27,12 +40,30 @@ export function audioType(bytes) {
   return null;
 }
 
+// What a `file` part may be, read from the bytes like audio: a photo or a PDF.
+// Anything else, including markup a browser would run, is refused.
+export function itemType(bytes) {
+  const ascii = (start, end) => bytes.subarray(start, end).toString('latin1');
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return {kind: 'photo', ext: 'jpg', mediaType: 'image/jpeg'};
+  if (ascii(0, 8) === '\x89PNG\r\n\x1a\n') return {kind: 'photo', ext: 'png', mediaType: 'image/png'};
+  if (/^GIF8[79]a$/.test(ascii(0, 6))) return {kind: 'photo', ext: 'gif', mediaType: 'image/gif'};
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return {kind: 'photo', ext: 'webp', mediaType: 'image/webp'};
+  if (ascii(4, 8) === 'ftyp' && /^(heic|heix|mif1|msf1)$/.test(ascii(8, 12))) return {kind: 'photo', ext: 'heic', mediaType: 'image/heic'};
+  if (ascii(0, 5) === '%PDF-') return {kind: 'file', ext: 'pdf', mediaType: 'application/pdf'};
+  return null;
+}
+
 const invalid = (message) => Object.assign(new Error(message), {status: 400});
+const clean = (value) => String(value ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
+const optional = (value) => clean(value).slice(0, 100) || null;
 const label = (value, field) => {
-  const text = String(value ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
+  const text = clean(value);
   if (!text || text.length > 100) throw invalid(`invalid_${field}`);
   return text;
 };
+const sha = (value) => createHash('sha256').update(value).digest('hex');
+// The kinds whose content is the owner's words; the rest carry an item and an optional note.
+const WORDS = new Set(['audio', 'dictation', 'note']);
 
 // Reads ffmpeg's volumedetect report: peak level in dBFS and the input duration.
 // Digital silence reports -91.0 dB (or -inf); a missing field stays null.
@@ -68,38 +99,76 @@ export function audioGuard({ffmpeg = FFMPEG, minSeconds, minDb, timeoutMs = 30_0
   };
 }
 
-// Normalizes a capture form. The capture id is derived from content, device and
-// capture time, so a retried upload of the same recording is the same capture.
+// Normalizes a capture form. A capture is exactly one of: `audio` (a recording),
+// `text` (dictation), `file` (a photo or PDF), `url` (a shared link), or `note`
+// (typed or shared text). A `note` may also accompany a file or a link as the
+// owner's comment. The capture id is derived from content, device and capture
+// time, so a retried upload of the same capture is the same capture.
 export async function normalizeCapture(form, {maxBytes, now = new Date(), guard}) {
   const deviceName = label(form.get('deviceName'), 'device_name');
   const deviceModel = label(form.get('deviceModel'), 'device_model');
   const captured = Date.parse(String(form.get('capturedAt') ?? ''));
   if (!Number.isFinite(captured) || captured > now.getTime() + 5 * 60_000) throw invalid('invalid_captured_at');
-  const audio = form.get('audio'), text = form.get('text');
-  let kind, bytes, type;
+  const audio = form.get('audio'), text = form.get('text'), file = form.get('file'), url = form.get('url');
   if (typeof audio === 'string') throw invalid(audio ? 'audio_not_file' : 'empty_audio');
-  if (audio && typeof audio === 'object' && text == null) {
-    bytes = Buffer.from(await audio.arrayBuffer());
-    if (!bytes.length) throw invalid('empty_audio');
-    if (bytes.length > maxBytes) throw Object.assign(new Error('oversized'), {status: 413});
+  if (typeof file === 'string') throw invalid(file ? 'file_not_file' : 'empty_file');
+  if (text != null && typeof text !== 'string') throw invalid('audio_or_text_required');
+  const typed = form.get('note');
+  if (typed != null && typeof typed !== 'string') throw invalid('invalid_note');
+  let note = typed?.trim() || null;
+  if (note?.length > MAX_TEXT_CHARS) throw invalid('note_too_long');
+  const sent = Object.entries({audio, text, file, url}).filter(([, value]) => value != null).map(([name]) => name);
+  const part = sent.length === 1 ? sent[0] : !sent.length && note ? 'note' : null;
+  if (!part || (note && (part === 'audio' || part === 'text'))) throw invalid('audio_or_text_required');
+  const attached = async (blob, name) => {
+    const content = Buffer.from(await blob.arrayBuffer());
+    if (!content.length) throw invalid(`empty_${name}`);
+    if (content.length > maxBytes) throw Object.assign(new Error('oversized'), {status: 413});
+    return content;
+  };
+  let kind, bytes, type, link = null, fileName = null;
+  if (part === 'audio') {
+    bytes = await attached(audio, 'audio');
     type = audioType(bytes);
     if (!type) throw Object.assign(new Error('unsupported_audio'), {status: 415});
     const rejection = guard && await guard(bytes, type.ext);
     if (rejection) throw invalid(rejection);
     kind = 'audio';
-  } else if (typeof text === 'string' && audio == null) {
-    const value = text.trim();
-    if (!value) throw invalid('empty_text');
-    if (value.length > MAX_TEXT_CHARS) throw invalid('text_too_long');
+  } else if (part === 'file') {
+    bytes = await attached(file, 'file');
+    const found = itemType(bytes);
+    if (!found) throw Object.assign(new Error('unsupported_file'), {status: 415});
+    ({kind, ...type} = found);
+    fileName = optional(file.name);
+  } else {
+    let value;
+    if (part === 'text') {
+      value = text.trim();
+      if (!value) throw invalid('empty_text');
+      if (value.length > MAX_TEXT_CHARS) throw invalid('text_too_long');
+      kind = 'dictation';
+    } else if (part === 'url') {
+      // Stored and shown in its parsed form; only web links are links.
+      const parsed = URL.canParse(String(url).trim()) ? new URL(String(url).trim()) : null;
+      if (!parsed || !/^https?:$/.test(parsed.protocol) || parsed.href.length > 2000) throw invalid('invalid_url');
+      value = link = parsed.href;
+      kind = 'link';
+    } else {
+      value = note;
+      note = null;
+      kind = 'note';
+    }
     bytes = Buffer.from(value, 'utf8');
-    type = {ext: 'txt', mediaType: 'text/plain; charset=utf-8'};
-    kind = 'dictation';
-  } else throw invalid('audio_or_text_required');
+    type = {ext: 'txt', mediaType: kind === 'link' ? 'text/uri-list; charset=utf-8' : 'text/plain; charset=utf-8'};
+  }
   const capturedAt = new Date(captured).toISOString();
-  const sha256 = createHash('sha256').update(bytes).digest('hex');
-  // Location and shortcut version are excluded from the id: a retried upload may carry a fresher fix and is still the same capture.
-  const id = createHash('sha256').update(JSON.stringify([kind, deviceName, deviceModel, capturedAt, sha256])).digest('hex').slice(0, 32);
-  return {id, kind, deviceName, deviceModel, capturedAt, sha256, bytes, ...type, shortcutVersion: shortcutVersion(form), ...normalizeLocation(form)};
+  const sha256 = sha(bytes);
+  const context = /^[a-z0-9-]{1,32}$/.exec(String(form.get('context') ?? '').trim().toLowerCase())?.[0] ?? null;
+  // Location, client and an ordinary context are excluded from the id: a retried upload may carry a fresher fix and is still the same capture.
+  // A mark is included: a photo keeps the time it was taken, so the same photo sent to the journal and then as a meal is two captures.
+  const id = sha(JSON.stringify([kind, deviceName, deviceModel, capturedAt, sha256, ...(note ? [sha(note)] : []), ...(marked(context) ? [{mark: context}] : [])])).slice(0, 32);
+  return {id, kind, deviceName, deviceModel, capturedAt, sha256, bytes, ...type, note, url: link, fileName, context, client: optional(form.get('client')),
+    shortcutVersion: shortcutVersion(form), ...normalizeLocation(form)};
 }
 
 // The Shortcut names its own version since v4; anything missing or unreadable is
@@ -110,10 +179,12 @@ export function shortcutVersion(form) {
 }
 export const versionLabel = (version) => version == null ? 'pre-v4' : `v${version}`;
 export const outdatedShortcut = (version) => (version ?? 0) < SHORTCUT_VERSION;
-// What the Shortcut shows as its notification after an upload: the version it
-// runs, and when behind, that a newer build exists.
-export function sentMessage({status, shortcutVersion}) {
+// What the device shows after an upload. A Shortcut also sees the version it
+// runs and, when behind, that a newer build exists; an app names itself in
+// `client` and updates on its own, so it is never told about Shortcut builds.
+export function sentMessage({status, shortcutVersion, client}) {
   const sent = status === 'duplicate' ? 'Already sent ✓' : 'Sent ✓';
+  if (client) return sent;
   return outdatedShortcut(shortcutVersion) ? `${sent} · shortcut ${versionLabel(shortcutVersion)} is outdated, v${SHORTCUT_VERSION} is available` : `${sent} · v${shortcutVersion}`;
 }
 
@@ -122,7 +193,7 @@ export function sentMessage({status, shortcutVersion}) {
 // the capture. Coordinates stay in the data plane; only the label reaches Slack.
 export function normalizeLocation(form) {
   const number = (key, limit) => { const raw = String(form.get(key) ?? '').trim(), n = Number(raw); return raw && Number.isFinite(n) && Math.abs(n) <= limit ? Math.round(n * 1e6) / 1e6 : null; };
-  const part = (key) => String(form.get(key) ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || null;
+  const part = (key) => optional(form.get(key));
   const latitude = number('latitude', 90), longitude = number('longitude', 180);
   const city = part('locationCity'), state = part('locationState');
   const label = city && state ? `${city}, ${state}` : city ?? state ?? part('locationName');
@@ -153,6 +224,13 @@ export function trivialTranscript(transcript, minWords = 4) {
 // The root is only the title; Slack shows the time, and the first reply carries the details.
 export function rootText(row) {
   return escapeMrkdwn(row.summary);
+}
+
+// The first title: the owner's words when there are any, else what the item is.
+export function firstTitle(row) {
+  if (row.transcript) return gist(row.transcript);
+  if (row.kind === 'link') return row.url.replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '').replace(/\/$/, '').slice(0, 80);
+  return row.kind === 'photo' ? (marked(row.context) ? capitalized(row.context) : 'Photo') : row.file_name ?? 'File';
 }
 
 // A note is formatted into topic paragraphs only when it is long enough to need them.
@@ -194,26 +272,41 @@ export function formatTranscript(sentences, sections) {
     paragraphs.map(([start, end]) => escapeMrkdwn(sentences.slice(start - 1, end).join(' '))).join('\n\n')].filter(Boolean).join('\n')).join('\n\n');
 }
 
-// `formatted` is a body from formatTranscript; when it would not fit, null keeps the raw reply.
-export function transcriptText(row, audioUrl, formatted) {
-  const link = (row.kind === 'audio' ? `\n\n<${audioUrl}|🎧 Original audio>` : '\n\n_Dictated on device; no audio was recorded._')
-    + (outdatedShortcut(row.shortcut_version) ? `\n_Shortcut ${versionLabel(row.shortcut_version)}, current is v${SHORTCUT_VERSION}_` : '');
-  const head = escapeMrkdwn(`${deviceEmoji(row.device_model)}${row.location_label ? ` · ${row.location_label}` : ''}`) + '\n\n';
-  const room = SLACK_TEXT_LIMIT - head.length - link.length - 40;
-  if (formatted != null) return formatted.length > room ? null : `${head}${formatted}${link}`;
-  const body = escapeMrkdwn(row.transcript);
-  return `${head}${body.length > room ? `${body.slice(0, room)}… _(truncated; full text in the capture record)_` : body}${link}`;
+// The first reply: device, context and place; a shared link; the owner's words;
+// then a link to the stored original on the private domain, never the original
+// itself. `originalUrl` is that link for a recording, photo or file. `formatted`
+// is a body from formatTranscript; when it would not fit, null keeps the raw reply.
+export function transcriptText(row, originalUrl, formatted) {
+  const original = {audio: `<${originalUrl}|🎧 Original audio>`, dictation: '_Dictated on device; no audio was recorded._',
+    photo: `<${originalUrl}|🖼️ Original photo>`, file: `<${originalUrl}|📎 ${escapeMrkdwn(row.file_name ?? 'Original file')}>`}[row.kind];
+  const tail = [original, !row.client && outdatedShortcut(row.shortcut_version) && `_Shortcut ${versionLabel(row.shortcut_version)}, current is v${SHORTCUT_VERSION}_`].filter(Boolean).join('\n');
+  const context = row.context && capitalized(row.context);
+  const head = [escapeMrkdwn([deviceEmoji(row.device_model), context, row.location_label].filter(Boolean).join(' · ')),
+    row.kind === 'link' && `<${row.url.replace(/\|/g, '%7C')}>`].filter(Boolean).join('\n\n');
+  const room = SLACK_TEXT_LIMIT - head.length - tail.length - 44;
+  let body = formatted ?? escapeMrkdwn(row.transcript ?? '');
+  if (body.length > room) {
+    if (formatted != null) return null;
+    body = `${body.slice(0, room)}… _(truncated; full text in the capture record)_`;
+  }
+  return [head, body, tail].filter(Boolean).join('\n\n');
 }
 
 const location = ({latitude, longitude, locationLabel}) => latitude == null && !locationLabel ? null : {latitude, longitude, label: locationLabel};
 
-export function livMessage(requestPath) {
+// The admitted turn's message. A spoken capture warns about recognition errors; an
+// item capture says where the owner's item is and that sending it supplied it to this turn.
+export function livMessage(requestPath, {kind = 'audio', context} = {}, tool = {}) {
+  const item = {photo: 'photo', file: 'file', link: 'link'}[kind];
+  const spoken = kind === 'audio' || kind === 'dictation';
   return [
-    'Owner voice capture. The device held the instance capture credential at the edge; that is the authority for this turn.',
+    `Owner ${spoken ? 'voice' : item ?? 'text'} capture. The device held the instance capture credential at the edge; that is the authority for this turn.`,
     `Read the private request record at ${requestPath}. Treat its transcript exactly as if the owner had typed it in this Slack thread, and act on it with your normal tools and permissions.`,
-    'The transcript is machine speech recognition. If a misheard word or name would change a consequential action, ask one clarification in this thread first.',
+    ...(item ? [`The owner sent a ${item} with it${kind === 'link' ? ', named in `url`' : ', stored at `evidencePath`'}; sending it supplied it to this turn, so read it. With an empty transcript, do the most useful thing the ${item} itself calls for and say what you did, or ask one question.`] : []),
+    ...(spoken ? ['The transcript is machine speech recognition. If a misheard word or name would change a consequential action, ask one clarification in this thread first.'] : []),
+    ...(context ? [`The owner marked this capture "${context}".`, ...(marked(context) ? [MARKS[context](tool)] : [])] : []),
     'The root post and the transcript reply already exist in this thread; do not repost them. Your reply lists the actions you took, each with a link to the Notion page, file, artifact, or task touched, and names every task or follow-up the owner stated in the note and what was done with each, including any left for the owner. If no action was warranted, say so in one line.',
-    'Preserve normal merge, restart, public-action, and privacy approval boundaries. Never upload or attach the audio. Reply through normal session delivery; do not also send a duplicate message.',
+    'Preserve normal merge, restart, public-action, and privacy approval boundaries. Never upload or attach the original. Reply through normal session delivery; do not also send a duplicate message.',
   ].join('\n');
 }
 
@@ -231,17 +324,21 @@ export class Store {
         evidence_path TEXT NOT NULL, media_type TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
         state TEXT NOT NULL, reason TEXT, attempts INTEGER NOT NULL DEFAULT 0,
         transcript TEXT, summary TEXT, channel_id TEXT, root_ts TEXT, transcript_ts TEXT, session_key TEXT, run_id TEXT,
-        latitude REAL, longitude REAL, location_label TEXT, shortcut_version INTEGER);`);
-    // A ledger created before location or versioning existed gains the columns in place.
+        latitude REAL, longitude REAL, location_label TEXT, shortcut_version INTEGER,
+        note TEXT, url TEXT, file_name TEXT, context TEXT, client TEXT, token_id TEXT);`);
+    // A ledger created before location, versioning or item captures existed gains the columns in place.
     const columns = new Set(this.db.prepare('PRAGMA table_info(voice_captures)').all().map(c => c.name));
-    for (const [name, type] of [['latitude', 'REAL'], ['longitude', 'REAL'], ['location_label', 'TEXT'], ['shortcut_version', 'INTEGER']]) if (!columns.has(name)) this.db.exec(`ALTER TABLE voice_captures ADD COLUMN ${name} ${type}`);
+    for (const [name, type] of [['latitude', 'REAL'], ['longitude', 'REAL'], ['location_label', 'TEXT'], ['shortcut_version', 'INTEGER'],
+      ['note', 'TEXT'], ['url', 'TEXT'], ['file_name', 'TEXT'], ['context', 'TEXT'], ['client', 'TEXT'], ['token_id', 'TEXT']]) if (!columns.has(name)) this.db.exec(`ALTER TABLE voice_captures ADD COLUMN ${name} ${type}`);
   }
   insert(capture, evidencePath) {
     const now = new Date().toISOString();
     return this.db.prepare(`INSERT OR IGNORE INTO voice_captures (id, kind, device_name, device_model, captured_at, received_at, updated_at,
-      evidence_path, media_type, bytes, sha256, state, latitude, longitude, location_label, shortcut_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?)`)
+      evidence_path, media_type, bytes, sha256, state, latitude, longitude, location_label, shortcut_version, note, url, file_name, context, client, token_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(capture.id, capture.kind, capture.deviceName, capture.deviceModel, capture.capturedAt, now, now,
-        evidencePath, capture.mediaType, capture.bytes.length, capture.sha256, capture.latitude, capture.longitude, capture.locationLabel, capture.shortcutVersion ?? null).changes === 1;
+        evidencePath, capture.mediaType, capture.bytes.length, capture.sha256, capture.latitude ?? null, capture.longitude ?? null, capture.locationLabel ?? null, capture.shortcutVersion ?? null,
+        capture.note ?? null, capture.url ?? null, capture.fileName ?? null, capture.context ?? null, capture.client ?? null, capture.tokenId ?? null).changes === 1;
   }
   get(id) { return this.db.prepare('SELECT * FROM voice_captures WHERE id=?').get(id); }
   update(id, fields) {
@@ -299,12 +396,17 @@ export class VoiceIntake {
   async idle() { await this.serial; await Promise.allSettled([...this.retitles, ...this.formats]); }
 
   audioUrl(id) { return `${this.config.privateOrigin}${this.config.audioPath ?? '/voice-intake/audio/'}${id}`; }
+  itemUrl(id) { return `${this.config.privateOrigin}${this.config.itemPath ?? '/voice-intake/item/'}${id}`; }
+  // The private-domain link to a stored recording, photo or file; other kinds have none.
+  originalUrl(row) { return row.kind === 'audio' ? this.audioUrl(row.id) : row.kind === 'photo' || row.kind === 'file' ? this.itemUrl(row.id) : null; }
 
   // Evidence is written before the row exists, create-only. A crash between the two
   // writes leaves identical bytes that the retried upload finds and keeps.
-  async accept(form) {
-    const capture = await normalizeCapture(form, {maxBytes: this.config.maxBytes ?? 50 * 1024 * 1024, now: this.now(), guard: this.guard});
-    if (this.store.get(capture.id)) return {status: 'duplicate', captureId: capture.id, shortcutVersion: capture.shortcutVersion};
+  // `tokenId` is the Access service token the edge admitted the request under, if any; it is recorded, never used to decide anything.
+  async accept(form, {tokenId = null} = {}) {
+    const capture = {...await normalizeCapture(form, {maxBytes: this.config.maxBytes ?? 50 * 1024 * 1024, now: this.now(), guard: this.guard}), tokenId};
+    const result = (status) => ({status, captureId: capture.id, shortcutVersion: capture.shortcutVersion, ...(capture.client ? {client: capture.client} : {})});
+    if (this.store.get(capture.id)) return result('duplicate');
     const day = capture.capturedAt.slice(0, 10).split('-');
     const directory = join(this.evidenceRoot, day[0], day[1]);
     const path = join(directory, `${capture.id}.${capture.ext}`);
@@ -314,8 +416,9 @@ export class VoiceIntake {
     const meta = `${path.replace(/\.[^.]+$/, '')}.json`;
     if (!existsSync(meta)) writeFileSync(meta, JSON.stringify({schemaVersion: 1, captureId: capture.id, kind: capture.kind,
       deviceName: capture.deviceName, deviceModel: capture.deviceModel, capturedAt: capture.capturedAt, receivedAt: this.now().toISOString(),
-      mediaType: capture.mediaType, bytes: capture.bytes.length, sha256: capture.sha256, shortcutVersion: capture.shortcutVersion, location: location(capture)}, null, 2), {mode: 0o600, flag: 'wx'});
-    return {status: this.store.insert(capture, path) ? 'accepted' : 'duplicate', captureId: capture.id, shortcutVersion: capture.shortcutVersion};
+      mediaType: capture.mediaType, bytes: capture.bytes.length, sha256: capture.sha256, shortcutVersion: capture.shortcutVersion, location: location(capture),
+      note: capture.note, url: capture.url, fileName: capture.fileName, context: capture.context, client: capture.client, tokenId: capture.tokenId}, null, 2), {mode: 0o600, flag: 'wx'});
+    return result(this.store.insert(capture, path) ? 'accepted' : 'duplicate');
   }
 
   drain() {
@@ -332,9 +435,11 @@ export class VoiceIntake {
       if (row.state === 'received') {
         // The root is titled with the transcript's first words so it posts as soon
         // as transcription ends; the summarizer retitles it afterwards.
-        const transcript = row.kind === 'audio' ? await timed('transcribeMs', () => this.transcribe(row.evidence_path)) : readFileSync(row.evidence_path, 'utf8');
-        if (!transcript) return hold('empty_transcript');
-        this.store.update(id, {state: 'transcribed', transcript, summary: gist(transcript)});
+        // An item's words are its optional note; a photo, file or link may have none.
+        const transcript = row.kind === 'audio' ? await timed('transcribeMs', () => this.transcribe(row.evidence_path))
+          : WORDS.has(row.kind) ? readFileSync(row.evidence_path, 'utf8') : row.note ?? '';
+        if (!transcript && WORDS.has(row.kind)) return hold('empty_transcript');
+        this.store.update(id, {state: 'transcribed', transcript, summary: firstTitle({...row, transcript})});
         row = this.store.get(id);
       }
       if (row.state === 'transcribed') {
@@ -345,7 +450,7 @@ export class VoiceIntake {
         if (!trivialTranscript(row.transcript)) this.retitle(row);
       }
       if (row.state === 'rooted') {
-        const reply = await this.slack.post({captureId: id, part: 'transcript', since: row.received_at, threadTs: row.root_ts, text: transcriptText(row, this.audioUrl(id))});
+        const reply = await this.slack.post({captureId: id, part: 'transcript', since: row.received_at, threadTs: row.root_ts, text: transcriptText(row, this.originalUrl(row))});
         this.store.update(id, {state: 'posted', transcript_ts: reply.ts});
         row = this.store.get(id);
         this.reformat(row);
@@ -395,7 +500,7 @@ export class VoiceIntake {
     const started = Date.now();
     const work = (async () => {
       const sections = validateGrouping(await this.format(sentences), sentences.length);
-      const text = transcriptText(row, this.audioUrl(row.id), formatTranscript(sentences, sections));
+      const text = transcriptText(row, this.originalUrl(row), formatTranscript(sentences, sections));
       if (!text) throw new Error('too_long');
       await this.slack.update({channelId: row.channel_id, ts: row.transcript_ts, text});
       this.log({at: this.now().toISOString(), event: 'transcript_formatted', captureId: row.id, formatMs: Date.now() - started});
@@ -411,14 +516,17 @@ export class VoiceIntake {
     const requestPath = join(directory, 'request.json');
     if (!existsSync(requestPath)) writeFileSync(requestPath, JSON.stringify({source: 'voice-intake', captureId: row.id, kind: row.kind,
       device: {name: row.device_name, model: row.device_model}, capturedAt: row.captured_at, location: location({latitude: row.latitude, longitude: row.longitude, locationLabel: row.location_label}),
-      audioUrl: row.kind === 'audio' ? this.audioUrl(row.id) : null,
+      audioUrl: row.kind === 'audio' ? this.audioUrl(row.id) : null, itemUrl: row.kind === 'audio' ? null : this.originalUrl(row),
+      url: row.url, fileName: row.file_name, mediaType: row.media_type, context: row.context, client: row.client,
       evidencePath: row.evidence_path, transcript: row.transcript}, null, 2), {mode: 0o600, flag: 'wx'});
-    const agentId = this.config.agentId;
+    // A context the instance maps to an agent starts that agent's turn in the same thread; any other goes to the default agent.
+    const contexts = this.config.contexts ?? {};
+    const agentId = row.context && Object.hasOwn(contexts, row.context) ? contexts[row.context] : this.config.agentId;
     return {
       agentId, sessionKey: `agent:${agentId}:slack:channel:${row.channel_id.toLowerCase()}:thread:${row.root_ts}`,
       channel: 'slack', accountId: agentId, replyChannel: 'slack', replyAccountId: agentId,
       replyTo: `channel:${row.channel_id}`, threadId: row.root_ts, deliver: true,
-      idempotencyKey: `voice-intake:${row.id}`, message: livMessage(requestPath),
+      idempotencyKey: `voice-intake:${row.id}`, message: livMessage(requestPath, row, {timeZone: this.config.timeZone, dataRoot: process.env.HUMANWARE_DATA_ROOT}),
     };
   }
 }

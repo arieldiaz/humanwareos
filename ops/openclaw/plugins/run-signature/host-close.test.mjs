@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {ThreadLifecycle} from './lifecycle.mjs';
-import {closeThreadTool, registerHostClose} from './host-close.mjs';
+import {closeThreadTool, registerHostClose, wakeRoute} from './host-close.mjs';
+import {interruptedRuns} from './plugin-runtime.mjs';
 import {formatCloseReport, loadSlackThreadSnapshot} from './close-report.mjs';
 import {exportSlackThread, runSessionRecords, sessionRecordsScript} from './session-record.mjs';
 import {mkdir, mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
@@ -123,11 +124,12 @@ function fakeRecords({writes = []} = {}) {
   return {records, calls, state};
 }
 
-async function host({slack, records, dataRoot = '/nonexistent'}) {
+async function host({slack, records, dataRoot = '/nonexistent', interruptedRuns, ledger = []}) {
   const hooks = new Map(), faults = [];
   const lifecycle = registerHostClose({config: {channels: {slack: {accounts: {}}}}, on: (name, fn) => hooks.set(name, fn), registerTool() {}}, {
     isExcludedChannel: () => false,
-    recordRunLifecycle: async () => {},
+    recordRunLifecycle: async entry => { ledger.push(entry); },
+    interruptedRuns,
     appendFaultJournal: async entry => faults.push(entry),
     resolveDataRoot: () => dataRoot,
     resolveSlackRuntimeModule: () => new URL('./host-close.test-accounts.mjs', import.meta.url).pathname,
@@ -313,4 +315,103 @@ test('the writer is found from the configured plugin path, not from the private 
   assert.equal(sessionRecordsScript({plugins: {load: {paths: ['/elsewhere/voice-slack', loaded]}}}),
     '/runtime/build-1/framework/ops/session-records/session_records.py');
   assert.match(sessionRecordsScript({}), /ops\/session-records\/session_records\.py$/);
+});
+
+// The root status the host queued for the projector, oldest first.
+async function statusHost(t, options = {}) {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'status-'));
+  t.after(() => rm(dataRoot, {recursive: true, force: true}));
+  const ledger = [];
+  const hosted = await host({slack: fakeSlack().slack, records: fakeRecords().records, dataRoot, ledger, ...options});
+  const queued = async () => (await readFile(join(dataRoot, 'operations/slack-notion-sync/commands.jsonl'), 'utf8').catch(() => ''))
+    .split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const run = async (runId = 'r1') => {
+    await hosted.hooks.get('llm_input')({sessionKey: params.sessionKey, runId}, {});
+    await hosted.hooks.get('agent_end')({sessionKey: params.sessionKey, runId}, {});
+  };
+  const cron = jobs => hosted.hooks.get('cron_reconciled')({reason: 'reload'}, {getCron: () => ({list: async () => jobs})});
+  return {...hosted, ledger, queued, run, cron};
+}
+const wake = (nextRunAtMs, job = {sessionTarget: `session:${params.sessionKey}`}) => ({id: 'j1', enabled: true, state: {nextRunAtMs}, ...job});
+
+test('a run queues working at its start and act at its end, after the ledger record', async (t) => {
+  const f = await statusHost(t);
+  await f.run();
+  assert.deepEqual(f.ledger.map(entry => entry.status), ['working', 'act']);
+  assert.deepEqual((await f.queued()).map(({id, channelId, messageTs, status, requestedBy}) => [id, channelId, messageTs, status, requestedBy]), [
+    ['status-command:slack:C123:1790050400.000001:r1:working', 'C123', '1790050400.000001', '🔄 Working', 'max'],
+    ['status-command:slack:C123:1790050400.000001:r1:act', 'C123', '1790050400.000001', '✋ Act', 'max'],
+  ]);
+  assert.deepEqual(f.faults, []);
+});
+
+test('a run that ends with a wake pending for its thread leaves the root scheduled', async (t) => {
+  const f = await statusHost(t);
+  await f.cron([wake(Date.now() + 60_000)]);
+  await f.run('r1');
+  await f.cron([wake(Date.now() - 1_000), wake(Date.now() + 60_000, {sessionTarget: 'isolated'}), {...wake(Date.now() + 60_000), enabled: false}]);
+  await f.run('r2');
+  await f.cron([wake(Date.now() + 60_000, {sessionTarget: 'isolated', delivery: {to: 'channel:C123', threadId: '1790050400.000001'}})]);
+  await f.run('r3');
+  assert.deepEqual((await f.queued()).filter((_, index) => index % 2).map(command => command.status), ['🗓️ Scheduled', '✋ Act', '🗓️ Scheduled']);
+});
+
+test('a scheduler that cannot be read is journaled and the thread returns to the human', async (t) => {
+  const f = await statusHost(t);
+  await f.hooks.get('cron_reconciled')({reason: 'reload'}, {getCron: () => ({list: async () => { throw new Error('store locked'); }})});
+  await f.run();
+  assert.equal((await f.queued()).at(-1).status, '✋ Act');
+  assert.match(f.faults[0].reason, /Scheduled status for slack:C123:1790050400.000001: store locked/);
+});
+
+test('a status the owner set by hand during a run survives that run\'s end', async (t) => {
+  const f = await statusHost(t);
+  await f.hooks.get('llm_input')(params, {});
+  f.lifecycle.keep(params.sessionKey);
+  await f.hooks.get('agent_end')(params, {});
+  assert.deepEqual(f.ledger.map(entry => entry.status), ['working', 'act'], 'the ledger still records the run');
+  assert.deepEqual((await f.queued()).map(command => command.status), ['🔄 Working']);
+  await f.run('r2');
+  assert.equal((await f.queued()).at(-1).status, '✋ Act', 'the next run sets the status again');
+});
+
+test('startup returns every interrupted run to the human, except a thread already running again', async (t) => {
+  const interrupted = [
+    {channel: 'C123', threadId: '1790050400.000001', agent: 'max', sessionKey: params.sessionKey, runId: 'dead'},
+    {channel: 'C999', threadId: '1790050500.000001', agent: 'liv', sessionKey: 'agent:liv:slack:channel:c999:thread:1790050500.000001', runId: 'gone'},
+  ];
+  const f = await statusHost(t, {interruptedRuns: async () => interrupted});
+  await f.hooks.get('llm_input')(params, {});
+  await f.hooks.get('cron_reconciled')({reason: 'reload'}, {getCron: () => ({list: async () => []})});
+  assert.equal(f.ledger.length, 1, 'a scheduler reload settles nothing');
+  await f.hooks.get('cron_reconciled')({reason: 'startup'}, {getCron: () => ({list: async () => []})});
+  assert.deepEqual(f.ledger.slice(1).map(({channel, status, runId, recovery, agent}) => [channel, status, runId, recovery, agent]), [['C999', 'act', 'gone', true, 'liv']]);
+  assert.deepEqual((await f.queued()).map(command => [command.channelId, command.status]), [['C123', '🔄 Working'], ['C999', '✋ Act']]);
+});
+
+test('a wake added or removed outside a run moves only an idle root between act and scheduled', async (t) => {
+  const f = await statusHost(t);
+  const changed = (action, jobs) => f.cron(jobs).then(() => f.hooks.get('cron_changed')({action, jobId: 'j1', agentId: 'max', job: wake(Date.now() + 60_000)}, {}));
+  await changed('added', [wake(Date.now() + 60_000)]);
+  await changed('removed', []);
+  await changed('finished', []);
+  await f.hooks.get('llm_input')(params, {});
+  await changed('removed', []);
+  assert.deepEqual((await f.queued()).map(({status, when}) => [status, when]), [['🗓️ Scheduled', '✋ Act'], ['✋ Act', '🗓️ Scheduled'], ['🔄 Working', undefined]]);
+  assert.equal(wakeRoute({sessionTarget: 'isolated'}), undefined);
+  assert.deepEqual(wakeRoute({sessionKey: params.sessionKey}), route);
+});
+
+test('interrupted runs are the threads whose newest recent ledger record is still working', async (t) => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'ledger-'));
+  t.after(() => rm(dataRoot, {recursive: true, force: true}));
+  const events = join(dataRoot, 'evidence/sessions/events');
+  await mkdir(events, {recursive: true});
+  const record = (thread, lifecycle, runId) => JSON.stringify({kind: 'lifecycle.set', logicalSessionId: `slack:C1:${thread}`, agent: 'liv',
+    details: {channelId: 'C1', threadId: thread, lifecycle}, sourceRef: {sessionKey: `agent:liv:slack:channel:c1:thread:${thread}`, runId}});
+  await writeFile(join(events, '2026-12-05.jsonl'), `${record('5.000001', 'working', 'too-old')}\n`);
+  await writeFile(join(events, '2026-12-08.jsonl'), [record('1.000001', 'working', 'a'), record('2.000001', 'working', 'b'), record('1.000001', 'act', 'a')].join('\n'));
+  await writeFile(join(events, '2026-12-09.jsonl'), [record('3.000001', 'working', 'c'), JSON.stringify({kind: 'usage.cost'}), record('3.000001', 'closed'), '{"kind":"lifecycle.set", torn'].join('\n'));
+  assert.deepEqual(await interruptedRuns(dataRoot, {now: new Date('2026-12-09T15:00:00Z')}),
+    [{channel: 'C1', threadId: '2.000001', agent: 'liv', sessionKey: 'agent:liv:slack:channel:c1:thread:2.000001', runId: 'b'}]);
 });

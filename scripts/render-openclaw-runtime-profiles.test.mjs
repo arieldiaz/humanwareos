@@ -144,6 +144,38 @@ test("renders every enabled framework catalog profile", () => {
   assert.deepEqual(Object.keys(rendered.agents.defaults.models).sort(), [...enabledModels].sort());
   assert.equal(rendered.agents.defaults.models["anthropic/claude-fable-5-2"].agentRuntime.id, "claude-cli");
   assert.equal(rendered.agents.defaults.models["openai/gpt-6-astra"].agentRuntime.id, "codex");
+  assert.equal(rendered.agents.defaults.models["xai/grok-4.7"].agentRuntime.id, "openclaw");
+});
+
+test("exposes Grok on the native OpenClaw runtime without moving any selected profile", () => {
+  assert.deepEqual(
+    ["grok-low", "grok-high"].map((id) => [frameworkCatalog.profiles[id].runtime, frameworkCatalog.profiles[id].harness, frameworkCatalog.profiles[id].model, frameworkCatalog.profiles[id].dataScope]),
+    [["native", "openclaw", "xai/grok-4.7", "tier-2"], ["native", "openclaw", "xai/grok-4.7", "tier-2"]],
+  );
+  const instance = {
+    schemaVersion: 2,
+    defaultProfile: "codex-medium",
+    agents: {
+      liv: {defaultProfile: "claude-fable-high", workerProfile: "claude-sonnet-high"},
+      max: {defaultProfile: "codex-astra-high", workerProfile: "codex-medium"},
+    },
+  };
+  const base = ["codex-medium", "codex-astra-high", "claude-fable-high", "claude-sonnet-high"];
+  const without = applyRuntimeProfiles(source, mergeProfilePolicy(frameworkCatalog, {...instance, allowedProfiles: base}));
+  const withGrok = applyRuntimeProfiles(source, mergeProfilePolicy(frameworkCatalog, {...instance, allowedProfiles: [...base, "grok-low", "grok-high"]}));
+  assert.deepEqual(withGrok.agents.defaults.models["xai/grok-4.7"], {agentRuntime: {id: "openclaw"}});
+  assert.ok(withGrok.agents.defaults.modelPolicy.allow.includes("xai/grok-4.7"));
+  for (const index of [0, 1]) {
+    assert.deepEqual(withGrok.agents.list[index].models["xai/grok-4.7"], {agentRuntime: {id: "openclaw"}});
+    const {models: withModels, ...withRest} = withGrok.agents.list[index];
+    const {models: withoutModels, ...withoutRest} = without.agents.list[index];
+    assert.deepEqual(withRest, withoutRest);
+    assert.deepEqual(Object.keys(withModels).filter((model) => model !== "xai/grok-4.7"), Object.keys(withoutModels));
+  }
+  assert.deepEqual(withGrok.agents.defaults.model, without.agents.defaults.model);
+  const asDefault = mergeProfilePolicy(frameworkCatalog, {...instance, allowedProfiles: [...base, "grok-high"], agents: {...instance.agents, max: {...instance.agents.max, defaultProfile: "grok-high"}}});
+  assert.equal(applyRuntimeProfiles(source, asDefault).agents.list[1].model.primary, "xai/grok-4.7");
+  assert.throws(() => applyRuntimeProfiles(source, mergeProfilePolicy(frameworkCatalog, {...instance, allowedProfiles: base, agents: {...instance.agents, max: {...instance.agents.max, defaultProfile: "grok-high"}}})), /agent max cannot select profile grok-high/);
 });
 
 test("instance profile overrides win over the framework catalog field by field", () => {

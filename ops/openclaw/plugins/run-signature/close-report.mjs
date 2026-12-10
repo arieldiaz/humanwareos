@@ -67,11 +67,30 @@ export function usageLine(usage) {
   return `- Tokens: ${compact(fresh + read)} in${cached} · ${compact(tokens.output ?? 0)} out · ${price}${unpriced}`;
 }
 
+const WORKER_LINES = 8;
+
+// One line per worker run the ledger's run registry observed under this session: model, outcome, duration,
+// tokens and list-price equivalent. A local model has no API price; anything not observed prints as unavailable.
+export function workerLines(workers, limit = WORKER_LINES) {
+  if (!Array.isArray(workers) || !workers.length) return [];
+  const span = ms => ms < 60000 ? `${Math.max(1, Math.round(ms / 1000))}s` : duration(ms / 1000);
+  const lines = workers.slice(0, limit).map(worker => `- Worker: ${[
+    worker.model ? String(worker.model).split("/").at(-1) : "model unavailable",
+    worker.local && "local",
+    worker.status ?? "not finished",
+    worker.durationMs != null && span(worker.durationMs),
+    worker.tokens ? `${compact(worker.tokens)} tok` : "tokens unavailable",
+    !worker.local && (worker.amount == null ? "price unavailable" : `$${worker.amount.toFixed(2)}`),
+  ].filter(Boolean).join(" · ")}`);
+  if (workers.length > limit) lines.push(`- Workers: ${workers.length - limit} more on the session page`);
+  return lines;
+}
+
 export function formatCloseReport({ stats, usage, followUps = [], pullRequests = [] }) {
   const header = ["**Session closed**", stats?.elapsedSeconds != null && duration(stats.elapsedSeconds), stats && `${stats.totalMessages} msgs`].filter(Boolean).join(" · ");
   const lines = [header];
   if (stats?.topic) lines.push(`- What: ${stats.topic}`);
-  lines.push(usageLine(usage));
+  lines.push(usageLine(usage), ...workerLines(usage?.workers));
   if (pullRequests.length) lines.push(`- Code: ${pullRequests.map(pr => [`[PR #${pr.number}](${pr.url})`, pr.state?.toLowerCase(),
     pr.additions != null && `+${pr.additions}/−${pr.deletions}`, pr.changedFiles != null && `${pr.changedFiles} files`].filter(Boolean).join(" · ")).join("; ")}`);
   lines.push(`- Follow-up: ${followUps.length ? followUps.join("; ") : "none"}`);

@@ -1,0 +1,14 @@
+// Defaults for every target. The instance's own values come from
+// Config/Instance.xcconfig, which is not in source control; copy
+// Instance.example.xcconfig to start one. Hosts, not URLs, because `//` begins
+// a comment in an xcconfig file.
+HW_APP_NAME = Humanware
+HW_BUNDLE_ID = com.example.humanware
+HW_TEAM_ID =
+HW_CAPTURE_HOST =
+HW_PRIVATE_HOST =
+HW_TODAY_PATH = /
+HW_CONTEXTS =
+HW_APP_GROUP = group.$(HW_BUNDLE_ID)
+
+#include? "Instance.xcconfig"

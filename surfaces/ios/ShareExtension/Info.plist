@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleDisplayName</key><string>$(HW_APP_NAME)</string>
+	<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key><string>XPC!</string>
+	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>Humanware</key>
+	<dict>
+		<key>CaptureHost</key><string>$(HW_CAPTURE_HOST)</string>
+		<key>PrivateHost</key><string>$(HW_PRIVATE_HOST)</string>
+		<key>AppGroup</key><string>$(HW_APP_GROUP)</string>
+		<key>KeychainGroup</key><string>$(AppIdentifierPrefix)$(HW_BUNDLE_ID)</string>
+		<key>Contexts</key><string>$(HW_CONTEXTS)</string>
+	</dict>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<key>NSExtensionActivationRule</key>
+			<dict>
+				<key>NSExtensionActivationSupportsFileWithMaxCount</key><integer>10</integer>
+				<key>NSExtensionActivationSupportsImageWithMaxCount</key><integer>10</integer>
+				<key>NSExtensionActivationSupportsText</key><true/>
+				<key>NSExtensionActivationSupportsWebPageWithMaxCount</key><integer>1</integer>
+				<key>NSExtensionActivationSupportsWebURLWithMaxCount</key><integer>10</integer>
+			</dict>
+		</dict>
+		<key>NSExtensionPointIdentifier</key><string>com.apple.share-services</string>
+		<key>NSExtensionPrincipalClass</key><string>$(PRODUCT_MODULE_NAME).ShareViewController</string>
+	</dict>
+</dict>
+</plist>

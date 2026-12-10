@@ -24,6 +24,8 @@ import {
   notionMigrationCommand,
   pendingStatusEvents,
   pendingStatusCommands,
+  latestStatusCommands,
+  statusCommandApplies,
   pendingSealCommands,
   recordSealStep,
   sealedRow,
@@ -303,6 +305,36 @@ test("rejects stale projections", () => {
   assert.deepEqual(validateInput(quiet, new Date("2026-10-15T12:01:00Z"), Date.parse("2026-10-15T09:59:00Z")), [], "built after the last change: current, however old");
   assert.deepEqual(validateInput(quiet, new Date("2026-10-15T12:01:00Z"), Date.parse("2026-10-15T12:00:30Z")), [], "a change whose build is still running");
   assert.throws(() => validateInput(quiet, new Date("2026-10-15T12:01:00Z"), Date.parse("2026-10-15T10:00:01Z")), /stale/, "a change the builder never caught up with");
+});
+
+test("only the newest lifecycle command for a root is applied, and every older one is settled with it", () => {
+  const command = (id, messageTs, status) => ({id, channelId: "C1", messageTs, status});
+  const latest = latestStatusCommands([command("a", "1.0", "🔄 Working"), command("b", "2.0", "🔄 Working"), command("c", "1.0", "✋ Act")]);
+  assert.deepEqual(latest.map(({threadKey, command, ids}) => [threadKey, command.status, ids]),
+    [["C1:2.0", "🔄 Working", ["b"]], ["C1:1.0", "✋ Act", ["a", "c"]]]);
+});
+
+test("a bot status command never overrides a human status, and a conditional one needs the status it names", () => {
+  const human = new Set(["UH"]), bots = new Set(["UB"]);
+  const root = (...reactions) => ({reactions: reactions.map(([name, user]) => ({name, users: [user]}))});
+  const act = {status: "✋ Act"};
+  assert.equal(statusCommandApplies(act, root(), human, bots), true);
+  assert.equal(statusCommandApplies(act, root(["arrows_counterclockwise", "UB"]), human, bots), true);
+  assert.equal(statusCommandApplies(act, root(["white_check_mark", "UH"], ["arrows_counterclockwise", "UB"]), human, bots), false);
+  const unschedule = {status: "✋ Act", when: "🗓️ Scheduled"};
+  assert.equal(statusCommandApplies(unschedule, root(["calendar", "UB"]), human, bots), true);
+  assert.equal(statusCommandApplies(unschedule, root(["arrows_counterclockwise", "UB"]), human, bots), false);
+  assert.equal(statusCommandApplies(unschedule, root(), human, bots), false);
+  assert.equal(statusCommandApplies({status: "🗓️ Scheduled", when: null}, root(), human, bots), true);
+});
+
+test("a command older than a week is never applied, so a forgotten id cannot replay it", () => {
+  const now = new Date("2026-12-09T12:00:00Z");
+  const status = (id, observedAt) => ({id, channelId: "C1", messageTs: "1.0", status: "✋ Act", observedAt});
+  const text = [status("old", "2026-12-01T12:00:00Z"), status("new", "2026-12-08T12:00:00Z"),
+    {...seal, id: "seal-command:old", observedAt: "2026-12-01T12:00:00Z"}, {...seal, observedAt: "2026-12-08T12:00:00Z"}].map((line) => JSON.stringify(line)).join("\n");
+  assert.deepEqual(pendingStatusCommands(text, {}, now).map((command) => command.id), ["new"]);
+  assert.deepEqual(pendingSealCommands(text, {}, now).map((command) => command.id), ["seal-command:c1"]);
 });
 
 const seal = {schemaVersion: 1, id: "seal-command:c1", kind: "seal", channelId: "C1", messageTs: "1790050400.000001",

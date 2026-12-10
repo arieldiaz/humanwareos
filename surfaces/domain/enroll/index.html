@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <!-- This page draws a code in the browser and sends nothing: the policy lets it
+       load only its own files and forbids every network request but the surface manifest. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>Enroll a device · HumanwareOS</title>
+  <link rel="stylesheet" href="enroll.css">
+</head>
+<body>
+  <main>
+    <p class="eyebrow">HumanwareOS</p>
+    <h1>Enroll a device</h1>
+    <p class="lede">Turns a Cloudflare Access service token into a code the iOS app scans. This page stores nothing and sends nothing: the code is drawn here, in your browser, and cleared after 90 seconds. Enroll in private, and do not screenshot the code.</p>
+    <form id="form" autocomplete="off">
+      <label>Capture host
+        <input id="host" type="text" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="intake.example.com" required>
+      </label>
+      <label>Device name
+        <input id="device" type="text" autocapitalize="none" spellcheck="false" placeholder="iphone" required>
+        <span class="hint">The name the token was created under, such as iphone or ipad.</span>
+      </label>
+      <label>Client ID
+        <input id="clientId" type="text" autocapitalize="none" spellcheck="false" required>
+      </label>
+      <label>Client secret
+        <input id="clientSecret" type="password" autocapitalize="none" spellcheck="false" required>
+        <span class="hint">Cloudflare shows the secret once. A lost secret is replaced, never recovered.</span>
+      </label>
+      <div class="row"><button class="primary" type="submit">Show code</button></div>
+    </form>
+    <p id="message" role="status"></p>
+    <section id="result" hidden>
+      <canvas id="code" role="img" aria-label="Enrollment code"></canvas>
+      <p class="warn">In the app, open Device and scan this. It clears in <strong id="countdown"></strong>. For a device with no camera to hand, copy the text below and paste it into the app instead.</p>
+      <textarea id="text" readonly aria-label="Code text"></textarea>
+      <div class="row center"><button id="copy" type="button">Copy code text</button><button id="clear" type="button">Clear now</button></div>
+    </section>
+  </main>
+  <script type="module" src="enroll.js"></script>
+</body>
+</html>

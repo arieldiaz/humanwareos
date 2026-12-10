@@ -38,6 +38,7 @@ jobs:
           python3 -m unittest discover -s ops/artifacts
           python3 -m unittest discover -s ops/photos -p "test_*.py"
           python3 -m unittest discover -s ops/journal -p "test_*.py"
+          python3 -m unittest discover -s ops/meals
           python3 -m unittest discover -s surfaces/macos/service-app -p "test_*.py"
           python3 -m unittest discover -s services/share-auth -p "test_*.py"
           python3 -m unittest discover -s services/ingest/server -p "test_*.py"
@@ -45,6 +46,11 @@ jobs:
           python3 services/observability/net-monitor/test_net_monitor.py
       - name: macOS surface
         run: swift build --package-path surfaces/macos/HumanwareOS
+      - name: Shared capture package and iOS sources
+        run: |
+          surfaces/shared/swift-test.sh surfaces/shared/HumanwareKit
+          surfaces/shared/swift-test.sh surfaces/ios
+          swift build --package-path surfaces/ios
       - name: Shell contracts
         run: |
           set -euo pipefail

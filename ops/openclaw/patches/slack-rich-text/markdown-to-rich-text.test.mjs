@@ -111,3 +111,20 @@ test("a one-line paragraph root narrows to its bold title or first sentence", ()
   assert.deepEqual(splitSlackChannelRoot(long), { title: "Passkeys are next.", body: `${"Detail ".repeat(30).trim()}.` });
   assert.equal(splitSlackChannelRoot("A short root. With two sentences."), null);
 });
+
+test("a long line with no early sentence end still leaves a brief root", () => {
+  const report = 'The backup to the MacBook Pro finished: the log shows "verified mirror finished" at 2026-12-10T11:05:13Z (6:05 AM ET), and the last-success marker has the same time. rsync printed some warnings.';
+  assert.deepEqual(splitSlackChannelRoot(report), { title: "The backup to the MacBook Pro finished", body: report });
+  const dashed = `Deploy complete — ${"detail ".repeat(30).trim()}`;
+  assert.deepEqual(splitSlackChannelRoot(dashed), { title: "Deploy complete", body: dashed });
+
+  const run = "word ".repeat(40).trim();
+  const cut = splitSlackChannelRoot(run);
+  assert.equal(cut.title, `${"word ".repeat(24).trim()}…`);
+  assert.equal(cut.title.length, 120);
+  assert.equal(cut.body, run);
+
+  const linked = `${"word ".repeat(20)}see **the [full report](https://example.com/a/very/long/path) for more ${"word ".repeat(10)}`.trim();
+  assert.equal(splitSlackChannelRoot(linked).title, `${"word ".repeat(20)}see the…`);
+  assert.equal(splitSlackChannelRoot(`${run}\n\nMore.`).body, `${run}\n\nMore.`);
+});

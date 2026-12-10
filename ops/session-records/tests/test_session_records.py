@@ -336,11 +336,12 @@ class SessionRecordsTest(unittest.TestCase):
         self.assertEqual((again["closeId"], [close["closeId"] for close in again["previous"]], again["complete"]), ("c2", ["c1"], False))
 
     def test_seal_returns_the_ledger_usage_priced_like_the_session_console(self):
-        """Root reports plus a worker's, Fable 1-hour cache writes priced, one report on an unpriced model counted."""
+        """Root reports plus a worker's, Fable 1-hour cache writes priced, one report on an unpriced model counted.
+        Each worker run the registry observed is listed with its model, outcome, duration, tokens and amount."""
         def report(event_id, session, model, tokens, run="r1"):
             return {"schemaVersion": 3, "id": event_id, "ts": "2026-11-20T12:30:00Z", "kind": "usage.cost", "logicalSessionId": session, "runId": run,
                     "sourceRef": {"type": "raw", "id": event_id}, "cost": {"usageId": event_id, "model": model, "tokens": tokens}}
-        fable, worker = "claude-cli/claude-fable-5-2", "openclaw:liv:worker-1"
+        fable, worker, local = "claude-cli/claude-fable-5-2", "openclaw:liv:worker-1", "openclaw:liv:worker-2"
         (self.f.data / "evidence" / "sessions" / "events" / "2026-11-20.jsonl").unlink()  # the fixture's bare reports are not whole events
         events = self.f.data / "evidence" / "sessions" / "events" / "2026-11-21.jsonl"
         events.write_text("\n".join(json.dumps(event) for event in [
@@ -348,12 +349,21 @@ class SessionRecordsTest(unittest.TestCase):
             report("b", LOGICAL, "mystery-model", {"input": 1000, "output": 100, "cacheRead": 0, "cacheWrite": 0}, "r2"),
             report("c", worker, fable, {"input": 500000, "output": 50000, "cacheRead": 5000000, "cacheWrite": 0}, "w1"),
             report("d", "slack:C9:1.1", fable, {"input": 7, "output": 7, "cacheRead": 7, "cacheWrite": 0}),
+            report("e", local, "ollama/qwen3-coder:30b", {"input": 900, "output": 100}, "w2"),
             {"schemaVersion": 3, "id": "spawn", "ts": "2026-11-20T12:20:00Z", "kind": "run.spawned", "logicalSessionId": LOGICAL, "runId": "w1",
              "sourceRef": {"type": "raw", "id": "spawn"}, "run": {"childRunId": "w1", "childSessionId": worker, "parentSessionId": LOGICAL, "rootSessionId": LOGICAL}},
+            *({"schemaVersion": 3, "id": f"local-{kind}", "ts": ts, "kind": f"run.{kind}", "logicalSessionId": LOGICAL, "runId": "w2", "sourceRef": {"type": "raw", "id": kind},
+               "cost": {"status": "unavailable", "usageId": "run:w2"}, "run": dict({"childRunId": "w2", "childSessionId": local, "parentSessionId": LOGICAL,
+                                                                                     "rootSessionId": LOGICAL, "model": "ollama/qwen3-coder:30b"}, **extra)}
+              for kind, ts, extra in (("spawned", "2026-11-20T12:25:00Z", {}), ("completed", "2026-11-20T12:25:12Z", {"status": "ok", "durationMs": 12000}))),
         ]) + "\n")
         usage = self.seal({"closeId": "c1", "closedAt": R.iso(START), "steps": {"capture": {}}})["usage"]
-        self.assertEqual(usage, {"amount": 53.0, "reports": 3, "unavailable": 1, "tokens": {
-            "input": 1501000, "output": 150100, "cacheRead": 15000000, "cacheWrite": 0, "cacheWrite1h": 2000000, "total": 18651100}})
+        self.assertEqual(usage, {"amount": 53.0, "reports": 4, "unavailable": 1, "tokens": {
+            "input": 1501900, "output": 150200, "cacheRead": 15000000, "cacheWrite": 0, "cacheWrite1h": 2000000, "total": 18652100}, "workers": [
+            # A registry run that names no model takes the one its usage reports observed; one not yet ended has no status.
+            {"runId": "w1", "model": fable, "local": False, "status": None, "startedAt": "2026-11-20T12:20:00Z", "durationMs": None, "tokens": 5550000, "amount": 7.0},
+            # A local model has no API price: its tokens count and its amount is zero, whatever token classes it reports.
+            {"runId": "w2", "model": "ollama/qwen3-coder:30b", "local": True, "status": "ok", "startedAt": "2026-11-20T12:25:00Z", "durationMs": 12000, "tokens": 1000, "amount": 0.0}]})
         self.assertNotIn("usage", self.seal({"closeId": "c1", "steps": {"ledger": {}}}), "only the capture step reads the ledger")
 
     def test_seal_records_a_failed_capture_and_still_writes_the_close(self):

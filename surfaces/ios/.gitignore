@@ -1,0 +1,5 @@
+.build/
+.swiftpm/
+*.xcodeproj/
+Config/Instance.xcconfig
+App/Assets.xcassets/AppIcon.appiconset/AppIcon.png

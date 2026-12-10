@@ -71,6 +71,8 @@ Verify public routes from the public internet and private routes from the approv
 
 Every daemon reads the immutable runtime through `current`, waits for network and DNS readiness, receives credentials at launch, writes logs outside source repos, and has a bounded restart policy. Disable interactive desktop dependencies and unrelated login items on a headless host.
 
+For a dedicated Mac, the instance may opt out of boot-volume Spotlight indexing with [ops/macos/spotlight.sh](ops/macos/spotlight.sh): `status` reads current settings, `off` previews, and `off --apply` changes and verifies both boot volumes. Authenticate once with `sudo -v` in the same local terminal before applying; only `mdutil` is elevated. Undo with `on --apply`. Indexed Finder/Spotlight file search is lost while disabled; this does not disable every app's search service. This is an explicit host setup step, not a gateway restart, recurring job, or default for personal laptops. Keep macOS security services and the login session required by user LaunchAgents; shut down development simulators only when their owning task is finished.
+
 Test a real reboot. Acceptance requires SSH, the runtime controller, each enabled channel account, the domain surface, and its upstream health checks to recover without logging into a GUI, unlocking a keychain by hand, restoring an application session, or editing a checkout.
 
 ## 9. Operate without drift

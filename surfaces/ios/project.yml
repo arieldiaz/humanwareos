@@ -1,0 +1,113 @@
+# XcodeGen definition of the iOS app and its Watch app. Generates a project that
+# builds the app, widgets, share extension, Watch app and Watch complication for
+# the simulators and the device SDKs. See README.md and ../watch/README.md.
+name: Humanware
+options:
+  deploymentTarget:
+    iOS: "18.0"
+    watchOS: "11.0"
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+packages:
+  HumanwareKit:
+    path: ../shared/HumanwareKit
+  HumanwareIOS:
+    path: .
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: $(HW_TEAM_ID)
+    MARKETING_VERSION: "0.2.8"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: false
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  Humanware:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: [Info.plist, App.entitlements]
+      - path: Sources/HumanwareApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HW_BUNDLE_ID)
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/App.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - package: HumanwareKit
+      - package: HumanwareIOS
+        product: HumanwareShared
+      - target: HumanwareShareExtension
+      - target: HumanwareWidgets
+      - target: HumanwareWatch
+  HumanwareShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareExtension
+        excludes: [Info.plist, ShareExtension.entitlements]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HW_BUNDLE_ID).share
+        INFOPLIST_FILE: ShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ShareExtension/ShareExtension.entitlements
+    dependencies:
+      - package: HumanwareKit
+      - package: HumanwareIOS
+        product: HumanwareShared
+  HumanwareWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+        excludes: [Info.plist]
+      # The control runs the app's own intent type, so this one file is in both targets.
+      - path: Sources/HumanwareApp/CaptureIntents.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HW_BUNDLE_ID).widgets
+        INFOPLIST_FILE: Widgets/Info.plist
+  HumanwareWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: ../watch/App
+        excludes: [Info.plist]
+      - path: ../watch/Sources
+      - path: ../watch/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HW_BUNDLE_ID).watchkitapp
+        INFOPLIST_FILE: ../watch/App/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "4"
+    dependencies:
+      - package: HumanwareKit
+      - target: HumanwareWatchComplication
+  HumanwareWatchComplication:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - path: ../watch/Complication
+        excludes: [Info.plist]
+      - path: ../watch/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HW_BUNDLE_ID).watchkitapp.widgets
+        INFOPLIST_FILE: ../watch/Complication/Info.plist
+        TARGETED_DEVICE_FAMILY: "4"
+schemes:
+  Humanware:
+    build:
+      targets:
+        Humanware: all
+    archive:
+      config: Release
+  HumanwareWatch:
+    build:
+      targets:
+        HumanwareWatch: all
