@@ -64,8 +64,8 @@ async function recordRunLifecycle({ dataRoot, channel, threadId, status, agent, 
   await noteSessionChange(dataRoot);
 }
 
-// Threads whose newest lifecycle record in the recent ledger is still working: runs that never recorded an end.
-export async function interruptedRuns(dataRoot, {days = 3, now = new Date()} = {}) {
+// The newest lifecycle record of each thread in the recent ledger.
+async function latestLifecycles(dataRoot, {days = 3, now = new Date()} = {}) {
   const latest = new Map();
   for (let back = days - 1; back >= 0; back -= 1) {
     const day = new Date(now.getTime() - back * 86_400_000).toISOString().slice(0, 10);
@@ -79,10 +79,20 @@ export async function interruptedRuns(dataRoot, {days = 3, now = new Date()} = {
       latest.set(event.logicalSessionId, event);
     }
   }
-  return [...latest.values()].filter(event => event.details?.lifecycle === "working").map(event => ({
+  return latest;
+}
+
+// Threads whose newest lifecycle record in the recent ledger is still working: runs that never recorded an end.
+export async function interruptedRuns(dataRoot, options) {
+  return [...(await latestLifecycles(dataRoot, options)).values()].filter(event => event.details?.lifecycle === "working").map(event => ({
     channel: event.details.channelId, threadId: event.details.threadId, agent: event.agent,
     sessionKey: event.sourceRef?.sessionKey, runId: event.sourceRef?.runId,
   }));
+}
+
+// Whether a thread's newest lifecycle record is its close: nothing has run in it since.
+export async function threadClosed(dataRoot, channel, threadId, options = {days: 2}) {
+  return (await latestLifecycles(dataRoot, options)).get(`slack:${channel}:${threadId}`)?.details?.lifecycle === "closed";
 }
 
 // The sessions page is built when this file changes: launchd watches it, so no build runs on a timer.
@@ -306,7 +316,7 @@ const plugin = {
       return ids;
     };
     registerWorkThreadTool(api, {resolveSlackRuntimeModule, retrySlackRateLimit, workThreadPosts});
-    const lifecycle = registerHostClose(api, {isExcludedChannel, recordRunLifecycle, interruptedRuns, appendFaultJournal, resolveDataRoot, resolveSlackRuntimeModule, slackApi});
+    const lifecycle = registerHostClose(api, {isExcludedChannel, recordRunLifecycle, interruptedRuns, threadClosed, appendFaultJournal, resolveDataRoot, resolveSlackRuntimeModule, slackApi});
     // Every run end changes what the sessions page shows, lifecycle or not (cron, direct and worker sessions too).
     api.on("agent_end", async (event, ctx) => {
       const agentId = String(event.sessionKey ?? ctx.sessionKey ?? "").split(":")[1];

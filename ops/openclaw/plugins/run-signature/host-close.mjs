@@ -66,6 +66,7 @@ export function wakeRoute(job) {
 export function registerHostClose(api, {
   isExcludedChannel, recordRunLifecycle, appendFaultJournal, resolveDataRoot, resolveSlackRuntimeModule, slackApi,
   interruptedRuns = async () => [],
+  threadClosed = async () => false,
   records = (dataRoot, args, options = {}) => runSessionRecords(dataRoot, args, {...options, script: sessionRecordsScript(api.config)}),
 }) {
   const tokenFor = async accountId => (await import(resolveSlackRuntimeModule("accounts"))).resolveSlackAccount({cfg: api.config, accountId})?.botToken;
@@ -161,6 +162,9 @@ export function registerHostClose(api, {
     // status the owner set by hand in this run is left alone.
     record: async turn => {
       const dataRoot = dataRootFor(turn.accountId);
+      // The close tool can be answered by another process, so the ledger, not this one's memory, says whether
+      // the owner closed the thread during the run. A closed thread stays closed at that run's end.
+      if (turn.status === "act" && await threadClosed(dataRoot, turn.route.channel, turn.route.threadId)) return;
       await recordRunLifecycle({dataRoot, channel: turn.route.channel, threadId: turn.route.threadId, status: turn.status,
         agent: turn.accountId, sessionKey: turn.sessionKey, runId: turn.runId, recovery: turn.recovery});
       if (turn.status === "closed" || turn.kept) return;

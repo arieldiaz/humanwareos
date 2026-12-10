@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {ThreadLifecycle} from './lifecycle.mjs';
 import {closeThreadTool, registerHostClose, wakeRoute} from './host-close.mjs';
-import {interruptedRuns} from './plugin-runtime.mjs';
+import {interruptedRuns, threadClosed} from './plugin-runtime.mjs';
 import {formatCloseReport, loadSlackThreadSnapshot} from './close-report.mjs';
 import {exportSlackThread, runSessionRecords, sessionRecordsScript} from './session-record.mjs';
 import {mkdir, mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
@@ -128,12 +128,13 @@ function fakeRecords({writes = []} = {}) {
   return {records, calls, state};
 }
 
-async function host({slack, records, dataRoot = '/nonexistent', interruptedRuns, ledger = []}) {
+async function host({slack, records, dataRoot = '/nonexistent', interruptedRuns, threadClosed, ledger = []}) {
   const hooks = new Map(), faults = [];
   const lifecycle = registerHostClose({config: {channels: {slack: {accounts: {}}}}, on: (name, fn) => hooks.set(name, fn), registerTool() {}}, {
     isExcludedChannel: () => false,
     recordRunLifecycle: async entry => { ledger.push(entry); },
     interruptedRuns,
+    threadClosed,
     appendFaultJournal: async entry => faults.push(entry),
     resolveDataRoot: () => dataRoot,
     resolveSlackRuntimeModule: () => new URL('./host-close.test-accounts.mjs', import.meta.url).pathname,
@@ -440,6 +441,19 @@ test('a status the owner set by hand during a run survives that run\'s end', asy
   assert.equal((await f.queued()).at(-1).status, '✋ Act', 'the next run sets the status again');
 });
 
+test('a close answered by another process survives the end of the run that asked for it', async (t) => {
+  let closed = false;
+  const f = await statusHost(t, {threadClosed: async (_dataRoot, channel, threadId) => closed && channel === 'C123' && threadId === route.threadId});
+  await f.hooks.get('llm_input')(params, {});
+  closed = true;  // close_thread ran where this process's lifecycle could not see it
+  await f.hooks.get('agent_end')(params, {});
+  assert.deepEqual(f.ledger.map(entry => entry.status), ['working'], 'no act is recorded over the close');
+  assert.deepEqual((await f.queued()).map(command => command.status), ['🔄 Working']);
+  closed = false;  // the owner writes again: the new run's working record is now the newest
+  await f.run('r2');
+  assert.equal((await f.queued()).at(-1).status, '✋ Act', 'a later run reopens the thread as before');
+});
+
 test('startup returns every interrupted run to the human, except a thread already running again', async (t) => {
   const interrupted = [
     {channel: 'C123', threadId: '1790050400.000001', agent: 'max', sessionKey: params.sessionKey, runId: 'dead'},
@@ -479,4 +493,8 @@ test('interrupted runs are the threads whose newest recent ledger record is stil
   await writeFile(join(events, '2026-12-09.jsonl'), [record('3.000001', 'working', 'c'), JSON.stringify({kind: 'usage.cost'}), record('3.000001', 'closed'), '{"kind":"lifecycle.set", torn'].join('\n'));
   assert.deepEqual(await interruptedRuns(dataRoot, {now: new Date('2026-12-09T15:00:00Z')}),
     [{channel: 'C1', threadId: '2.000001', agent: 'liv', sessionKey: 'agent:liv:slack:channel:c1:thread:2.000001', runId: 'b'}]);
+  const now = new Date('2026-12-09T15:00:00Z');
+  assert.equal(await threadClosed(dataRoot, 'C1', '3.000001', {now}), true, 'the close is the newest record');
+  assert.equal(await threadClosed(dataRoot, 'C1', '1.000001', {now}), false);
+  assert.equal(await threadClosed(dataRoot, 'C1', '9.000001', {now}), false, 'a thread with no record is not closed');
 });
