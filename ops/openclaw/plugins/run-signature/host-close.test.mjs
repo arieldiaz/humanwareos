@@ -109,6 +109,50 @@ test('an older run ending after a newer one started cannot overwrite newer lifec
   assert.deepEqual(f.order, ['record:working', 'record:working']);
 });
 
+const liv = 'agent:liv:slack:channel:c123:thread:1790050400.000001';
+
+test('the other agent\'s short run ending cannot settle the root while a run is still live', async () => {
+  const f = fixture();
+  await f.runtime.start({sessionKey: liv, runId: 'l1'});
+  await f.runtime.start(params);  // Max's run starts later and is the newer one
+  await f.runtime.end(params);
+  assert.deepEqual(f.order, ['record:working', 'record:working']);
+  await f.runtime.end({sessionKey: liv, runId: 'l1'});  // Liv's run, started first, is the last to end
+  assert.deepEqual(f.order, ['record:working', 'record:working', 'record:act']);
+});
+
+test('both agents answering one message settle the root once, when the last one ends', async () => {
+  const f = fixture();
+  await f.runtime.start({sessionKey: liv, runId: 'l1'});
+  await f.runtime.start(params);
+  await f.runtime.end({sessionKey: liv, runId: 'l1'});
+  assert.deepEqual(f.order.filter(entry => entry === 'record:act'), []);
+  await f.runtime.end(params);
+  assert.deepEqual(f.order.filter(entry => entry === 'record:act'), ['record:act']);
+});
+
+test('one agent\'s run never replaces the other\'s, but its own newer run replaces its older one', async () => {
+  const f = fixture();
+  await f.runtime.start({sessionKey: liv, runId: 'l1'});
+  await f.runtime.start({sessionKey: liv, runId: 'l2'});  // l1 never ends
+  await f.runtime.start(params);
+  assert.deepEqual(f.runtime.running('slack:C123:1790050400.000001').map(turn => turn.runId), ['l2', 'r1']);
+  await f.runtime.end(params);
+  await f.runtime.end({sessionKey: liv, runId: 'l2'});
+  assert.equal(f.order.at(-1), 'record:act');
+});
+
+test('a close stays closed when a run that began before it ends afterwards', async () => {
+  const f = fixture();
+  await f.runtime.start({sessionKey: liv, runId: 'l1'});
+  await f.runtime.close({route, sessionKey: params.sessionKey, accountId: 'max', summaries: WORDS});
+  await f.runtime.end({sessionKey: liv, runId: 'l1'});
+  assert.deepEqual(f.order, ['record:working', 'record:closed', 'report']);
+  await f.runtime.start({sessionKey: liv, runId: 'l2'});
+  await f.runtime.end({sessionKey: liv, runId: 'l2'});
+  assert.deepEqual(f.order.slice(-2), ['record:working', 'record:act']);
+});
+
 // A stand-in for session_records.py: the same step bookkeeping, in memory.
 const LEDGER_USAGE = {amount: 1.5, reports: 2, unavailable: 0, tokens: {input: 10, cacheRead: 90, cacheWrite1h: 0, output: 4, total: 104}};
 function fakeRecords({writes = []} = {}) {

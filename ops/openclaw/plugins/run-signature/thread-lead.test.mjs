@@ -6,7 +6,7 @@ function claim(overrides = {}) {
   const hooks = new Map();
   registerThreadLead({pluginConfig: {defaultSlackAccount: 'liv'}, on: (name, fn) => hooks.set(name, fn)}, {
     isExcludedChannel: channel => channel === 'CGUEST',
-    botUserIds: async () => new Set(['ULIV', 'UMAX']),
+    botUserIds: async () => new Map([['liv', 'ULIV'], ['max', 'UMAX']]),
     ...overrides,
   });
   const inbound = hooks.get('inbound_claim');
@@ -19,11 +19,41 @@ test('the default answers an unaddressed thread and the other identity stays qui
   assert.deepEqual(await inbound({accountId: 'max'}), {handled: true});
 });
 
-test('a deliberate mention switches the lead for later turns', async () => {
+test('a message that @-names one identity wakes only that one, and it keeps the thread', async () => {
   const inbound = claim();
-  assert.equal(await inbound({accountId: 'max', wasMentioned: true}), undefined);
-  assert.deepEqual(await inbound({accountId: 'liv'}), {handled: true});
-  assert.equal(await inbound({accountId: 'max'}), undefined);
+  const toMax = {content: 'thoughts, <@UMAX>?', wasMentioned: true};
+  assert.deepEqual(await inbound({accountId: 'liv', ...toMax}), {handled: true});
+  assert.equal(await inbound({accountId: 'max', ...toMax}), undefined);
+  assert.deepEqual(await inbound({accountId: 'liv', content: 'and then?'}), {handled: true});
+  assert.equal(await inbound({accountId: 'max', content: 'and then?'}), undefined);
+});
+
+test('Slack reporting "this bot already posted here" is not a mention of the other identity', async () => {
+  const inbound = claim();
+  await inbound({accountId: 'liv', content: '<@ULIV> plan this'});
+  assert.equal(await inbound({accountId: 'liv', content: 'thanks', wasMentioned: true}), undefined);
+  assert.deepEqual(await inbound({accountId: 'max', content: 'thanks', wasMentioned: true}), {handled: true});
+});
+
+test('a plain name in a sentence is not a mention', async () => {
+  const inbound = claim();
+  assert.deepEqual(await inbound({accountId: 'max', content: 'Max can look later'}), {handled: true});
+  assert.equal(await inbound({accountId: 'liv', content: 'Max can look later'}), undefined);
+});
+
+test('naming both identities lets both answer that message, then the thread returns to its lead', async () => {
+  const inbound = claim();
+  await inbound({accountId: 'max', content: '<@UMAX> you take this'});
+  const both = {content: '<@ULIV> <@UMAX|max> brainstorm this'};
+  assert.equal(await inbound({accountId: 'liv', ...both}), undefined);
+  assert.equal(await inbound({accountId: 'max', ...both}), undefined);
+  assert.equal(await inbound({accountId: 'max', content: 'more'}), undefined);
+  assert.deepEqual(await inbound({accountId: 'liv', content: 'more'}), {handled: true});
+});
+
+test('direct messages are left to the host', async () => {
+  const inbound = claim();
+  assert.equal(await inbound({accountId: 'max', isGroup: false, content: 'hi'}), undefined);
 });
 
 test('agent-authored messages, including the close report, never trigger a run', async () => {

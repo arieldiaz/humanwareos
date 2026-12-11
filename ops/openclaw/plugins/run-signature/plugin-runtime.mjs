@@ -270,10 +270,10 @@ const plugin = {
     const workThreadPosts = new Set();
     const slackBotUserIds = async () => {
       const accounts = await import(resolveSlackRuntimeModule("accounts"));
-      const ids = new Set();
+      const ids = new Map();  // Slack account id → its bot user id
       for (const accountId of Object.keys(api.config?.channels?.slack?.accounts ?? {})) {
         const id = await resolveBotUserId(accounts.resolveSlackAccount({cfg: api.config, accountId})?.botToken, botIdCache);
-        if (id) ids.add(id);
+        if (id) ids.set(accountId, id);
       }
       return ids;
     };
