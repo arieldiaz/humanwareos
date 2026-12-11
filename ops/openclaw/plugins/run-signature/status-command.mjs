@@ -13,8 +13,9 @@ export const STATUS = {
 const reply = (text, isError) => ({content: [{type: "text", text}], ...(isError ? {isError} : {})});
 
 // Every bot-owned root status goes through this journal. The projector is the only writer of the reaction,
-// so the ownership rules live in one place. `when` makes the write conditional on the status the bot holds.
-export async function queueThreadStatus(dataRoot, {route, status, requestedBy, id, when}, {append = appendFile, makeDir = mkdir} = {}) {
+// so the ownership rules live in one place. `when` makes the write conditional on the status the bot holds;
+// `hold` marks a status the owner asked for, which the projector keeps until the thread's next run.
+export async function queueThreadStatus(dataRoot, {route, status, requestedBy, id, when, hold}, {append = appendFile, makeDir = mkdir} = {}) {
   const filePath = join(dataRoot, "operations", "slack-notion-sync", "commands.jsonl");
   await makeDir(dirname(filePath), {recursive: true, mode: 0o700});
   await append(filePath, `${JSON.stringify({
@@ -25,11 +26,12 @@ export async function queueThreadStatus(dataRoot, {route, status, requestedBy, i
     messageTs: route.threadId,
     status: STATUS[status],
     ...(when ? {when: STATUS[when]} : {}),
+    ...(hold ? {hold: true} : {}),
     requestedBy,
   })}\n`, {mode: 0o600});
 }
 
-export function setThreadStatusTool(context, {dataRoot, append, makeDir, id = randomUUID, onSet = () => {}}) {
+export function setThreadStatusTool(context, {dataRoot, append, makeDir, id = randomUUID}) {
   if (context.messageChannel !== "slack" || !context.sessionKey || !dataRoot) return;
   const route = slackRoute({
     channel: context.nativeChannelId,
@@ -52,10 +54,9 @@ export function setThreadStatusTool(context, {dataRoot, append, makeDir, id = ra
         context.assertInvocationCurrent?.();
         if (!(params?.status in STATUS)) throw new Error("invalid status");
         await queueThreadStatus(dataRoot, {
-          route, status: params.status, id: id(),
+          route, status: params.status, id: id(), hold: true,
           requestedBy: context.agentAccountId ?? (String(context.agentId ?? "").toLowerCase() || null),
         }, {append, makeDir});
-        onSet(context.sessionKey);
       } catch (error) {
         return reply(String(error?.message ?? error), true);
       }

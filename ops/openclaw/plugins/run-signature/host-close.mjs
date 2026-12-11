@@ -56,6 +56,8 @@ export function closeThreadTool(context, {lifecycle}) {
   };
 }
 
+const SCHEDULER = Symbol.for("humanware.scheduler");
+
 // The Slack thread a scheduled job wakes or posts into, if any.
 export function wakeRoute(job) {
   return slackRoute({sessionKey: String(job?.sessionTarget ?? "").replace(/^session:/, "")})
@@ -145,10 +147,15 @@ export function registerHostClose(api, {
   }
 
   // A run that ends with a wake pending for its thread leaves the thread on the calendar, not with the human.
-  let cron;
+  // OpenClaw hands the scheduler to gateway hooks only, and the plugin instance that ends a run is not always
+  // one that received them, so every instance in the process shares the newest handle. A run that ends
+  // without one returns the thread to the human and journals the fault.
+  const scheduler = (_event, ctx) => { if (ctx?.getCron) globalThis[SCHEDULER] = ctx.getCron; };
   const resting = async conversation => {
     try {
-      const jobs = await cron?.list?.() ?? [];
+      const cron = globalThis[SCHEDULER]?.();
+      if (!cron?.list) throw new Error("this process holds no scheduler handle");
+      const jobs = await cron.list();
       if (jobs.some(job => job.enabled !== false && job.state?.nextRunAtMs > Date.now() && slackRouteKey(wakeRoute(job)) === conversation)) return "scheduled";
     } catch (error) {
       await appendFaultJournal({reason: `Scheduled status for ${conversation}: ${message(error)}`});
@@ -158,8 +165,7 @@ export function registerHostClose(api, {
 
   const lifecycle = new ThreadLifecycle({
     excluded: isExcludedChannel,
-    // The ledger record comes first; the root status follows from it. Closed is queued with the seal, and a
-    // status the owner set by hand in this run is left alone.
+    // The ledger record comes first; the root status follows from it. Closed is queued with the seal.
     record: async turn => {
       const dataRoot = dataRootFor(turn.accountId);
       // The close tool can be answered by another process, so the ledger, not this one's memory, says whether
@@ -167,7 +173,7 @@ export function registerHostClose(api, {
       if (turn.status === "act" && await threadClosed(dataRoot, turn.route.channel, turn.route.threadId)) return;
       await recordRunLifecycle({dataRoot, channel: turn.route.channel, threadId: turn.route.threadId, status: turn.status,
         agent: turn.accountId, sessionKey: turn.sessionKey, runId: turn.runId, recovery: turn.recovery});
-      if (turn.status === "closed" || turn.kept) return;
+      if (turn.status === "closed") return;
       await queueThreadStatus(dataRoot, {route: turn.route, requestedBy: turn.accountId, id: `${turn.key}:${turn.status}`,
         status: turn.status === "act" ? await resting(turn.conversation) : turn.status});
     },
@@ -205,19 +211,21 @@ export function registerHostClose(api, {
       }
     }
   }
-  api.on("gateway_start", (_event, ctx) => { cron ??= ctx?.getCron?.(); });
+  api.on("gateway_start", scheduler);
   api.on("cron_reconciled", async (event, ctx) => {
-    cron = ctx?.getCron?.() ?? cron;
+    scheduler(event, ctx);
     if (event?.reason !== "startup") return;
     try { await settleInterrupted(); }
     catch (error) { await appendFaultJournal({reason: `Lifecycle startup settle: ${message(error)}`}); }
   });
-  // A wake added or removed outside a run moves an idle thread between the human and the calendar. The
-  // write is conditional, so a working, closed or human-owned root is never touched.
-  api.on("cron_changed", async event => {
+  // A wake added or removed moves a resting thread between the human and the calendar. The write is
+  // conditional, so a working, closed, owner-held or human-owned root is never touched: during a run the
+  // projector drops it and the run's end decides.
+  api.on("cron_changed", async (event, ctx) => {
+    scheduler(event, ctx);
     if (!["added", "updated", "removed"].includes(event?.action)) return;
     const route = wakeRoute(event.job ?? event), conversation = slackRouteKey(route), agent = event.agentId ?? event.job?.agentId ?? null;
-    if (!route || isExcludedChannel(route.channel) || lifecycle.running(conversation).length) return;
+    if (!route || isExcludedChannel(route.channel)) return;
     try {
       const status = await resting(conversation);
       await queueThreadStatus(dataRootFor(agent ?? undefined), {route, status, when: status === "scheduled" ? "act" : "scheduled",

@@ -278,14 +278,14 @@ const plugin = {
       return ids;
     };
     registerWorkThreadTool(api, {resolveSlackRuntimeModule, retrySlackRateLimit, workThreadPosts});
-    const lifecycle = registerHostClose(api, {isExcludedChannel, recordRunLifecycle, interruptedRuns, threadClosed, appendFaultJournal, resolveDataRoot, resolveSlackRuntimeModule, slackApi});
+    registerHostClose(api, {isExcludedChannel, recordRunLifecycle, interruptedRuns, threadClosed, appendFaultJournal, resolveDataRoot, resolveSlackRuntimeModule, slackApi});
     // Every run end changes what the sessions page shows, lifecycle or not (cron, direct and worker sessions too).
     api.on("agent_end", async (event, ctx) => {
       const agentId = String(event.sessionKey ?? ctx.sessionKey ?? "").split(":")[1];
       try { await noteSessionChange(resolveDataRoot(api.config, api.pluginConfig, agentId)); }
       catch (error) { await appendFaultJournal({reason: `Session change marker: ${String(error)}`}); }
     });
-    api.registerTool?.({contextVersion: 2, create: context => setThreadStatusTool(context, {dataRoot, onSet: sessionKey => lifecycle.keep(sessionKey)})}, {name: "set_thread_status"});
+    api.registerTool?.({contextVersion: 2, create: context => setThreadStatusTool(context, {dataRoot})}, {name: "set_thread_status"});
     registerSwitchModelTool(api);
     registerThreadLead(api, {isExcludedChannel, botUserIds: slackBotUserIds});
 

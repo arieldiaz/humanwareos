@@ -389,6 +389,7 @@ async function statusHost(t, options = {}) {
   t.after(() => rm(dataRoot, {recursive: true, force: true}));
   const ledger = [];
   const hosted = await host({slack: fakeSlack().slack, records: fakeRecords().records, dataRoot, ledger, ...options});
+  await hosted.hooks.get('gateway_start')({}, {getCron: () => ({list: async () => []})});
   const queued = async () => (await readFile(join(dataRoot, 'operations/slack-notion-sync/commands.jsonl'), 'utf8').catch(() => ''))
     .split('\n').filter(Boolean).map(line => JSON.parse(line));
   const run = async (runId = 'r1') => {
@@ -430,15 +431,25 @@ test('a scheduler that cannot be read is journaled and the thread returns to the
   assert.match(f.faults[0].reason, /Scheduled status for slack:C123:1790050400.000001: store locked/);
 });
 
-test('a status the owner set by hand during a run survives that run\'s end', async (t) => {
+// 2026-12-11: every run that ended with a wake pending queued Act and journaled nothing. The instance that
+// ended the runs had never been handed the scheduler; another instance in the same gateway had.
+test('the instance that ends a run reads the scheduler another instance was handed', async (t) => {
+  const gateway = await statusHost(t), runs = await statusHost(t);
+  await gateway.hooks.get('gateway_start')({}, {getCron: () => ({list: async () => [wake(Date.now() + 60_000, {sessionTarget: 'current', sessionKey: params.sessionKey})]})});
+  await runs.run();
+  assert.equal((await runs.queued()).at(-1).status, '🗓️ Scheduled');
+  await gateway.hooks.get('cron_changed')({action: 'finished', jobId: 'j1'}, {getCron: () => ({list: async () => []})});
+  await runs.run('r2');
+  assert.equal((await runs.queued()).at(-1).status, '✋ Act', 'the newest handle wins, whichever hook brought it');
+  assert.deepEqual(runs.faults, []);
+});
+
+test('a run that ends in a process with no scheduler handle is journaled, not silently returned to the human', async (t) => {
   const f = await statusHost(t);
-  await f.hooks.get('llm_input')(params, {});
-  f.lifecycle.keep(params.sessionKey);
-  await f.hooks.get('agent_end')(params, {});
-  assert.deepEqual(f.ledger.map(entry => entry.status), ['working', 'act'], 'the ledger still records the run');
-  assert.deepEqual((await f.queued()).map(command => command.status), ['🔄 Working']);
-  await f.run('r2');
-  assert.equal((await f.queued()).at(-1).status, '✋ Act', 'the next run sets the status again');
+  delete globalThis[Symbol.for('humanware.scheduler')];
+  await f.run();
+  assert.equal((await f.queued()).at(-1).status, '✋ Act');
+  assert.match(f.faults[0].reason, /Scheduled status for slack:C123:1790050400.000001: this process holds no scheduler handle/);
 });
 
 test('a close answered by another process survives the end of the run that asked for it', async (t) => {
@@ -468,15 +479,17 @@ test('startup returns every interrupted run to the human, except a thread alread
   assert.deepEqual((await f.queued()).map(command => [command.channelId, command.status]), [['C123', '🔄 Working'], ['C999', '✋ Act']]);
 });
 
-test('a wake added or removed outside a run moves only an idle root between act and scheduled', async (t) => {
+test('a wake added or removed moves a root between act and scheduled only through a conditional command', async (t) => {
   const f = await statusHost(t);
   const changed = (action, jobs) => f.cron(jobs).then(() => f.hooks.get('cron_changed')({action, jobId: 'j1', agentId: 'max', job: wake(Date.now() + 60_000)}, {}));
   await changed('added', [wake(Date.now() + 60_000)]);
   await changed('removed', []);
   await changed('finished', []);
   await f.hooks.get('llm_input')(params, {});
-  await changed('removed', []);
-  assert.deepEqual((await f.queued()).map(({status, when}) => [status, when]), [['🗓️ Scheduled', '✋ Act'], ['✋ Act', '🗓️ Scheduled'], ['🔄 Working', undefined]]);
+  await changed('added', [wake(Date.now() + 60_000)]);
+  // No instance needs to know a run is live: the projector drops a conditional command on a working root.
+  assert.deepEqual((await f.queued()).map(({status, when}) => [status, when]),
+    [['🗓️ Scheduled', '✋ Act'], ['✋ Act', '🗓️ Scheduled'], ['🔄 Working', undefined], ['🗓️ Scheduled', '✋ Act']]);
   assert.equal(wakeRoute({sessionTarget: 'isolated'}), undefined);
   assert.deepEqual(wakeRoute({sessionKey: params.sessionKey}), route);
 });

@@ -263,6 +263,24 @@ test("reads idempotent explicit bot status commands", () => {
   assert.doesNotThrow(() => pendingStatusCommands(`${JSON.stringify(first)}\n{`, {processedCommands: {}}));
 });
 
+test("a status the owner asked for holds until the thread's next run, decided from the journal alone", () => {
+  const command = (id, status, extra = {}) => ({id, channelId: "C1", messageTs: "1.0", status, observedAt: "2026-12-11T16:12:00Z", ...extra});
+  const now = new Date("2026-12-11T16:13:00Z");
+  const pending = (commands, processed = []) => pendingStatusCommands(commands.map((line) => JSON.stringify(line)).join("\n"),
+    {processedCommands: Object.fromEntries(processed.map((id) => [id, "done"]))}, now).map(({id}) => id);
+  // 2026-12-11 in #house: the owner's Scheduled was already applied when its own run ended and queued Act.
+  const house = [command("run1:working", "🔄 Working"), command("hand", "🗓️ Scheduled", {hold: true}), command("run1:act", "✋ Act"),
+    command("unschedule", "✋ Act", {when: "🗓️ Scheduled"})];
+  assert.deepEqual(pending(house, ["run1:working", "hand"]), [], "neither the run's end nor the scheduler moves a held root");
+  assert.deepEqual(pending(house), ["run1:working", "hand"]);
+  const next = [...house, command("run2:working", "🔄 Working"), command("run2:act", "✋ Act")];
+  assert.deepEqual(pending(next, ["run1:working", "hand"]), ["run2:working", "run2:act"], "the next run takes the root back");
+  assert.deepEqual(pending([...house, command("again", "✋ Act", {hold: true})], ["run1:working", "hand"]), ["again"], "a newer owner request replaces the held one");
+  assert.deepEqual(pending([command("hand", null, {hold: true}), command("closed", "✅ Closed"), command("late", "✋ Act")], ["hand"]), ["closed", "late"], "a close ends the hold");
+  const expired = [command("hand", "🗓️ Scheduled", {hold: true, observedAt: "2026-12-04T16:12:59Z"}), command("run1:act", "✋ Act", {observedAt: "2026-12-04T16:13:30Z"})];
+  assert.deepEqual(pending(expired), [], "an expired hold still holds what was queued behind it");
+});
+
 test("formats timestamps and session stats from primary sources", () => {
   assert.equal(isoFromSlackTs("1792071262.224389"), "2026-10-15T13:34:22.224Z");
   const messages = Array.from({ length: 42 }, (_, index) => ({ type: index % 2 ? "model.completed" : "prompt.submitted", runId: index < 20 ? "a" : "b" }));
