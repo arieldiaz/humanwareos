@@ -1,10 +1,11 @@
 import {slackRoute} from "./slack-route.mjs";
 
-// One in-memory set of leads per Slack thread: the identities the human last @-named. Only the leads
-// answer, so a message to one identity never wakes the other. Naming several makes every one of them
-// a lead; a message that names nobody goes to the current leads, or to the configured default when none
-// is known. Only a typed @mention counts: Slack also reports "this bot already posted in the thread" as a
-// mention, and that must not make the other identity a lead. Agent-authored messages are context, never triggers.
+// One in-memory lead per Slack thread: the identity the human last @-named alone. Only the lead answers,
+// so a message to one identity never wakes the other. A message naming several identities is answered by
+// each of them once and leaves the lead as it was; naming nobody goes to the lead, or to the configured
+// default when none is known. Only a typed @mention counts: Slack also reports "this bot already posted in
+// the thread" as a mention, and that must not make the other identity a lead. Agent-authored messages are
+// context, never triggers.
 export function registerThreadLead(api, {isExcludedChannel, botUserIds}) {
   const leads = new Map();
   api.on("inbound_claim", async (event, ctx) => {
@@ -20,8 +21,8 @@ export function registerThreadLead(api, {isExcludedChannel, botUserIds}) {
     const text = [event.content, event.body, event.bodyForAgent].join("\n");
     const named = [...bots].filter(([, id]) => new RegExp(`<@${id}(?:\\|[^>]*)?>`).test(text)).map(([account]) => account.toLowerCase());
     const key = `${route.channel}:${route.threadId}`;
-    const current = named.length ? named : leads.get(key) ?? [fallback];
-    leads.set(key, current);
-    if (!current.includes(accountId)) return {handled: true};
+    if (named.length === 1) leads.set(key, named[0]);
+    const answering = named.length ? named : [leads.get(key) ?? fallback];
+    if (!answering.includes(accountId)) return {handled: true};
   });
 }

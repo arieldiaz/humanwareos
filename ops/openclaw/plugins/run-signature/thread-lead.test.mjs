@@ -41,15 +41,14 @@ test('a plain name in a sentence is not a mention', async () => {
   assert.equal(await inbound({accountId: 'liv', content: 'Max can look later'}), undefined);
 });
 
-test('naming both identities lets both answer, and both keep the thread until one is named', async () => {
+test('naming both identities lets both answer that message, then the thread returns to its lead', async () => {
   const inbound = claim();
+  await inbound({accountId: 'max', content: '<@UMAX> you take this'});
   const both = {content: '<@ULIV> <@UMAX|max> brainstorm this'};
   assert.equal(await inbound({accountId: 'liv', ...both}), undefined);
   assert.equal(await inbound({accountId: 'max', ...both}), undefined);
-  assert.equal(await inbound({accountId: 'liv', content: 'more'}), undefined);
   assert.equal(await inbound({accountId: 'max', content: 'more'}), undefined);
-  assert.equal(await inbound({accountId: 'max', content: '<@UMAX> just you'}), undefined);
-  assert.deepEqual(await inbound({accountId: 'liv', content: 'ok'}), {handled: true});
+  assert.deepEqual(await inbound({accountId: 'liv', content: 'more'}), {handled: true});
 });
 
 test('direct messages are left to the host', async () => {
