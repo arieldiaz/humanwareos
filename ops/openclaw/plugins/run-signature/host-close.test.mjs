@@ -431,8 +431,8 @@ test('a scheduler that cannot be read is journaled and the thread returns to the
   assert.match(f.faults[0].reason, /Scheduled status for slack:C123:1790050400.000001: store locked/);
 });
 
-// 2026-12-11: every run that ended with a wake pending queued Act and journaled nothing. The instance that
-// ended the runs had never been handed the scheduler; another instance in the same gateway had.
+// A gateway can hold more than one instance of this plugin, and the scheduler is handed only to the one that
+// receives the gateway hooks. A run that ends in another instance must still see its pending wake.
 test('the instance that ends a run reads the scheduler another instance was handed', async (t) => {
   const gateway = await statusHost(t), runs = await statusHost(t);
   await gateway.hooks.get('gateway_start')({}, {getCron: () => ({list: async () => [wake(Date.now() + 60_000, {sessionTarget: 'current', sessionKey: params.sessionKey})]})});
