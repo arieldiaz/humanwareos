@@ -1,4 +1,5 @@
 import AppKit
+import TimeTracking
 
 /// Owns the menu-bar status item and its real `NSMenu`. Everything the app shows
 /// is a stock AppKit primitive — standard `NSMenuItem`s, `NSMenuItem.separator()`
@@ -22,6 +23,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
     private var threadSnapshot: ThreadSnapshot?
     private var threadError: String?
     private let timeTracking = TimeTrackingController()
+    private let tags = TagController()
 
     /// When true, the capture field is embedded as the top custom-view menu item
     /// and ⌥Space focuses it. Default false: AppKit does not reliably route key
@@ -68,9 +70,11 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
 
         if let button = statusItem.button {
             button.image = ButterflyIcon.image(pointSize: 19)
-            button.toolTip = "HumanwareOS — capture (⌥Space)"
+            button.toolTip = "HumanwareOS — capture (⌥Space), tags (⌃⌥T)"
         }
         statusItem.menu = buildMenu()
+        tags.onChange = { [weak self] in self?.updateStatusTitle() }
+        updateStatusTitle()
 
         refreshThreads()
     }
@@ -120,6 +124,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
         menu.addItem(allThreads)
 
         menu.addItem(.separator())
+        populateTags(menu)
+
+        menu.addItem(.separator())
         populateTimeTracking(menu)
 
         // Footer.
@@ -138,10 +145,75 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
         menu.addItem(quit)
     }
 
-    /// The Time Tracking section: what the tracker is doing, one start/pause item, the
+    /// The Tags section: what the owner said they are doing, and the ways to change it.
+    /// Independent of the automatic activity tracker below it.
+    private func populateTags(_ menu: NSMenu) {
+        addSectionHeader(menu, "Tags")
+        let running = tags.running
+        if let running {
+            addInfo(menu, running.statusLine(at: Date()))
+            let stop = NSMenuItem(title: "Stop \(truncated(running.name, limit: Self.menuTitleLimit))", action: #selector(stopTag), keyEquivalent: "")
+            stop.target = self
+            menu.addItem(stop)
+            let stopAt = NSMenuItem(title: "Stop at…", action: #selector(stopTagAt), keyEquivalent: "")
+            stopAt.target = self
+            menu.addItem(stopAt)
+        } else {
+            addInfo(menu, "No tag running")
+        }
+
+        let start = NSMenuItem(title: "Start Tag", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "Start Tag")
+        submenu.autoenablesItems = false
+        let recent = tags.recent
+        for choice in recent { submenu.addItem(startItem(choice, title: choice.label)) }
+        if !recent.isEmpty { submenu.addItem(.separator()) }
+        for category in tags.categories {
+            if category.details.isEmpty {
+                submenu.addItem(startItem(TagChoice(category: category.category), title: category.category))
+            } else {
+                let item = NSMenuItem(title: category.category, action: nil, keyEquivalent: "")
+                let details = NSMenu(title: category.category)
+                details.autoenablesItems = false
+                for choice in category.choices { details.addItem(startItem(choice, title: choice.name)) }
+                item.submenu = details
+                submenu.addItem(item)
+            }
+        }
+        start.submenu = submenu
+        menu.addItem(start)
+
+        let range = NSMenuItem(title: "Add a Range…", action: #selector(addTagRange), keyEquivalent: "")
+        range.target = self
+        menu.addItem(range)
+        let export = NSMenuItem(title: "Export Tags as CSV…", action: #selector(exportTags), keyEquivalent: "")
+        export.target = self
+        menu.addItem(export)
+    }
+
+    private func startItem(_ choice: TagChoice, title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: truncated(title, limit: Self.menuTitleLimit), action: #selector(startTag(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = choice
+        return item
+    }
+
+    /// The running tag and its elapsed time beside the butterfly; just the butterfly when none runs.
+    private func updateStatusTitle() {
+        guard let button = statusItem.button else { return }
+        if let title = tags.statusTitle {
+            button.title = " " + title
+            button.imagePosition = .imageLeft
+        } else {
+            button.title = ""
+            button.imagePosition = .imageOnly
+        }
+    }
+
+    /// The Automatic Activity section: what the tracker is doing, one start/pause item, the
     /// permission shortcut only while it is needed, and the owner's two ways to the data.
     private func populateTimeTracking(_ menu: NSMenu) {
-        addSectionHeader(menu, "Time Tracking")
+        addSectionHeader(menu, "Automatic Activity")
         let missingAccess = timeTracking.isEnabled && !timeTracking.hasAccessibilityAccess
         if !timeTracking.isEnabled {
             addInfo(menu, timeTracking.hasEverRun ? "Paused" : "Off")
@@ -328,6 +400,14 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
     }
     @objc private func openDashboard() { open(UserDefaults.standard.string(forKey: "dashboardURL") ?? "http://127.0.0.1") }
     @objc private func checkForUpdates() { onCheckForUpdates?() }
+    @objc private func startTag(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? TagChoice else { return }
+        tags.start(choice)
+    }
+    @objc private func stopTag() { tags.stop() }
+    @objc private func stopTagAt() { tags.stopAt() }
+    @objc private func addTagRange() { tags.addRange() }
+    @objc private func exportTags() { timeTracking.exportTagsCSV() }
     @objc private func toggleTimeTracking() { timeTracking.toggle() }
     @objc private func grantAccessibility() { timeTracking.requestAccessibilityAccess() }
     @objc private func exportActivity() { timeTracking.exportCSV() }

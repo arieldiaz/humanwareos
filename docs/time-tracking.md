@@ -6,51 +6,62 @@ Budget: 800 words. Over it, consolidate.
 
 ## Two layers
 
-**Activity** is automatic: what the Mac had in front, in spans. It needs no habit.
+**Tags** are declared: what the owner says they are doing (a project, kids, cooking), started and stopped by hand or added afterwards as a range. They are the truth about the day and the only record of time away from a screen.
 
-**Context** is declared: what the owner says they are doing (work on a project, kids, a workout), switched from a picker on the Mac, the phone and the Watch into one log. Where the two disagree, context is the truth and activity is the evidence under it. Context is a habit, so it runs as a four-week benchmark before anything is built on it.
+**Activity** is automatic: which application was in front, in spans. It is the evidence under the tags. Where the system already keeps it, as Screen Time does, that record is imported; the Mac app's own tracker is optional and adds window titles.
 
-A source that already records something is imported, never logged by hand: workouts and sleep from the phone's health store, meals from the meal log ([`ops/meals/`](ops/meals/)).
+What another source already records is imported, never logged by hand: workouts and sleep from the phone's health store, meals from the meal log ([`ops/meals/`](ops/meals/)).
+
+## Tags
+
+A tag is a category and, usually, one detail under it. Categories are an instance's own list in `categories.json`, five to seven at the top with a fixed set of details under each; the shipped list is generic, written once when missing and read whenever the menu is built. Free text goes in `note`.
+
+- One tag runs per device. Starting one ends the running one at that instant.
+- Only the owner ends a tag: now, or at an earlier time to correct a forgotten stop. Lock, sleep, quit and relaunch never end one, because tagged time is often spent away from the Mac.
+- A range is added closed: end after start, not in the future, at most 24 hours. It may overlap the running tag and other ranges, and changes no other row.
+
+On the Mac the menu starts, stops and back-fills tags, Control-Option-T opens it, and the menu bar shows the running tag with its elapsed time.
 
 ## Activity on the Mac
 
-The Mac app samples every 5 seconds: frontmost application (bundle identifier and name), the focused window's title, and seconds since the last keyboard or pointer input. A sample equal to the open span extends it; a different one closes it at that moment and opens the next. The open span's end is written at every sample, so a crash costs at most one sample and no span is left open. A gap of more than three sample intervals starts a new span instead of stretching the old one.
+The tracker samples every 5 seconds: frontmost application, the focused window's title, and seconds since the last input. An equal sample extends the open span; a different one closes it and opens the next. The span's end is written at every sample, so a crash costs at most one. A gap of more than three intervals starts a new span.
 
-Each span has one state: `active`, `idle` (no input for 3 minutes, a setting), `locked`, or `asleep`. Idle begins at the last input, not when it is noticed. A locked or sleeping Mac records no title.
+Each span has one state: `active`, `idle` (no input for 3 minutes, a setting), `locked`, or `asleep`. Idle begins at the last input. A locked or sleeping Mac records no title.
 
-Tracking is off until the owner starts it from the menu, and the same item pauses it. Window titles need the Accessibility permission, asked for when tracking starts; without it the tracker still records applications and says titles are missing.
+It is off until the owner starts it. Titles need the Accessibility permission, asked for at the first start; without it applications are still recorded.
 
 ## Privacy
 
-Nothing leaves the Mac except by the export below. An exclude list in the settings file names applications by bundle identifier; their titles are never read, and their spans keep the application and record the title as `excluded`. It ships with the common password managers. Private browsing windows are meant to be `excluded` too; see Open items.
+Nothing leaves the Mac except by the export below. An exclude list in `settings.json` names applications by bundle identifier; their titles are never read and are recorded as `excluded`. Common password managers ship excluded.
 
 ## Storage
 
-One SQLite file per Mac at `~/Library/Application Support/HumanwareOS/TimeTracking/timetracking.sqlite3`, with `settings.json` beside it, written once with the defaults and read when tracking starts. The menu opens the folder.
+One SQLite file per Mac at `~/Library/Application Support/HumanwareOS/TimeTracking/timetracking.sqlite3`, with `settings.json` and `categories.json` beside it. The menu opens the folder.
 
 `activity`: `id`, `start_ts`, `end_ts` (ISO 8601 with offset), `device`, `state`, `app_bundle_id`, `app_name`, `window_title`, `url`, `domain`.
 
-`context`: `id`, `start_ts`, `end_ts`, `device`, `category`, `detail`, `note`, `source`.
+`context` (the tags): `id`, `start_ts`, `end_ts` (empty while running), `device`, `category`, `detail`, `note`, `source` (`menu` or `range`).
 
-Durations are derived, never stored. Storage holds no aggregation; every report is computed on top. Categories are an instance's own list in an editable file, five to seven at the top with a fixed set of details under each; free text goes in `note`.
+Durations and totals are derived, never stored.
 
 ## Export
 
-The menu exports a table as CSV for a date range. A Mac may also name a folder in its settings, to which closed days are exported daily; an instance points that at a folder it already syncs to its host, which is how the data reaches a dashboard. No third-party service or account is in this path.
+The menu exports each table as CSV for the last 30 days. A dashboard is fed by the host reading these files over a path the instance already has, never a third-party service.
 
 ## Build order
 
-1. Mac activity tracker: applications, window titles, idle, lock and sleep, exclude list, start and pause, CSV export of the last 30 days. Built.
-2. Browser address and domain for the frontmost tab, private windows, and the daily export folder.
-3. Context picker on the Mac (menu bar and hotkey), then the phone and the Watch, into one log on the host.
-4. Health import on the phone: workouts and sleep.
-5. Gap view: untracked spans assigned after the fact, with rule-based suggestions.
-6. Views: a day's timeline, totals by category and application.
+1. Mac activity tracker. Built.
+2. Tags on the Mac. Built.
+3. Tags on the phone and the Watch, with every device's tags in one log on the host.
+4. Screen time import on the host: the Mac's own record, and the phone's if it can be read.
+5. Health import: workouts and sleep.
+6. Gap view: untagged spans assigned after the fact, with suggestions from activity.
+7. Views: a day's timeline and totals.
 
 ## Open items
 
-- **Private browsing windows** are not yet identified in any browser, so they are recorded like any other.
-- **Phone screen time.** Apple has no export, and its report extension cannot send usage anywhere. Since iOS 26.4 an app can read per-application usage, but installed builds are granted that only in the EU; development-signed builds are documented to work everywhere and are the next test. A Mac's record of a phone sharing Screen Time across devices is the unproven fallback.
-- **Browser addresses** need a per-browser Automation permission beyond Accessibility; unproven on a signed build.
-- **Idle reaches back one span.** Titles that changed after the last input stay `active`, at most the idle threshold per absence.
-- **On a real desktop** only the lock state has been read. Applications, titles, lock and wake changes and the menu have not run on an owner's Mac.
+- **The Mac's Screen Time record** is a private system database, not an export. On one Mac it held four weeks of per-application usage with start and end times; a system update may close it.
+- **Phone screen time.** Apple has no export, and its report extension cannot send usage anywhere. Since iOS 26.4 an app can read per-application usage, but installed builds are granted that only in the EU; development-signed builds are documented to work everywhere and are the next test. The Mac's record held no phone usage.
+- **Private browsing windows** are not identified, so the tracker records their titles like any other.
+- **Idle reaches back one span,** so up to one idle threshold per absence can stay `active`.
+- **Unproven on a real desktop:** the tag menu and its two panels, and the tracker's lock and wake changes. Its applications and titles have been recorded on an owner's Mac.

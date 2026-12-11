@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 import Sparkle
 
 /// Thin app delegate: stands up the status-item menu controller and the ⌥Space
-/// global hotkey. All UI is stock AppKit inside `StatusMenuController`.
+/// (capture) and ⌃⌥T (tags menu) global hotkeys. All UI is stock AppKit inside `StatusMenuController`.
 ///
 /// `⌥Space` behavior depends on whether the in-menu capture field can take
 /// keystrokes during menu tracking. AppKit does not deliver key events to a menu
@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: StatusMenuController!
     private var captureField: CaptureField!
     private var hotKey: HotKey?
+    private var tagHotKey: HotKey?
     private var updaterController: SPUStandardUpdaterController!
 
     /// If true, ⌥Space opens the menu and focuses the in-menu field. If false
@@ -57,6 +58,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         hotKey = HotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey)) { [weak self] in
             self?.triggerCapture()
+        }
+
+        // ⌃⌥T opens the menu, where the Tags section starts and stops tags.
+        tagHotKey = HotKey(keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(controlKey | optionKey)) { [weak self] in
+            self?.controller.openMenu()
         }
 
         if showMenuOnLaunch {

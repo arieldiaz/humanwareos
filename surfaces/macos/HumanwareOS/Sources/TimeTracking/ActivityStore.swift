@@ -5,8 +5,8 @@ public struct StoreError: Error, CustomStringConvertible {
     public let description: String
 }
 
-/// The one SQLite file per Mac. Both tables of the storage spec are created; this
-/// milestone writes only `activity`. WAL with `synchronous=FULL` keeps every
+/// The one SQLite file per Mac. Both tables of the storage spec are created: the
+/// tracker writes `activity` and the tag log (`TagLog`) writes `context`. WAL with `synchronous=FULL` keeps every
 /// committed sample across a crash or power loss, and the tracker writes the open
 /// span's end at every sample, so a crash costs at most one sample.
 ///
@@ -122,6 +122,19 @@ public final class ActivityStore {
 
     // MARK: SQLite plumbing
 
+    /// Runs `body` as one transaction: all of its writes land or none do.
+    func inTransaction<T>(_ body: () throws -> T) throws -> T {
+        try run("BEGIN IMMEDIATE")
+        do {
+            let result = try body()
+            try run("COMMIT")
+            return result
+        } catch {
+            try? run("ROLLBACK")
+            throw error
+        }
+    }
+
     /// A single text value for tests and diagnostics, such as a pragma.
     func scalar(_ sql: String) throws -> String? {
         try query(sql, [], map: { $0[0] }).first ?? nil
@@ -139,11 +152,11 @@ public final class ActivityStore {
         }
     }
 
-    private func run(_ sql: String, _ values: [Any?] = []) throws {
+    func run(_ sql: String, _ values: [Any?] = []) throws {
         _ = try query(sql, values, map: { $0 })
     }
 
-    private func query<T>(_ sql: String, _ values: [Any?], map: ([String?]) -> T) throws -> [T] {
+    func query<T>(_ sql: String, _ values: [Any?], map: ([String?]) -> T) throws -> [T] {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
             throw StoreError(description: "prepare: \(String(cString: sqlite3_errmsg(db)))")

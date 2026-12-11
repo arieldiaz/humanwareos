@@ -137,6 +137,62 @@ if let index = CommandLine.arguments.firstIndex(of: "--selftest-tracker") {
     }
 }
 
+// Self-test the manual tags: `HumanwareOS --selftest-tags` drives the real tag log and
+// store against a fresh temporary folder (never the real data location) with a clock it
+// moves by hand: start a tag, start a second (which ends the first), add a range, stop.
+// It prints the rows and exits non-zero unless exactly three exist with the expected ends.
+if CommandLine.arguments.contains("--selftest-tags") {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("humanwareos-selftest-tags-\(UUID().uuidString)", isDirectory: true)
+    do {
+        let store = try ActivityStore(directory: directory)
+        let loaded = TagCatalog.load(from: TimeTrackingLocation.categoriesURL(in: directory))
+        if let problem = loaded.problem { print("selftest-tags: \(problem)") }
+        let choices = loaded.categories.flatMap(\.choices)
+        guard let cooking = choices.first(where: { $0.label == "Health › Cooking" }),
+              let walk = choices.first(where: { $0.label == "Health › Walk" }),
+              let deepWork = choices.first(where: { $0.label == "Work › Deep work" }) else {
+            FileHandle.standardError.write("selftest-tags: FAILED — default categories lack the expected tags\n".data(using: .utf8)!)
+            exit(1)
+        }
+        let begin = Date(timeIntervalSinceNow: -2 * 3600)
+        var now = begin
+        let log = TagLog(store: store, device: "selftest", clock: { now })
+        try log.start(cooking)                                   // begin
+        now = begin.addingTimeInterval(10 * 60)
+        try log.start(walk)                                      // ends cooking at +10 min
+        now = begin.addingTimeInterval(30 * 60)
+        try log.addRange(deepWork, from: begin.addingTimeInterval(2 * 60), to: begin.addingTimeInterval(7 * 60), note: "range")
+        now = begin.addingTimeInterval(45 * 60)
+        try log.stop()                                           // ends walk at +45 min
+
+        let rows = try store.tags()
+        let when = DateFormatter()
+        when.dateFormat = "HH:mm:ss"
+        for row in rows {
+            print("row \(row.id): \(when.string(from: row.start))-\(row.end.map(when.string) ?? "running") "
+                  + "\(row.category) › \(row.detail ?? "-") [\(row.source)] note=\(row.note ?? "-")")
+        }
+        // Stored timestamps are whole seconds, so compare in whole seconds.
+        func same(_ a: Date?, _ minutes: Double) -> Bool {
+            guard let a else { return false }
+            return abs(a.timeIntervalSince(begin.addingTimeInterval(minutes * 60))) < 1
+        }
+        let running = try log.running()
+        let ok = rows.count == 3
+            && rows[0].name == "Cooking" && same(rows[0].end, 10)
+            && rows[1].name == "Walk" && same(rows[1].end, 45)
+            && rows[2].name == "Deep work" && rows[2].source == "range" && same(rows[2].end, 7)
+            && running == nil
+        print("selftest-tags: \(rows.count) row(s), \(ok ? "ends as expected" : "UNEXPECTED ENDS")")
+        try? FileManager.default.removeItem(at: directory)
+        exit(ok ? 0 : 1)
+    } catch {
+        FileHandle.standardError.write("selftest-tags: FAILED — \(error)\n".data(using: .utf8)!)
+        exit(1)
+    }
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 

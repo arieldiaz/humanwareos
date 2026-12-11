@@ -4,7 +4,7 @@ import TimeTracking
 import UniformTypeIdentifiers
 
 /// Runs the automatic activity tracker and offers what the menu needs: start and
-/// pause, the Accessibility permission, CSV export and the data folder.
+/// pause, the Accessibility permission, CSV export (activity and tags) and the data folder.
 ///
 /// Tracking is off until the owner starts it, and the choice survives a relaunch.
 /// Everything stays on this Mac; the only way data leaves is the export the owner saves.
@@ -96,6 +96,15 @@ final class TimeTrackingController {
 
     /// Saves the `activity` table for the last 30 days as CSV, to a place the owner picks.
     func exportCSV() {
+        export(name: "activity", noun: "activity") { try $0.exportActivityCSV(from: $1, to: $2) }
+    }
+
+    /// Saves the `context` table (manual tags) for the last 30 days as CSV.
+    func exportTagsCSV() {
+        export(name: "tags", noun: "tags") { try $0.exportContextCSV(from: $1, to: $2) }
+    }
+
+    private func export(name: String, noun: String, csv: (ActivityStore, Date, Date) throws -> String) {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
         let from = calendar.date(byAdding: .day, value: -(Self.exportDays - 1), to: today) ?? today
@@ -107,15 +116,15 @@ final class TimeTrackingController {
 
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.commaSeparatedText]
-        panel.nameFieldStringValue = "activity-\(day.string(from: from))-to-\(day.string(from: today)).csv"
+        panel.nameFieldStringValue = "\(name)-\(day.string(from: from))-to-\(day.string(from: today)).csv"
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let store = try ActivityStore(directory: TimeTrackingLocation.directory)
-            try store.exportActivityCSV(from: from, to: to).write(to: url, atomically: true, encoding: .utf8)
+            try csv(store, from, to).write(to: url, atomically: true, encoding: .utf8)
         } catch {
             let alert = NSAlert()
-            alert.messageText = "Could not export activity"
+            alert.messageText = "Could not export \(noun)"
             alert.informativeText = "\(error)"
             alert.runModal()
         }
