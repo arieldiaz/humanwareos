@@ -54,7 +54,7 @@ The menu exports each table as CSV for the last 30 days. A dashboard is fed by t
 2. Tags on the Mac. Built.
 3. Tags on the phone and the Watch, with every device's tags in one log on the host.
 4. Screen time import on the host: the Mac's own record, and the phone's if it can be read.
-5. Health import on the phone: workouts and sleep.
+5. Health import: workouts and sleep.
 6. Gap view: untagged spans assigned after the fact, with suggestions from activity.
 7. Views: a day's timeline and totals.
 
