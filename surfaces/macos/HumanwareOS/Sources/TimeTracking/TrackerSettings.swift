@@ -8,9 +8,11 @@ public enum TimeTrackingLocation {
     }
     public static let databaseName = "timetracking.sqlite3"
     public static let settingsName = "settings.json"
+    public static let categoriesName = "categories.json"
 
     public static func databaseURL(in directory: URL) -> URL { directory.appendingPathComponent(databaseName) }
     public static func settingsURL(in directory: URL) -> URL { directory.appendingPathComponent(settingsName) }
+    public static func categoriesURL(in directory: URL) -> URL { directory.appendingPathComponent(categoriesName) }
 }
 
 /// The owner-editable settings. The file is written once, with these defaults,
