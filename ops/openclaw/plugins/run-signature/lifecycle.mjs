@@ -33,11 +33,6 @@ export class ThreadLifecycle {
     this.runs.delete(turn.key);
     await this.settle(turn, 'act');
   }
-  // The owner asked for a status by hand during this run: the run's end leaves the root alone.
-  keep(sessionKey) {
-    const route = this.route(sessionKey);
-    for (const turn of route ? this.running(slackRouteKey(route)) : []) turn.kept = true;
-  }
   async close({route, sessionKey, accountId, retry = false, summaries}) {
     if (!route || this.excluded(route.channel)) throw new Error('close_thread needs a Slack thread outside excluded channels');
     const conversation = slackRouteKey(route);

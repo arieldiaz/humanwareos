@@ -9,18 +9,16 @@ const context = {
   assertInvocationCurrent() {},
 };
 
-test("queues an explicit bot-owned root status command", async () => {
-  const writes = [], kept = [];
+test("queues an explicit bot-owned root status command the projector holds until the next run", async () => {
+  const writes = [];
   const tool = setThreadStatusTool(context, {
     dataRoot: "/data",
     makeDir: async () => {},
     append: async (filePath, content, options) => writes.push({filePath, content, options}),
     id: () => "one",
-    onSet: sessionKey => kept.push(sessionKey),
   });
   const result = await tool.execute("call", {status: "scheduled"});
   assert.equal(result.isError, undefined);
-  assert.deepEqual(kept, [context.sessionKey], "the run that set it is told to leave the root alone at its end");
   assert.equal(writes[0].filePath, "/data/operations/slack-notion-sync/commands.jsonl");
   assert.equal(writes[0].options.mode, 0o600);
   assert.deepEqual(JSON.parse(writes[0].content), {
@@ -30,6 +28,7 @@ test("queues an explicit bot-owned root status command", async () => {
     channelId: "C123",
     messageTs: "1790050400.000001",
     status: "🗓️ Scheduled",
+    hold: true,
     requestedBy: "max",
   });
 });

@@ -47,6 +47,7 @@ const STATUS_BY_REACTION = {
   calendar: "🗓️ Scheduled",
   white_check_mark: "✅ Closed",
 };
+const RESTING_STATUSES = new Set([STATUS_BY_REACTION.raised_hand, STATUS_BY_REACTION.calendar]);
 const NON_MESSAGE_ROOT_SUBTYPES = new Set([
   "channel_archive",
   "channel_convert_to_public",
@@ -480,17 +481,24 @@ export function hasUnprocessedStatusEvents(text, state) {
   return false;
 }
 
+// A status the owner asked for (`hold`) stays until the thread's next run. The journal alone says so: a
+// resting status that a run's end or the scheduler queues behind it is never pending, and any other command,
+// a run start first of all, ends the hold.
 export function pendingStatusCommands(text, state, now = new Date()) {
   const processed = state.processedCommands ?? {};
-  const commands = [];
+  const commands = [], held = new Set();
   const source = String(text ?? "");
   const lines = source.split("\n");
   for (const [index, line] of lines.entries()) {
     if (!line.trim()) continue;
     try {
       const command = JSON.parse(line);
-      if (!command.id || processed[command.id] || !command.channelId || !command.messageTs) continue;
-      if (![...Object.values(STATUS_BY_REACTION), null].includes(command.status) || commandExpired(command, now)) continue;
+      if (!command.id || !command.channelId || !command.messageTs) continue;
+      if (![...Object.values(STATUS_BY_REACTION), null].includes(command.status)) continue;
+      const threadKey = `${command.channelId}:${command.messageTs}`;
+      if (!command.hold && held.has(threadKey) && RESTING_STATUSES.has(command.status)) continue;
+      if (command.hold) held.add(threadKey); else held.delete(threadKey);
+      if (processed[command.id] || commandExpired(command, now)) continue;
       commands.push(command);
     } catch (error) {
       if (index === lines.length - 1 && !source.endsWith("\n")) continue;
