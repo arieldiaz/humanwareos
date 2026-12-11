@@ -16,7 +16,7 @@ Liv and Max are durable identity templates with separate role, voice, authority,
 
 Both identities share an approved execution-profile catalog unless security boundaries narrow it. Profile differences are visible policy, not hidden per-agent command-line flags.
 
-A Slack thread has an in-memory lead: the agent the human last @-named alone. Only a typed @mention counts, not a plain name or Slack's "bot already posted here" signal. A message naming one agent wakes only that agent and makes it the lead; naming several wakes each once and leaves the lead; naming nobody goes to the lead, or the default when none is known. Agent-authored Slack messages are context, never triggers. A lead may ask another identity for one internal response when the human requests collaboration; that consultation does not publish independently. Restarting the control plane forgets the lead and returns the thread to the default until the human mentions another identity.
+A Slack thread has an in-memory lead: the agent the human last @-named alone. Only a typed @mention counts, not a plain name or Slack's "bot already posted here" signal. A message naming one agent wakes only that agent and makes it the lead; naming several wakes each once and leaves the lead; naming nobody goes to the lead, or the default when none is known. Agent-authored messages are context, never triggers. A lead may ask another identity for one internal response when the human requests collaboration; that consultation does not publish independently. Restarting the control plane forgets the lead and returns the thread to the default until the human mentions another identity.
 
 ## Execution profile
 
