@@ -16,7 +16,7 @@ Liv and Max are durable identity templates with separate role, voice, authority,
 
 Both identities share an approved execution-profile catalog unless security boundaries narrow it. Profile differences are visible policy, not hidden per-agent command-line flags.
 
-A Slack thread has one in-memory lead so multiple identities cannot answer the same human turn or wake each other into a loop. A deliberate human mention switches the lead; otherwise the current lead continues, or the instance default answers when no lead is known. If a message mentions multiple agents, the current lead or default answers once. Agent-authored Slack messages are context, never triggers. A lead may ask another identity for one internal response when the human requests collaboration; that consultation does not publish independently. Restarting the control plane forgets the in-memory lead and returns the thread to the configured default until the human mentions another identity.
+A Slack thread has in-memory leads: the agents the human last @-named. Only a typed @mention counts, not a plain name or Slack's "bot already posted here" signal. A message naming one agent wakes only that agent; naming several makes each a lead until the human names fewer; naming nobody goes to the current leads, or the instance default when none is known. Agent-authored Slack messages are context, never triggers. A lead may ask another identity for one internal response when the human requests collaboration; that consultation does not publish independently. Restarting the control plane forgets the leads and returns the thread to the default until the human mentions another identity.
 
 ## Execution profile
 
