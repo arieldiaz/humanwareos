@@ -118,19 +118,36 @@ public struct CaptureView: View {
         }
     }
 
+    /// Three states that never look alike. A tap shows "starting" in the same
+    /// frame, before the microphone is asked for; "recording" appears only once
+    /// audio is being saved, with a ring and tenths of a second that move from
+    /// the first frame, so there is never a still second to wonder about.
     private var recordButton: some View {
-        VStack(spacing: 12) {
+        let live = recorder.isRecording
+        return VStack(spacing: 12) {
             Button(action: toggleRecording) {
-                Image(systemName: recorder.isRecording ? "stop.fill" : "mic.fill")
-                    .font(.system(size: 48)).frame(width: 132, height: 132)
-                    .background(recorder.isRecording ? Color.red : tint, in: Circle()).foregroundStyle(.white)
+                Group {
+                    if starting && !live {
+                        ProgressView().controlSize(.large).tint(.white)
+                    } else {
+                        Image(systemName: live ? "stop.fill" : "mic.fill").font(.system(size: 48))
+                    }
+                }
+                .frame(width: 132, height: 132)
+                .background(live ? Color.red : tint.opacity(starting ? 0.5 : 1), in: Circle()).foregroundStyle(.white)
+                .overlay { if live { RecordingPulse() } }
             }
             .buttonStyle(.plain)
             .disabled(starting)
-            .accessibilityLabel(recorder.isRecording ? "Stop and save" : "Record")
+            .accessibilityLabel(live ? "Stop and save" : starting ? "Starting" : "Record")
             if let startedAt = recorder.startedAt {
                 // Elapsed time from when the microphone started, so it is right after the screen was off.
-                Text(startedAt, style: .timer).monospacedDigit().font(.title3)
+                TimelineView(.periodic(from: startedAt, by: 0.1)) { moment in
+                    Text(ElapsedClock.text(moment.date.timeIntervalSince(startedAt))).monospacedDigit().font(.title3)
+                }
+                Text("Recording. Go ahead.").font(.footnote).foregroundStyle(.red)
+            } else if starting {
+                Text("Starting the microphone…").font(.footnote).foregroundStyle(.secondary)
             } else {
                 Text("Stopping saves it on this device, then sends it.").font(.footnote).foregroundStyle(.secondary)
             }
@@ -199,6 +216,24 @@ public struct CaptureView: View {
         let note = photo.note.trimmingCharacters(in: .whitespacesAndNewlines)
         await center.capture(.file(photo.data, fileName: "Photo.jpg"), note: note.isEmpty ? nil : note,
                              mark: photo.mark, capturedAt: min(photo.takenAt, Date()))
+    }
+}
+
+/// A ring that leaves the record button about once a second while the
+/// microphone is live. With Reduce Motion on it stays still; the clock's
+/// tenths still move.
+private struct RecordingPulse: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var out = false
+
+    var body: some View {
+        Circle().stroke(Color.red, lineWidth: 4)
+            .scaleEffect(out ? 1.3 : 1).opacity(out ? 0 : 0.8)
+            .allowsHitTesting(false)
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeOut(duration: 1.1).repeatForever(autoreverses: false)) { out = true }
+            }
     }
 }
 

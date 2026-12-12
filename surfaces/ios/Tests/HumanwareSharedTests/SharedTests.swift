@@ -212,3 +212,13 @@ private func photo(exif: [CFString: Any]) throws -> Data {
     #expect(said.text == "2 eggs and toast. And a large coffee with almond milk And half the toast Done")
     #expect(DictatedText().text.isEmpty)
 }
+
+@Test func elapsedClockMovesInTenthsFromTheFirstInstant() {
+    #expect(ElapsedClock.text(0) == "0:00.0")
+    #expect(ElapsedClock.text(0.1) == "0:00.1")
+    #expect(ElapsedClock.text(0.99) == "0:00.9")
+    #expect(ElapsedClock.text(65.37) == "1:05.3")
+    #expect(ElapsedClock.text(3605.3) == "1:00:05.3")
+    #expect(ElapsedClock.text(-2) == "0:00.0")
+    #expect(ElapsedClock.text(.infinity) == "0:00.0")
+}
