@@ -1,18 +1,20 @@
-# Grok MCP bridge
+# Connect: the MCP bridge for outside apps
 
-Authenticated, stateless Streamable HTTP MCP bridge from Grok Bot into the HumanwareOS data plane. The framework owns the protocol and storage mechanics; an instance supplies the listen address, public HTTPS origin, client-specific mount path, explicit context allowlist, data-root-relative destinations, launchd services, tunnel, and secret references.
+Authenticated, stateless Streamable HTTP MCP bridge from an outside assistant app (Grok, Muse) into the HumanwareOS data plane. The framework owns the protocol and storage mechanics; an instance supplies the listen address, public HTTPS origin, launchd services, tunnel, secret references, and a list of clients. Each client is one door: its own mount path, context allowlist, data-root-relative destinations, and credentials. Every record a door writes carries that client's id as its source.
 
 The bridge exposes five tools:
 
 - `get_context` reads only configured Tier 2 projections and returns bounded content.
-- `record_turn` appends one immutable raw Grok exchange.
+- `record_turn` appends one immutable raw exchange.
 - `save_work` creates an idempotent Markdown work item.
 - `propose_memory` appends a proposal for later curation and never edits current memory.
 - `stage_artifact` creates an inert, escaped-text artifact candidate and never promotes or publishes it.
 
 Every write requires a caller-supplied `operationId`. Retrying the same input is a replay; reusing an operation ID with different input fails. Returned locations are logical `data:` references rather than host paths.
 
-The service binds only to loopback. Put a named HTTPS tunnel in front of it and expose only the configured MCP mount, OAuth endpoints, and standards-based OAuth metadata. When OAuth is configured, the bridge supports authorization code with mandatory PKCE S256, a public client, bounded redirect hosts, one-time five-minute codes, one-hour signed access tokens, and 180-day refresh tokens. The owner approves a connection with a separate high-entropy password. A stable bearer signing key of at least 32 characters also remains valid for private operational acceptance. Neither request bodies nor credentials are logged.
+The service binds only to loopback. Put a named HTTPS tunnel in front of it and expose only the configured MCP mounts, OAuth endpoints, and standards-based OAuth metadata.
+
+A client declares `oauth`, `keyEnv`, or both. With `oauth`, the bridge supports authorization code with mandatory PKCE S256, a public client, bounded redirect hosts, one-time five-minute codes, one-hour signed access tokens, and 180-day refresh tokens; the owner approves a connection with a separate high-entropy password. With `keyEnv`, the door accepts the bearer key of at least 32 characters held in that environment variable, for an app that stores an API key instead of signing in; a single `tools/call` POST needs no handshake but must send `Accept: application/json, text/event-stream`. A token or key opens only the door it was issued for. A door whose key is absent stays shut to key access while the other doors serve, and loopback `/health` reports which credentials each door has. The signing key of at least 32 characters also opens every door for private operational acceptance. Neither request bodies nor credentials are logged.
 
 Run its tests with:
 

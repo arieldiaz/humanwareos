@@ -8,7 +8,7 @@ import { toNodeHandler, hostHeaderValidation, originValidation } from "@modelcon
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
-import { GrokBridge, validateConfig } from "./bridge.mjs";
+import { Bridge, validateConfig } from "./bridge.mjs";
 
 const RUNTIME_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const DEFAULT_CONFIG = resolve(RUNTIME_ROOT, "config/services/grok-mcp.json");
@@ -36,8 +36,9 @@ function tool(handler) {
 }
 
 export function buildMcpServer(bridge) {
+  const { label } = bridge.client;
   const server = new McpServer(
-    { name: "humanware-grok-bridge", version: "0.1.0" },
+    { name: "humanware-connect", version: "0.2.0" },
     { instructions: "Use only the smallest context needed. Writes are append-only or staged, idempotent by operationId, and never edit current memory or publish artifacts." },
   );
 
@@ -54,7 +55,7 @@ export function buildMcpServer(bridge) {
   server.registerTool(
     "record_turn",
     {
-      description: "Append one substantive Grok exchange to raw Humanware evidence. Call after a durable decision or meaningful work result, not pleasantries. Reuse operationId on retry.",
+      description: `Append one substantive ${label} exchange to raw Humanware evidence. Call after a durable decision or meaningful work result, not pleasantries. Reuse operationId on retry.`,
       inputSchema: z.object({
         operationId: IDENTIFIER,
         conversationId: CONVERSATION,
@@ -70,7 +71,7 @@ export function buildMcpServer(bridge) {
   server.registerTool(
     "save_work",
     {
-      description: "Save a durable draft or result in the Grok integration workspace. This does not promote it to memory or publish it.",
+      description: `Save a durable draft or result in the ${label} integration workspace. This does not promote it to memory or publish it.`,
       inputSchema: z.object({
         operationId: IDENTIFIER,
         conversationId: CONVERSATION,
@@ -143,26 +144,39 @@ function verifySignedToken(value, signingKey, type) {
   if (!secureEqual(signature, expected)) return false;
   try {
     const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return claims.typ === type && claims.aud === "humanware-grok-mcp" && Number.isInteger(claims.exp) && claims.exp > Math.floor(Date.now() / 1000) ? claims : false;
+    return claims.typ === type && typeof claims.aud === "string" && Number.isInteger(claims.exp) && claims.exp > Math.floor(Date.now() / 1000) ? claims : false;
   } catch {
     return false;
   }
 }
 
-function authorized(req, staticToken) {
+// A token is issued for one door and is refused at every other.
+function audience(client) {
+  return `humanware-mcp:${client.id}`;
+}
+
+// The signing key opens every door for private acceptance; a door's own key and
+// the access tokens issued for it open only that door.
+function authorized(req, signingKey, door) {
   const header = Array.isArray(req.headers.authorization) ? req.headers.authorization[0] : req.headers.authorization;
   if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
   const value = header.slice(7);
-  return secureEqual(value, staticToken) || Boolean(verifySignedToken(value, staticToken, "access"));
+  if (secureEqual(value, signingKey) || (door.key && secureEqual(value, door.key))) return true;
+  const claims = verifySignedToken(value, signingKey, "access");
+  return Boolean(claims) && claims.aud === audience(door.client);
+}
+
+function usableKey(value, signingKey) {
+  return typeof value === "string" && value.length >= 32 && value !== signingKey ? value : null;
 }
 
 function html(value) {
   return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
-function formPage(params, error = "") {
+function formPage(params, label, error = "") {
   const hidden = [...params.entries()].map(([key, value]) => `<input type="hidden" name="${html(key)}" value="${html(value)}">`).join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize Humanware</title><style>body{font:16px/1.5 system-ui;background:#f5f5f3;color:#171715;margin:0}.card{max-width:440px;margin:10vh auto;padding:32px;background:white;border-radius:18px;box-shadow:0 12px 42px #0002}h1{margin-top:0}label{display:block;font-weight:650;margin:22px 0 8px}input[type=password]{box-sizing:border-box;width:100%;padding:12px;border:1px solid #aaa;border-radius:9px;font:inherit}button{margin-top:20px;padding:12px 18px;border:0;border-radius:9px;background:#171715;color:white;font-weight:650}.error{color:#a21b1b}</style></head><body><main class="card"><h1>Authorize Grok</h1><p>Allow Grok to use the bounded Humanware MCP tools.</p>${error ? `<p class="error">${html(error)}</p>` : ""}<form method="post">${hidden}<label for="password">Owner password</label><input id="password" name="password" type="password" autocomplete="current-password" required autofocus><button type="submit">Authorize</button></form></main></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize Humanware</title><style>body{font:16px/1.5 system-ui;background:#f5f5f3;color:#171715;margin:0}.card{max-width:440px;margin:10vh auto;padding:32px;background:white;border-radius:18px;box-shadow:0 12px 42px #0002}h1{margin-top:0}label{display:block;font-weight:650;margin:22px 0 8px}input[type=password]{box-sizing:border-box;width:100%;padding:12px;border:1px solid #aaa;border-radius:9px;font:inherit}button{margin-top:20px;padding:12px 18px;border:0;border-radius:9px;background:#171715;color:white;font-weight:650}.error{color:#a21b1b}</style></head><body><main class="card"><h1>Authorize ${html(label)}</h1><p>Allow ${html(label)} to use the bounded Humanware MCP tools.</p>${error ? `<p class="error">${html(error)}</p>` : ""}<form method="post">${hidden}<label for="password">Owner password</label><input id="password" name="password" type="password" autocomplete="current-password" required autofocus><button type="submit">Authorize</button></form></main></body></html>`;
 }
 
 function text(res, status, body, headers = {}) {
@@ -192,10 +206,10 @@ function redirectAllowed(raw, allowedHosts) {
   }
 }
 
-function validateAuthorization(params, oauth) {
+function validateAuthorization(params, oauth, client) {
   const scope = (params.get("scope") || oauth.scopes.join(" ")).split(/\s+/).filter(Boolean);
-  if (params.get("response_type") !== "code" || params.get("client_id") !== oauth.clientId) throw new Error("unsupported OAuth client or response type");
-  if (!redirectAllowed(params.get("redirect_uri"), oauth.allowedRedirectHosts)) throw new Error("redirect_uri is not allowed");
+  if (params.get("response_type") !== "code" || !client) throw new Error("unsupported OAuth client or response type");
+  if (!redirectAllowed(params.get("redirect_uri"), client.oauth.allowedRedirectHosts)) throw new Error("redirect_uri is not allowed");
   if (!params.get("state")) throw new Error("state is required");
   if (params.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(params.get("code_challenge") ?? "")) throw new Error("PKCE S256 is required");
   if (scope.some((item) => !oauth.scopes.includes(item))) throw new Error("unsupported scope");
@@ -213,125 +227,143 @@ function json(res, status, body, headers = {}) {
   res.end(content);
 }
 
-export function createBridgeHttpServer({ config, dataRoot, token, ownerPassword }) {
+export function createBridgeHttpServer({ config, dataRoot, token, ownerPassword, keys = {} }) {
   validateConfig(config);
   if (!dataRoot || !resolve(dataRoot).startsWith("/")) throw new Error("HUMANWARE_DATA_ROOT must be absolute");
   if (!token || token.length < 32) throw new Error("GROK_MCP_TOKEN must contain at least 32 characters");
-  if (config.oauth && (!ownerPassword || ownerPassword.length < 16)) throw new Error("GROK_MCP_OWNER_PASSWORD must contain at least 16 characters");
-  const bridge = new GrokBridge({ config, dataRoot });
-  const handler = createMcpHandler(() => buildMcpServer(bridge));
-  const nodeHandler = toNodeHandler(handler, { maxRequestBodySize: MAX_REQUEST_BYTES });
+  const oauth = config.oauth;
+  const oauthClients = config.clients.filter((client) => client.oauth);
+  if (oauthClients.length && (!ownerPassword || ownerPassword.length < 16)) throw new Error("GROK_MCP_OWNER_PASSWORD must contain at least 16 characters");
+  const doors = new Map();
+  for (const client of config.clients) {
+    const bridge = new Bridge({ client, dataRoot });
+    const handler = createMcpHandler(() => buildMcpServer(bridge));
+    const key = usableKey(keys[client.id], token);
+    // A missing key closes that door's key access and leaves the other doors serving.
+    if (client.keyEnv && !key) console.error(`grok-mcp: ${client.keyEnv} is missing or too short; key access to ${client.mountPath} is closed`);
+    doors.set(client.mountPath, { client, bridge, handler, key, nodeHandler: toNodeHandler(handler, { maxRequestBodySize: MAX_REQUEST_BYTES }) });
+  }
   const publicHost = new URL(config.publicOrigin).hostname;
   const validateHost = hostHeaderValidation([publicHost, "localhost", "127.0.0.1", "[::1]"]);
   const validateOrigin = originValidation([publicHost, "localhost", "127.0.0.1", "[::1]"]);
   const codes = new Map();
-  const oauth = config.oauth;
   const issuer = config.publicOrigin.replace(/\/$/, "");
-  const authorizationEndpoint = oauth ? `${issuer}${oauth.authorizePath}` : null;
-  const tokenEndpoint = oauth ? `${issuer}${oauth.tokenPath}` : null;
-  const protectedMetadataPath = `/.well-known/oauth-protected-resource${config.mountPath}`;
-  const protectedMetadataPaths = new Set(["/.well-known/oauth-protected-resource", protectedMetadataPath]);
+  const protectedMetadataPath = (client) => `/.well-known/oauth-protected-resource${client.mountPath}`;
+  // The bare path answers for the first OAuth client, for apps that do not append the mount.
+  const protectedMetadata = new Map(oauthClients.map((client) => [protectedMetadataPath(client), client]));
+  if (oauthClients.length) protectedMetadata.set("/.well-known/oauth-protected-resource", oauthClients[0]);
+  const oauthClient = (clientId) => oauthClients.find((client) => client.oauth.clientId === clientId);
 
   const server = createServer(async (req, res) => {
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
     if (path === "/health" && req.method === "GET") {
       try {
-        json(res, 200, await bridge.health());
+        for (const door of doors.values()) await door.bridge.health();
+        json(res, 200, { status: "ok", doors: Object.fromEntries([...doors.values()].map((door) => [door.client.id, { oauth: Boolean(door.client.oauth), key: Boolean(door.key) }])) });
       } catch {
         json(res, 503, { status: "unavailable" });
       }
       return;
     }
     if (!validateHost(req, res)) return;
-    if (oauth && ["/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"].includes(path) && req.method === "GET") {
-      json(res, 200, { issuer, authorization_endpoint: authorizationEndpoint, token_endpoint: tokenEndpoint, response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: oauth.scopes });
+    if (oauthClients.length && ["/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"].includes(path) && req.method === "GET") {
+      json(res, 200, { issuer, authorization_endpoint: `${issuer}${oauth.authorizePath}`, token_endpoint: `${issuer}${oauth.tokenPath}`, response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: oauth.scopes });
       return;
     }
-    if (oauth && protectedMetadataPaths.has(path) && req.method === "GET") {
-      json(res, 200, { resource: `${issuer}${config.mountPath}`, authorization_servers: [issuer], scopes_supported: oauth.scopes, bearer_methods_supported: ["header"] });
+    if (protectedMetadata.has(path) && req.method === "GET") {
+      json(res, 200, { resource: `${issuer}${protectedMetadata.get(path).mountPath}`, authorization_servers: [issuer], scopes_supported: oauth.scopes, bearer_methods_supported: ["header"] });
       return;
     }
-    if (oauth && path === oauth.authorizePath && req.method === "GET") {
+    if (oauthClients.length && path === oauth.authorizePath && req.method === "GET") {
       const params = new URL(req.url ?? oauth.authorizePath, "http://localhost").searchParams;
+      const client = oauthClient(params.get("client_id"));
       try {
-        validateAuthorization(params, oauth);
-        text(res, 200, formPage(params));
+        validateAuthorization(params, oauth, client);
+        text(res, 200, formPage(params, client.label));
       } catch (error) {
-        text(res, 400, formPage(params, error instanceof Error ? error.message : "invalid authorization request"));
+        text(res, 400, formPage(params, client?.label ?? "this app", error instanceof Error ? error.message : "invalid authorization request"));
       }
       return;
     }
-    if (oauth && path === oauth.authorizePath && req.method === "POST") {
+    if (oauthClients.length && path === oauth.authorizePath && req.method === "POST") {
       try {
         const params = await readForm(req);
-        const scope = validateAuthorization(params, oauth);
+        const client = oauthClient(params.get("client_id"));
+        const scope = validateAuthorization(params, oauth, client);
         if (!secureEqual(params.get("password") ?? "", ownerPassword)) {
           params.delete("password");
-          text(res, 401, formPage(params, "Incorrect owner password"));
+          text(res, 401, formPage(params, client.label, "Incorrect owner password"));
           return;
         }
         const code = randomBytes(32).toString("base64url");
-        codes.set(code, { clientId: oauth.clientId, redirectUri: params.get("redirect_uri"), codeChallenge: params.get("code_challenge"), scope, expires: Date.now() + 300_000 });
+        codes.set(code, { client, redirectUri: params.get("redirect_uri"), codeChallenge: params.get("code_challenge"), scope, expires: Date.now() + 300_000 });
         const callback = new URL(params.get("redirect_uri"));
         callback.searchParams.set("code", code);
         callback.searchParams.set("state", params.get("state"));
         res.writeHead(302, { "Cache-Control": "no-store", Location: callback.toString() });
         res.end();
       } catch (error) {
-        text(res, 400, formPage(new URLSearchParams(), error instanceof Error ? error.message : "authorization failed"));
+        text(res, 400, formPage(new URLSearchParams(), "this app", error instanceof Error ? error.message : "authorization failed"));
       }
       return;
     }
-    if (oauth && path === oauth.tokenPath && req.method === "POST") {
+    if (oauthClients.length && path === oauth.tokenPath && req.method === "POST") {
       try {
         const params = await readForm(req);
         const requestedClientId = params.get("client_id");
-        if (requestedClientId && requestedClientId !== oauth.clientId) throw new Error("invalid_client");
+        if (requestedClientId && !oauthClient(requestedClientId)) throw new Error("invalid_client");
         const now = Math.floor(Date.now() / 1000);
+        let client;
         let scope;
         if (params.get("grant_type") === "authorization_code") {
           const codeValue = params.get("code");
           const entry = codes.get(codeValue);
           codes.delete(codeValue);
-          if (!entry || entry.clientId !== oauth.clientId || entry.expires < Date.now() || entry.redirectUri !== params.get("redirect_uri")) throw new Error("invalid_grant");
+          if (!entry || entry.expires < Date.now() || entry.redirectUri !== params.get("redirect_uri")) throw new Error("invalid_grant");
           const verifier = params.get("code_verifier") ?? "";
           const challenge = createHash("sha256").update(verifier).digest("base64url");
           if (!secureEqual(challenge, entry.codeChallenge)) throw new Error("invalid_grant");
+          client = entry.client;
           scope = entry.scope;
         } else if (params.get("grant_type") === "refresh_token") {
           const claims = verifySignedToken(params.get("refresh_token"), token, "refresh");
-          if (!claims) throw new Error("invalid_grant");
+          client = claims && oauthClients.find((candidate) => audience(candidate) === claims.aud);
+          if (!client) throw new Error("invalid_grant");
           scope = claims.scope;
         } else {
           throw new Error("unsupported_grant_type");
         }
-        const accessToken = signedToken({ typ: "access", aud: "humanware-grok-mcp", scope, exp: now + 3600 }, token);
-        const refreshToken = signedToken({ typ: "refresh", aud: "humanware-grok-mcp", scope, exp: now + 15_552_000 }, token);
+        if (requestedClientId && requestedClientId !== client.oauth.clientId) throw new Error("invalid_grant");
+        const accessToken = signedToken({ typ: "access", aud: audience(client), scope, exp: now + 3600 }, token);
+        const refreshToken = signedToken({ typ: "refresh", aud: audience(client), scope, exp: now + 15_552_000 }, token);
         json(res, 200, { access_token: accessToken, token_type: "Bearer", expires_in: 3600, refresh_token: refreshToken, scope: scope.join(" ") });
       } catch (error) {
         json(res, 400, { error: error instanceof Error ? error.message : "invalid_request" });
       }
       return;
     }
-    if (path !== config.mountPath) {
+    const door = doors.get(path);
+    if (!door) {
       json(res, 404, { error: "not found" });
       return;
     }
     if (!validateOrigin(req, res)) return;
-    if (!authorized(req, token)) {
-      const metadata = oauth ? `, resource_metadata="${issuer}${protectedMetadataPath}"` : "";
-      json(res, 401, { error: "unauthorized" }, { "WWW-Authenticate": `Bearer realm="humanware-grok-mcp"${metadata}` });
+    if (!authorized(req, token, door)) {
+      const metadata = door.client.oauth ? `, resource_metadata="${issuer}${protectedMetadataPath(door.client)}"` : "";
+      json(res, 401, { error: "unauthorized" }, { "WWW-Authenticate": `Bearer realm="humanware-mcp"${metadata}` });
       return;
     }
     try {
-      await nodeHandler(req, res);
+      await door.nodeHandler(req, res);
     } catch (error) {
       console.error(`grok-mcp request failed: ${error instanceof Error ? error.message : "unknown error"}`);
       if (!res.headersSent) json(res, 500, { error: "request failed" });
       else res.end();
     }
   });
-  server.on("close", () => void handler.close());
+  server.on("close", () => {
+    for (const door of doors.values()) void door.handler.close();
+  });
   return server;
 }
 
@@ -341,7 +373,8 @@ export async function loadRuntime() {
   const dataRoot = process.env.HUMANWARE_DATA_ROOT;
   const token = process.env.GROK_MCP_TOKEN;
   const ownerPassword = process.env.GROK_MCP_OWNER_PASSWORD;
-  return { config, dataRoot, token, ownerPassword };
+  const keys = Object.fromEntries(config.clients.filter((client) => client.keyEnv).map((client) => [client.id, process.env[client.keyEnv]]));
+  return { config, dataRoot, token, ownerPassword, keys };
 }
 
 if (process.argv[1] && await realpath(process.argv[1]) === fileURLToPath(import.meta.url)) {

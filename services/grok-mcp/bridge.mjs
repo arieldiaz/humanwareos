@@ -7,9 +7,14 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 export class OperationConflictError extends Error {}
 
+const MOUNT = /^\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const ENV_NAME = /^[A-Z][A-Z0-9_]{2,63}$/;
+const RESERVED_ENV = new Set(["GROK_MCP_TOKEN", "GROK_MCP_OWNER_PASSWORD"]);
+const ROOTS = ["turnRoot", "workRoot", "memoryProposalRoot", "artifactStageRoot"];
+
 export function validateConfig(config) {
-  if (config?.schemaVersion !== 1 || config?.id !== "grok-mcp") {
-    throw new Error("grok-mcp config must have schemaVersion 1 and id grok-mcp");
+  if (config?.schemaVersion !== 2 || config?.id !== "grok-mcp") {
+    throw new Error("grok-mcp config must have schemaVersion 2 and id grok-mcp");
   }
   if (!/^127\.0\.0\.1:\d{1,5}$/.test(config.listen ?? "")) {
     throw new Error("grok-mcp listen must be a 127.0.0.1 host and port");
@@ -18,49 +23,76 @@ export function validateConfig(config) {
   if (origin.protocol !== "https:" || origin.pathname !== "/") {
     throw new Error("grok-mcp publicOrigin must be an HTTPS origin");
   }
-  if (typeof config.mountPath !== "string" || !/^\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(config.mountPath)) {
-    throw new Error("grok-mcp mountPath must be a single absolute URL slug");
-  }
   if (config.oauth !== undefined) {
     if (typeof config.oauth !== "object" || config.oauth === null) {
       throw new Error("grok-mcp oauth must be an object");
-    }
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$/.test(config.oauth.clientId ?? "")) {
-      throw new Error("grok-mcp oauth clientId is invalid");
     }
     for (const field of ["authorizePath", "tokenPath"]) {
       if (typeof config.oauth[field] !== "string" || !/^\/oauth\/[a-z0-9-]+$/.test(config.oauth[field])) {
         throw new Error(`grok-mcp oauth ${field} must be an /oauth path`);
       }
     }
-    if (config.oauth.authorizePath === config.oauth.tokenPath || config.oauth.authorizePath === config.mountPath || config.oauth.tokenPath === config.mountPath) {
+    if (config.oauth.authorizePath === config.oauth.tokenPath) {
       throw new Error("grok-mcp oauth paths must be distinct");
-    }
-    if (!Array.isArray(config.oauth.allowedRedirectHosts) || config.oauth.allowedRedirectHosts.length === 0 ||
-        config.oauth.allowedRedirectHosts.some((host) => typeof host !== "string" || !/^[a-z0-9.-]+$/.test(host))) {
-      throw new Error("grok-mcp oauth allowedRedirectHosts must contain DNS hostnames");
     }
     if (!Array.isArray(config.oauth.scopes) || config.oauth.scopes.length === 0 ||
         config.oauth.scopes.some((scope) => typeof scope !== "string" || !/^[a-z][a-z0-9:_-]{0,63}$/.test(scope))) {
       throw new Error("grok-mcp oauth scopes are invalid");
     }
   }
-  if (!Array.isArray(config.contextFiles) || config.contextFiles.length === 0) {
-    throw new Error("grok-mcp requires at least one context file");
+  if (!Array.isArray(config.clients) || config.clients.length === 0) {
+    throw new Error("grok-mcp requires at least one client");
   }
-  const ids = new Set();
-  for (const entry of config.contextFiles) {
-    if (!SLUG.test(entry.id ?? "") || ids.has(entry.id)) {
-      throw new Error(`invalid or duplicate context id: ${entry.id}`);
+  const seen = { id: new Set(), mountPath: new Set(), clientId: new Set(), keyEnv: new Set() };
+  const unique = (kind, value) => {
+    if (seen[kind].has(value)) throw new Error(`duplicate client ${kind}: ${value}`);
+    seen[kind].add(value);
+  };
+  for (const client of config.clients) {
+    if (!SLUG.test(client?.id ?? "")) throw new Error(`invalid client id: ${client?.id}`);
+    unique("id", client.id);
+    if (typeof client.label !== "string" || !/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(client.label)) {
+      throw new Error(`client ${client.id} label is invalid`);
     }
-    ids.add(entry.id);
-    validateRelativePath(entry.path, `contextFiles.${entry.id}.path`);
-    if (!Number.isInteger(entry.maxBytes) || entry.maxBytes < 1 || entry.maxBytes > 262_144) {
-      throw new Error(`invalid maxBytes for context ${entry.id}`);
+    if (typeof client.mountPath !== "string" || !MOUNT.test(client.mountPath)) {
+      throw new Error(`client ${client.id} mountPath must be a single absolute URL slug`);
     }
-  }
-  for (const field of ["turnRoot", "workRoot", "memoryProposalRoot", "artifactStageRoot"]) {
-    validateRelativePath(config[field], field);
+    unique("mountPath", client.mountPath);
+    if (client.oauth === undefined && client.keyEnv === undefined) {
+      throw new Error(`client ${client.id} needs oauth or keyEnv`);
+    }
+    if (client.oauth !== undefined) {
+      if (!config.oauth) throw new Error(`client ${client.id} uses oauth but the config declares none`);
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{2,127}$/.test(client.oauth?.clientId ?? "")) {
+        throw new Error(`client ${client.id} oauth clientId is invalid`);
+      }
+      unique("clientId", client.oauth.clientId);
+      const hosts = client.oauth.allowedRedirectHosts;
+      if (!Array.isArray(hosts) || hosts.length === 0 || hosts.some((host) => typeof host !== "string" || !/^[a-z0-9.-]+$/.test(host))) {
+        throw new Error(`client ${client.id} oauth allowedRedirectHosts must contain DNS hostnames`);
+      }
+    }
+    if (client.keyEnv !== undefined) {
+      if (!ENV_NAME.test(client.keyEnv) || RESERVED_ENV.has(client.keyEnv)) {
+        throw new Error(`client ${client.id} keyEnv is invalid`);
+      }
+      unique("keyEnv", client.keyEnv);
+    }
+    if (!Array.isArray(client.contextFiles) || client.contextFiles.length === 0) {
+      throw new Error(`client ${client.id} requires at least one context file`);
+    }
+    const ids = new Set();
+    for (const entry of client.contextFiles) {
+      if (!SLUG.test(entry.id ?? "") || ids.has(entry.id)) {
+        throw new Error(`invalid or duplicate context id: ${entry.id}`);
+      }
+      ids.add(entry.id);
+      validateRelativePath(entry.path, `${client.id}.contextFiles.${entry.id}.path`);
+      if (!Number.isInteger(entry.maxBytes) || entry.maxBytes < 1 || entry.maxBytes > 262_144) {
+        throw new Error(`invalid maxBytes for context ${entry.id}`);
+      }
+    }
+    for (const field of ROOTS) validateRelativePath(client[field], `${client.id}.${field}`);
   }
   return config;
 }
@@ -152,14 +184,15 @@ function escapeHtml(value) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
-export class GrokBridge {
-  constructor({ config, dataRoot }) {
-    this.config = validateConfig(config);
+// One client's door: its read list, its destinations, and its name on every record.
+export class Bridge {
+  constructor({ client, dataRoot }) {
+    this.client = client;
     this.dataRoot = resolve(dataRoot);
   }
 
   async health() {
-    for (const entry of this.config.contextFiles) {
+    for (const entry of this.client.contextFiles) {
       const info = await stat(resolveInside(this.dataRoot, entry.path));
       if (!info.isFile()) throw new Error(`context section is not a file: ${entry.id}`);
     }
@@ -167,7 +200,7 @@ export class GrokBridge {
   }
 
   async getContext({ sections } = {}) {
-    const available = new Map(this.config.contextFiles.map((entry) => [entry.id, entry]));
+    const available = new Map(this.client.contextFiles.map((entry) => [entry.id, entry]));
     const selected = sections?.length ? sections : [...available.keys()];
     const unknown = selected.filter((id) => !available.has(id));
     if (unknown.length) throw new Error(`unknown context sections: ${unknown.join(", ")}`);
@@ -194,10 +227,10 @@ export class GrokBridge {
     const input = { operationId, conversationId, userText, assistantText, occurredAt: occurredAt ?? null };
     const key = operationKey("record_turn", operationId);
     const expected = inputDigest(input);
-    const path = resolveInside(this.dataRoot, `${this.config.turnRoot}/${key}.json`);
+    const path = resolveInside(this.dataRoot, `${this.client.turnRoot}/${key}.json`);
     const event = {
-      schema: "humanware.grok-turn.v1",
-      source: "grok-bot",
+      schema: "humanware.connect-turn.v1",
+      source: this.client.id,
       operationId,
       conversationId,
       occurredAt: recordedAt,
@@ -217,8 +250,8 @@ export class GrokBridge {
     const key = operationKey("save_work", operationId);
     const expected = inputDigest(input);
     const conversation = digest(conversationId).slice(0, 16);
-    const path = resolveInside(this.dataRoot, `${this.config.workRoot}/${conversation}/work/${key}.md`);
-    const document = `---\nsource: grok-bot\nconversation-id: ${quote(conversationId)}\noperation-id: ${quote(operationId)}\ninput-digest: ${expected}\ncreated-at: ${quote(timestamp)}\ntitle: ${quote(title)}\n---\n\n# ${title}\n\n${content.trim()}\n`;
+    const path = resolveInside(this.dataRoot, `${this.client.workRoot}/${conversation}/work/${key}.md`);
+    const document = `---\nsource: ${this.client.id}\nconversation-id: ${quote(conversationId)}\noperation-id: ${quote(operationId)}\ninput-digest: ${expected}\ncreated-at: ${quote(timestamp)}\ntitle: ${quote(title)}\n---\n\n# ${title}\n\n${content.trim()}\n`;
     const replay = await writeOnce(path, document, expected, frontmatterDigest);
     return { saved: true, replay, location: logicalPath(this.dataRoot, path) };
   }
@@ -229,11 +262,11 @@ export class GrokBridge {
     const input = { operationId, conversationId, subject, facts, sources, observedAt: observedAt ?? null };
     const key = operationKey("propose_memory", operationId);
     const expected = inputDigest(input);
-    const path = resolveInside(this.dataRoot, `${this.config.memoryProposalRoot}/grok-proposal-${key}.json`);
+    const path = resolveInside(this.dataRoot, `${this.client.memoryProposalRoot}/${this.client.id}-proposal-${key}.json`);
     const event = {
       schema: "humanware.memory-proposal.v1",
       status: "proposed",
-      source: { provider: "grok-bot", conversationId },
+      source: { provider: this.client.id, conversationId },
       operationId,
       observedAt: timestamp,
       recordedAt: new Date().toISOString(),
@@ -258,12 +291,12 @@ export class GrokBridge {
     const input = { operationId, conversationId, project, title, content, createdAt: createdAt ?? null };
     const key = operationKey("stage_artifact", operationId);
     const expected = inputDigest(input);
-    const root = resolveInside(this.dataRoot, `${this.config.artifactStageRoot}/${key}`);
+    const root = resolveInside(this.dataRoot, `${this.client.artifactStageRoot}/${key}`);
     const manifest = resolveInside(root, "manifest.json");
     const index = resolveInside(root, "index.html");
     const manifestDocument = {
-      schema: "humanware.grok-artifact-stage.v1",
-      source: "grok-bot",
+      schema: "humanware.connect-artifact-stage.v1",
+      source: this.client.id,
       conversationId,
       operationId,
       project,
