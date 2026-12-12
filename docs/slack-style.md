@@ -34,4 +34,4 @@ Channel restrictions do not authorize widening account-level access.
 
 ## Files and links
 
-Link the source-of-truth object when available. When the human requests a download, link the promoted artifact and verify its download control. Visual review follows the design contract. A requested canvas is an ephemeral preview, not a record; use its renderer rather than editing the projection by hand. Do not upload private source material merely to make a chat link convenient.
+Link the source-of-truth object when available. A link to a Slack message or thread is the workspace permalink to the exact message, built from the workspace address Slack reports, so it opens inside the Slack app; never a web-client address or a bare channel name. When the human requests a download, link the promoted artifact and verify its download control. Visual review follows the design contract. A requested canvas is an ephemeral preview, not a record; use its renderer rather than editing the projection by hand. Do not upload private source material merely to make a chat link convenient.
