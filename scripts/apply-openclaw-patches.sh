@@ -14,8 +14,11 @@ OPENCLAW_VERSION=$(
     'const fs=require("fs"),path=require("path"); process.stdout.write(JSON.parse(fs.readFileSync(path.join(process.env.OPENCLAW_PACKAGE_ROOT,"package.json"),"utf8")).version)'
 )
 
-if [ "$OPENCLAW_VERSION" != "2026.11.2" ]; then
-  echo "Unsupported OpenClaw version $OPENCLAW_VERSION; review runtime patches before activation." >&2
+# Patch file names carry the one version they are written for; any other installed version,
+# a mixed set, or no patches at all refuses activation.
+PATCH_VERSIONS=$(find "$PATCH_DIR" -maxdepth 1 -type f -name 'patch-*.mjs' ! -name '*.test.mjs' | sed -E 's#^.*/patch-([0-9]+\.[0-9]+\.[0-9]+)-[^/]*$#\1#' | LC_ALL=C sort -u)
+if [ "$PATCH_VERSIONS" != "$OPENCLAW_VERSION" ]; then
+  echo "Unsupported OpenClaw version $OPENCLAW_VERSION; runtime patches are written for $(printf '%s' "${PATCH_VERSIONS:-nothing}" | tr '\n' ' '). Review them before activation." >&2
   exit 1
 fi
 OPENCLAW_CORE_DIST="${OPENCLAW_CORE_DIST:-$OPENCLAW_PACKAGE_ROOT/dist}"

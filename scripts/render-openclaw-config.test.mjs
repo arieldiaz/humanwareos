@@ -88,7 +88,7 @@ test("merges the instance overlay over the framework base as a JSON merge patch"
   assert.equal(rendered.gateway.bind, "loopback");
   assert.deepEqual(rendered.gateway.nodes.commands.deny, ["sms.send"]);
   assert.equal(rendered.memory, undefined);
-  assert.equal(rendered.agents.defaults.compaction.mode, "safeguard");
+  assert.equal(rendered.agents.defaults.compaction.keepRecentTokens, 24000);
   assert.deepEqual(rendered.plugins.allow, ["slack"]);
   assert.deepEqual(rendered.plugins.entries.codex, {enabled: true, config: {appServer: {command: "/opt/homebrew/bin/codex"}}});
   assert.equal(rendered.plugins.entries["cursor-cli"], undefined);

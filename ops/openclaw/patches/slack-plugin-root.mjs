@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export const SUPPORTED_VERSION = "2026.11.2";
+// The one OpenClaw version the patches are written for; patch file names repeat it for the runner.
+export const SUPPORTED_VERSION = "2026.12.9";
 
 // A version match is required; directory age cannot prove which plugin is active.
 export function resolveSlackPluginDist(env = process.env) {

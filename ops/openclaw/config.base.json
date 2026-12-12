@@ -23,24 +23,14 @@
       },
       "typingMode": "instant",
       "compaction": {
-        "mode": "safeguard",
         "timeoutSeconds": 120,
         "keepRecentTokens": 24000,
-        "recentTurnsPreserve": 4,
-        "midTurnPrecheck": {
-          "enabled": true
-        },
         "postIndexSync": "async",
         "maxActiveTranscriptBytes": "20mb",
         "notifyUser": false,
         "memoryFlush": {
           "enabled": false
         }
-      },
-      "heartbeat": {
-        "every": "0m",
-        "target": "none",
-        "directPolicy": "block"
       },
       "subagents": {
         "delegationMode": "prefer",
