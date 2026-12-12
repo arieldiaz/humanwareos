@@ -8,46 +8,69 @@ import test from "node:test";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
+import { validateConfig } from "./bridge.mjs";
 import { createBridgeHttpServer } from "./server.mjs";
 
 const TOKEN = "test-token-with-at-least-thirty-two-characters";
 const OWNER_PASSWORD = "test-owner-password-with-enough-entropy";
+const MUSE_KEY = "test-muse-door-key-with-at-least-thirty-two-characters";
 
-async function fixture() {
+function doorRoots(id) {
+  return {
+    turnRoot: `evidence/sessions/raw/${id}`,
+    workRoot: `working/integrations/${id}`,
+    memoryProposalRoot: `evidence/memory/proposals/${id}`,
+    artifactStageRoot: `working/integrations/${id}/artifacts`,
+  };
+}
+
+function testConfig() {
+  const contextFiles = [
+    { id: "projects", label: "Projects", path: "current/projects/current.md", maxBytes: 1000 },
+    { id: "memory", label: "Memory", path: "current/memory/index.md", maxBytes: 1000 },
+  ];
+  return {
+    schemaVersion: 2,
+    id: "grok-mcp",
+    listen: "127.0.0.1:0",
+    publicOrigin: "https://grok-mcp.example.com",
+    oauth: { authorizePath: "/oauth/authorize", tokenPath: "/oauth/token", scopes: ["humanware"] },
+    clients: [
+      { id: "grok", label: "Grok", mountPath: "/grok", oauth: { clientId: "grok-humanware", allowedRedirectHosts: ["grok.com", "x.ai"] }, contextFiles, ...doorRoots("grok") },
+      { id: "muse", label: "Muse", mountPath: "/muse", keyEnv: "MUSE_MCP_KEY", contextFiles: [contextFiles[1]], ...doorRoots("muse") },
+    ],
+  };
+}
+
+async function fixture({ keys = { muse: MUSE_KEY } } = {}) {
   const root = await mkdtemp(join(tmpdir(), "humanware-grok-mcp-"));
   await mkdir(join(root, "current/projects"), { recursive: true });
   await mkdir(join(root, "current/memory"), { recursive: true });
   await writeFile(join(root, "current/projects/current.md"), "# Projects\n\nShip the bridge.\n");
   await writeFile(join(root, "current/memory/index.md"), "# Memory\n\nCurrent facts.\n");
-  const config = {
-    schemaVersion: 1,
-    id: "grok-mcp",
-    label: "com.example.grok-mcp",
-    enabled: true,
-    listen: "127.0.0.1:0",
-    publicOrigin: "https://grok-mcp.example.com",
-    mountPath: "/grok",
-    oauth: {
-      clientId: "grok-humanware",
-      authorizePath: "/oauth/authorize",
-      tokenPath: "/oauth/token",
-      allowedRedirectHosts: ["grok.com", "x.ai"],
-      scopes: ["humanware"],
-    },
-    contextFiles: [
-      { id: "projects", label: "Projects", path: "current/projects/current.md", maxBytes: 1000 },
-      { id: "memory", label: "Memory", path: "current/memory/index.md", maxBytes: 1000 },
-    ],
-    turnRoot: "evidence/sessions/raw/grok-bot",
-    workRoot: "working/integrations/grok-bot",
-    memoryProposalRoot: "evidence/memory/proposals/grok-bot",
-    artifactStageRoot: "working/integrations/grok-bot/artifacts",
-  };
-  const server = createBridgeHttpServer({ config, dataRoot: root, token: TOKEN, ownerPassword: OWNER_PASSWORD });
+  const config = testConfig();
+  const server = createBridgeHttpServer({ config, dataRoot: root, token: TOKEN, ownerPassword: OWNER_PASSWORD, keys });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
-  const url = new URL(`http://127.0.0.1:${address.port}${config.mountPath}`);
-  return { root, server, url, config };
+  const url = new URL(`http://127.0.0.1:${address.port}/grok`);
+  const museUrl = new URL(`http://127.0.0.1:${address.port}/muse`);
+  return { root, server, url, museUrl, config };
+}
+
+async function grokTokens(origin) {
+  const verifier = "oauth-test-verifier-with-at-least-forty-three-characters-123456";
+  const redirectUri = "https://grok.com/connectors-oauth-exchange-code/";
+  const params = new URLSearchParams({ response_type: "code", client_id: "grok-humanware", redirect_uri: redirectUri, state: "s", code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", password: OWNER_PASSWORD });
+  const approved = await fetch(`${origin}/oauth/authorize`, { method: "POST", redirect: "manual", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: params });
+  const code = new URL(approved.headers.get("location")).searchParams.get("code");
+  const exchanged = await fetch(`${origin}/oauth/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", redirect_uri: redirectUri, code, code_verifier: verifier }) });
+  return exchanged.json();
+}
+
+const INITIALIZE = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } } });
+
+function knock(url, bearer) {
+  return fetch(url, { method: "POST", headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: INITIALIZE });
 }
 
 async function connected(url, token = TOKEN) {
@@ -190,6 +213,64 @@ test("proposals do not mutate current memory and staged artifacts escape supplie
 });
 
 
+test("a door opens only to its own credentials", async (t) => {
+  const { server, url, museUrl } = await fixture();
+  t.after(() => server.close());
+  const tokens = await grokTokens(url.origin);
+
+  assert.equal((await knock(museUrl, MUSE_KEY)).status, 200);
+  assert.equal((await knock(url, MUSE_KEY)).status, 401);
+  assert.equal((await knock(url, tokens.access_token)).status, 200);
+  assert.equal((await knock(museUrl, tokens.access_token)).status, 401);
+  assert.equal((await knock(url, tokens.refresh_token)).status, 401);
+
+  const unauthenticated = await fetch(museUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: INITIALIZE });
+  assert.equal(unauthenticated.status, 401);
+  assert.doesNotMatch(unauthenticated.headers.get("www-authenticate"), /resource_metadata/);
+  assert.equal((await fetch(`${url.origin}/.well-known/oauth-protected-resource/muse`)).status, 404);
+});
+
+test("each door reads its own list and writes under its own name", async (t) => {
+  const { root, server, museUrl } = await fixture();
+  t.after(() => server.close());
+  const client = await connected(museUrl, MUSE_KEY);
+  t.after(() => client.close());
+
+  const context = await client.callTool({ name: "get_context", arguments: {} });
+  assert.deepEqual(context.structuredContent.context.map((section) => section.id), ["memory"]);
+  const refused = await client.callTool({ name: "get_context", arguments: { sections: ["projects"] } });
+  assert.equal(refused.isError, true);
+
+  const turn = await client.callTool({ name: "record_turn", arguments: { operationId: "turn-1", conversationId: "c-1", userText: "Hello.", assistantText: "Recorded." } });
+  assert.match(turn.structuredContent.location, /^data:evidence\/sessions\/raw\/muse\//);
+  assert.equal(JSON.parse(await readFile(join(root, turn.structuredContent.location.slice(5)), "utf8")).source, "muse");
+
+  const proposal = await client.callTool({ name: "propose_memory", arguments: { operationId: "memory-1", conversationId: "c-1", subject: "A fact", facts: ["It is so."] } });
+  assert.match(proposal.structuredContent.location, /^data:evidence\/memory\/proposals\/muse\/muse-proposal-/);
+  assert.equal(JSON.parse(await readFile(join(root, proposal.structuredContent.location.slice(5)), "utf8")).source.provider, "muse");
+});
+
+test("a door without its key stays shut while the others serve", async (t) => {
+  const { server, url, museUrl } = await fixture({ keys: { muse: "too-short" } });
+  t.after(() => server.close());
+  assert.equal((await knock(museUrl, "too-short")).status, 401);
+  assert.equal((await knock(url, TOKEN)).status, 200);
+  const health = await fetch(`${url.origin}/health`).then((response) => response.json());
+  assert.deepEqual(health, { status: "ok", doors: { grok: { oauth: true, key: false }, muse: { oauth: false, key: false } } });
+});
+
+test("rejects a client without credentials and a shared mount path", () => {
+  const bare = testConfig();
+  delete bare.clients[1].keyEnv;
+  assert.throws(() => validateConfig(bare), /needs oauth or keyEnv/);
+  const shared = testConfig();
+  shared.clients[1].mountPath = "/grok";
+  assert.throws(() => validateConfig(shared), /duplicate client mountPath/);
+  const reserved = testConfig();
+  reserved.clients[1].keyEnv = "GROK_MCP_TOKEN";
+  assert.throws(() => validateConfig(reserved), /keyEnv is invalid/);
+});
+
 test("CLI starts through a stable runtime symlink", { timeout: 10000 }, async (t) => {
   const { root, server, config } = await fixture();
   t.after(() => server.close());
@@ -199,7 +280,7 @@ test("CLI starts through a stable runtime symlink", { timeout: 10000 }, async (t
   await symlink(new URL("./server.mjs", import.meta.url), entry);
   const child = spawn(process.execPath, [entry], { env: { ...process.env,
     GROK_MCP_CONFIG_PATH: configPath, HUMANWARE_DATA_ROOT: root,
-    GROK_MCP_TOKEN: TOKEN, GROK_MCP_OWNER_PASSWORD: OWNER_PASSWORD,
+    GROK_MCP_TOKEN: TOKEN, GROK_MCP_OWNER_PASSWORD: OWNER_PASSWORD, MUSE_MCP_KEY: MUSE_KEY,
   }, stdio: ["ignore", "ignore", "pipe"] });
   t.after(() => child.kill());
   await new Promise((resolve, reject) => {
