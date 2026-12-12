@@ -14,8 +14,8 @@ if (matches.length !== 1) throw new Error(`Expected one Slack monitor bundle, fo
 const file = path.join(bundles, matches[0]);
 let source = fs.readFileSync(file, "utf8");
 
-const before = `\t\t\tconst item = event.item;\n\t\t\tif (!item || item.type !== "message") return;\n\t\t\tif (runtimeContext.reactionMode === "off") return;`;
-const after = `\t\t\tconst item = event.item;\n\t\t\tif (!item || item.type !== "message") return;\n\t\t\tconst humanStatusBridge = globalThis[Symbol.for("humanware.slackReactionEvent")];\n\t\t\tif (typeof humanStatusBridge === "function" && await humanStatusBridge({ event, action, eventScope, eventId })) {\n\t\t\t\ttrackEvent?.();\n\t\t\t\treturn;\n\t\t\t}\n\t\t\tif (runtimeContext.reactionMode === "off") return;`;
+const before = `\t\t\t\tconst item = event.item;\n\t\t\t\tif (!item || item.type !== "message") return;\n\t\t\t\tif (runtimeContext.reactionMode === "off") return;`;
+const after = `\t\t\t\tconst item = event.item;\n\t\t\t\tif (!item || item.type !== "message") return;\n\t\t\t\tconst humanStatusBridge = globalThis[Symbol.for("humanware.slackReactionEvent")];\n\t\t\t\tif (typeof humanStatusBridge === "function" && await humanStatusBridge({ event, action, eventScope, eventId })) {\n\t\t\t\t\ttrackEvent?.();\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif (runtimeContext.reactionMode === "off") return;`;
 
 if (source.includes(after)) {
   console.log(JSON.stringify({slackHumanStatusEvents: "already patched"}));
