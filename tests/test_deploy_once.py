@@ -87,7 +87,7 @@ class ApprovalTests(unittest.TestCase):
         args = SimpleNamespace(agent='agent-a', channel='C1', thread='1.2')
         completed = subprocess.CompletedProcess([], 0, '{"job":{"id":"wake-1"}}', '')
         with mock.patch.object(once.subprocess, 'run', return_value=completed) as run:
-            self.assertEqual(once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS', None), 'wake-1')
+            self.assertEqual(once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS', None, 'node status.mjs /data'), 'wake-1')
         command = run.call_args.args[0]
         self.assertEqual(command[command.index('--agent') + 1], 'agent-a')
         self.assertEqual(command[command.index('--to') + 1], 'channel:C-OPS')
@@ -98,8 +98,8 @@ class ApprovalTests(unittest.TestCase):
         args = SimpleNamespace(agent='agent-a', channel='C1', thread='42')
         completed = subprocess.CompletedProcess([], 0, '{"job":{"id":"wake-1"}}', '')
         with mock.patch.object(once.subprocess, 'run', return_value=completed) as run:
-            once.schedule_wake(args, 'approval-1', '/reports/job', 'C1', None)
-            once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS', None)
+            once.schedule_wake(args, 'approval-1', '/reports/job', 'C1', None, 'node status.mjs /data')
+            once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS', None, 'node status.mjs /data')
         same, other = (call.args[0] for call in run.call_args_list)
         self.assertEqual(same[same.index('--thread-id') + 1], '42')
         self.assertNotIn('--thread-id', other)
@@ -110,7 +110,7 @@ class ApprovalTests(unittest.TestCase):
 
         def prompt(changes):
             with mock.patch.object(once.subprocess, 'run', return_value=completed) as run:
-                once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS', changes)
+                once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS', changes, 'node status.mjs /data')
             command = run.call_args.args[0]
             return command[command.index('--message') + 1]
 
@@ -118,6 +118,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn('"Meals: log by voice (#1)"; "Fix the footer (#2)"', named)
         self.assertIn('plain language', named)
         self.assertIn('leave out IDs', named)
+        self.assertIn('run `node status.mjs /data C-OPS <root ts> closed agent-a` when the owner has nothing to do', named)
         self.assertIn('could not be read', prompt(None))
         self.assertIn('no merged changes', prompt([]))
 
@@ -161,7 +162,7 @@ class ApprovalTests(unittest.TestCase):
             args = SimpleNamespace(framework='/framework', instance=directory, agent='agent-a', channel='C1',
                                    openclaw_version=None)
             (Path(directory) / 'humanware.instance.json').write_text(json.dumps(
-                {'id': 'example-os', 'agents': ['agent-a'], 'paths': {'dataRoot': directory}}))
+                {'id': 'example-os', 'agents': ['agent-a'], 'paths': {'dataRoot': directory, 'runtimeRoot': directory}}))
             approval = Path(directory) / 'approval.json'
             approval.write_text('{}')
             with mock.patch.object(once, 'write_approval', return_value=approval), \

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -147,7 +148,7 @@ def merged_changes(framework, instance, manifest):
         return None
 
 
-def schedule_wake(args, approval_id, report, channel, changes):
+def schedule_wake(args, approval_id, report, channel, changes, root_status):
     if changes is None:
         carried = 'What it changes could not be read at launch; say so instead of guessing. '
     elif changes:
@@ -168,6 +169,8 @@ def schedule_wake(args, approval_id, report, channel, changes):
         'the report directory; do not guess a cause or promise follow-up. '
         'When the deploy reported plugin replacement as pending, run `openclaw gateway call config.get --json` and '
         'say whether it has now been applied (appliedConfigHash equals configRevisionHash). '
+        f'Then set the root status with the ts the root post returned: run `{root_status} {channel} <root ts> closed {args.agent}` '
+        'when the owner has nothing to do, or the same with `act` in place of `closed` when they do. '
         'Answer NO_REPLY so nothing else is posted. '
         'Do not start, retry, or restart anything. If the deploy is still running, schedule one new check 15 minutes later '
         'to the same channel with these same instructions before ending.'
@@ -199,13 +202,17 @@ def launch(args):
     manifest = load_manifest(instance)
     if args.agent not in manifest.get('agents', []):
         raise ValueError(f"--agent must be one of the instance agents: {', '.join(manifest.get('agents', []))}")
+    # A scheduled check has no thread of its own, so it queues the root's status through the runtime's script.
+    root_status = shlex.join(['node', str(Path(manifest['paths']['runtimeRoot'])
+                                          / 'current/framework/ops/channels/slack-root-status.mjs'),
+                              manifest['paths']['dataRoot']])
     approval = write_approval(manifest, args)
     label = PREFIX + uuid.uuid4().hex
     report = Path(manifest['paths']['dataRoot']) / 'generated/reports/cutover-jobs' / label
     wake = None
     try:
         wake = schedule_wake(args, approval.stem, report, report_channel(instance, manifest, args.channel),
-                             merged_changes(args.framework, instance, manifest))
+                             merged_changes(args.framework, instance, manifest), root_status)
         result = submit(args.framework, instance, approval, args.openclaw_version, label)
     except Exception as error:
         if wake:
