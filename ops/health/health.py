@@ -67,6 +67,14 @@ class Duplicate(HealthError):
         self.existing = existing
 
 
+class Unchanged(HealthError):
+    """A revision restates the standing entry exactly, so no evidence line is needed."""
+
+    def __init__(self, existing: dict):
+        super().__init__(f"{existing['id']} already has those values")
+        self.existing = existing
+
+
 def data_root() -> Path:
     root = os.environ.get("HUMANWARE_DATA_ROOT")
     if not root:
@@ -312,9 +320,10 @@ class Log:
             raise Duplicate(existing)
         return self._write("logged", self._new_id(body), body)
 
-    def revise(self, entry_id: str, raw) -> dict:
+    def revise(self, entry_id: str, raw, source: str | None = None) -> dict:
         before = self.entries.get(entry_id)
-        if not before:
+        # A caller limited to one source (--source) cannot tell another source's entry from a missing one.
+        if not before or (source and before["source"] != source):
             raise HealthError(f"no entry {entry_id}")
         if not isinstance(raw, dict):
             raise HealthError("the event must be a JSON object")
@@ -330,6 +339,9 @@ class Log:
         existing = self.key(body["source"], body["externalId"], ignoring=entry_id)
         if existing:
             raise Duplicate(existing)
+        fields = ("occurredAt", "day", "domain", "type", "source", "externalId", "payload", "privacy", "note")
+        if all(before[field] == body[field] for field in fields):
+            raise Unchanged(before)
         return self._write("revised", entry_id, body)
 
     def remove(self, entry_id: str) -> dict:
@@ -600,6 +612,7 @@ def main(argv: list[str] | None = None, stdin=sys.stdin, stdout=sys.stdout, now:
     commands.add_parser("add", help="log an event read as JSON from standard input; a repeated source and externalId is a no-op")
     revise = commands.add_parser("revise", help="restate fields of an entry with JSON from standard input")
     revise.add_argument("id")
+    revise.add_argument("--source", help="only revise an entry this source wrote; any other id is refused as missing")
     commands.add_parser("remove", help="remove an entry").add_argument("id")
     day = commands.add_parser("day", help="a day's entries and what they add up to")
     day.add_argument("day", nargs="?")
@@ -644,12 +657,16 @@ def main(argv: list[str] | None = None, stdin=sys.stdin, stdout=sys.stdout, now:
             with Log(root, need_zone(), moment) as log:
                 unreadable = log.unreadable
                 try:
-                    record = log.add(raw) if args.command == "add" else log.revise(args.id, raw) if args.command == "revise" else log.remove(args.id)
+                    record = log.add(raw) if args.command == "add" else log.revise(args.id, raw, args.source) if args.command == "revise" else log.remove(args.id)
                     result = {"status": {"add": "created", "revise": "revised", "remove": "removed"}[args.command], "entry": record}
                 except Duplicate as duplicate:
                     if args.command != "add":
                         raise
                     result = {"status": "exists", "entry": duplicate.existing}
+                except Unchanged as unchanged:
+                    if args.command != "revise":
+                        raise
+                    result = {"status": "exists", "entry": unchanged.existing}
         elif args.command == "day":
             entries, unreadable = standing(root, args.include_private)
             result = day_summary(entries, parse_day(args.day, need_zone(), moment))

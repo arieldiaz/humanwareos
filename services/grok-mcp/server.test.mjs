@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,13 +42,14 @@ function testConfig() {
   };
 }
 
-async function fixture({ keys = { muse: MUSE_KEY } } = {}) {
+async function fixture({ keys = { muse: MUSE_KEY }, healthLog } = {}) {
   const root = await mkdtemp(join(tmpdir(), "humanware-grok-mcp-"));
   await mkdir(join(root, "current/projects"), { recursive: true });
   await mkdir(join(root, "current/memory"), { recursive: true });
   await writeFile(join(root, "current/projects/current.md"), "# Projects\n\nShip the bridge.\n");
   await writeFile(join(root, "current/memory/index.md"), "# Memory\n\nCurrent facts.\n");
   const config = testConfig();
+  if (healthLog) config.clients[0].healthLog = healthLog;
   const server = createBridgeHttpServer({ config, dataRoot: root, token: TOKEN, ownerPassword: OWNER_PASSWORD, keys });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -257,6 +258,100 @@ test("a door without its key stays shut while the others serve", async (t) => {
   assert.equal((await knock(url, TOKEN)).status, 200);
   const health = await fetch(`${url.origin}/health`).then((response) => response.json());
   assert.deepEqual(health, { status: "ok", doors: { grok: { oauth: true, key: false }, muse: { oauth: false, key: false } } });
+});
+
+process.env.HUMANWARE_TIME_ZONE = "America/New_York";
+const HEALTH_PY = new URL("../../ops/health/health.py", import.meta.url).pathname;
+const MEAL = { type: "meal", domain: "food", occurredAt: "2026-03-04T08:00:00-05:00", payload: { title: "Eggs", items: [{ name: "Eggs", kcal: 140, proteinG: 12, carbsG: 1, fatG: 10 }] } };
+
+function healthLines(root) {
+  return execFileSync("sh", ["-c", `cat "${root}"/evidence/health/events/*.jsonl`], { encoding: "utf8" }).trim().split("\n").map((line) => JSON.parse(line));
+}
+
+test("log_health_event exists only on a door whose config enables it", async (t) => {
+  const { server, url, museUrl } = await fixture({ healthLog: { source: "grok" } });
+  t.after(() => server.close());
+  const tokens = await grokTokens(url.origin);
+  const grok = await connected(url, tokens.access_token);
+  const muse = await connected(museUrl, MUSE_KEY);
+  t.after(() => Promise.all([grok.close(), muse.close()]));
+
+  // The only health tool is the write; there is no way to read events, totals or the index.
+  assert.deepEqual((await grok.listTools()).tools.map((item) => item.name).sort(), ["get_context", "log_health_event", "propose_memory", "record_turn", "save_work", "stage_artifact"]);
+  assert.equal((await muse.listTools()).tools.length, 5);
+  await assert.rejects(muse.callTool({ name: "log_health_event", arguments: { operationId: "h-1", ...MEAL } }), /not found/);
+});
+
+test("a health event is created once, stamped with the door's source, and nothing is read back", async (t) => {
+  const { root, server, url } = await fixture({ healthLog: { source: "grok" } });
+  t.after(() => server.close());
+  const client = await connected(url);
+  t.after(() => client.close());
+  const call = (arguments_) => client.callTool({ name: "log_health_event", arguments: arguments_ });
+
+  const first = await call({ operationId: "meal-1", ...MEAL, source: "oura", externalId: "chosen-by-caller" });
+  assert.deepEqual(Object.keys(first.structuredContent).sort(), ["id", "status"]);
+  assert.equal(first.structuredContent.status, "created");
+  const again = await call({ operationId: "meal-1", ...MEAL, payload: { ...MEAL.payload, title: "Changed" } });
+  assert.deepEqual(again.structuredContent, { id: first.structuredContent.id, status: "exists" });
+  const [stored, ...rest] = healthLines(root);
+  assert.equal(rest.length, 0);
+  assert.deepEqual([stored.source, stored.externalId, stored.payload.title], ["grok", "meal-1", "Eggs"]);
+
+  // A private event is accepted; no response carries any entry's content.
+  const secret = await call({ operationId: "private-1", domain: "private", type: "note", occurredAt: "2026-03-04T09:00:00-05:00", payload: { text: "marker-9f2c" } });
+  assert.equal(secret.structuredContent.status, "created");
+  for (const response of [first, again, secret]) {
+    assert.doesNotMatch(JSON.stringify(response), /marker-9f2c|Eggs|kcal|payload/);
+  }
+  assert.equal(healthLines(root).length, 2);
+});
+
+test("a refusal from the health log comes back as a tool error with its message", async (t) => {
+  const { root, server, url } = await fixture({ healthLog: { source: "grok" } });
+  t.after(() => server.close());
+  const client = await connected(url);
+  t.after(() => client.close());
+  const call = (arguments_) => client.callTool({ name: "log_health_event", arguments: arguments_ });
+
+  const unknown = await call({ operationId: "bad-1", ...MEAL, domain: "mood" });
+  assert.equal(unknown.isError, true);
+  assert.match(unknown.content[0].text, /^domain must be one of /);
+  const future = await call({ operationId: "bad-2", ...MEAL, occurredAt: "2999-01-01T00:00:00Z" });
+  assert.match(future.content[0].text, /in the future/);
+  assert.equal(execFileSync("sh", ["-c", `ls "${root}"/evidence/health/events 2>/dev/null | grep -c jsonl || true`], { encoding: "utf8" }).trim(), "0");
+});
+
+test("a door corrects only its own entries", async (t) => {
+  const { root, server, url } = await fixture({ healthLog: { source: "grok" } });
+  t.after(() => server.close());
+  const client = await connected(url);
+  t.after(() => client.close());
+  const call = (arguments_) => client.callTool({ name: "log_health_event", arguments: arguments_ });
+
+  const other = JSON.parse(execFileSync("python3", [HEALTH_PY, "add"], { encoding: "utf8", input: JSON.stringify({ domain: "weight", type: "weigh_in", occurredAt: "2026-03-04T07:00:00-05:00", source: "scale", externalId: "w1", payload: { weightKg: 80 } }), env: { ...process.env, HUMANWARE_DATA_ROOT: root } })).entry;
+  const mine = await call({ operationId: "meal-1", ...MEAL });
+  const revised = await call({ operationId: "meal-1-fix", ...MEAL, payload: { ...MEAL.payload, title: "Eggs and toast" }, supersedes: mine.structuredContent.id });
+  assert.deepEqual(revised.structuredContent, { id: mine.structuredContent.id, status: "revised" });
+  assert.equal(healthLines(root).at(-1).payload.title, "Eggs and toast");
+  const repeated = await call({ operationId: "meal-1-fix", ...MEAL, payload: { ...MEAL.payload, title: "Eggs and toast" }, supersedes: mine.structuredContent.id });
+  assert.deepEqual(repeated.structuredContent, { id: mine.structuredContent.id, status: "exists" });
+  assert.equal(healthLines(root).length, 3, "an identical correction adds no second revision");
+
+  const refused = await call({ operationId: "w-fix", domain: "weight", type: "weigh_in", occurredAt: "2026-03-04T07:00:00-05:00", payload: { weightKg: 1 }, supersedes: other.id });
+  assert.equal(refused.isError, true);
+  assert.equal(refused.content[0].text, `no entry ${other.id}`);
+  assert.equal(healthLines(root).length, 3, "the other source's entry was not touched");
+});
+
+test("a health log source must be a valid label no other door uses", () => {
+  const bad = testConfig();
+  bad.clients[0].healthLog = { source: "Grok Bot" };
+  assert.throws(() => validateConfig(bad), /healthLog.source is invalid/);
+  const shared = testConfig();
+  shared.clients[0].healthLog = { source: "grok" };
+  shared.clients[1].healthLog = { source: "grok" };
+  assert.throws(() => validateConfig(shared), /duplicate client healthSource/);
 });
 
 test("rejects a client without credentials and a shared mount path", () => {
