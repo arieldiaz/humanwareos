@@ -116,6 +116,8 @@ class ApprovalTests(unittest.TestCase):
 
         named = prompt(['Meals: log by voice (#1)', 'Fix the footer (#2)'])
         self.assertIn('"Meals: log by voice (#1)"; "Fix the footer (#2)"', named)
+        self.assertIn('"Humanware deploy: " then what changed for the owner in six words at most', named)
+        self.assertIn('"Humanware deploy failed: "', named)
         self.assertIn('plain language', named)
         self.assertIn('leave out IDs', named)
         self.assertIn('run `node status.mjs /data C-OPS <root ts> closed agent-a` when the owner has nothing to do', named)
