@@ -42,6 +42,7 @@ jobs:
           python3 -m unittest discover -s ops/artifacts
           python3 -m unittest discover -s ops/photos -p "test_*.py"
           python3 -m unittest discover -s ops/journal -p "test_*.py"
+          python3 -m unittest discover -s ops/health
           python3 -m unittest discover -s ops/meals
           python3 -m unittest discover -s surfaces/macos/service-app -p "test_*.py"
           python3 -m unittest discover -s services/share-auth -p "test_*.py"

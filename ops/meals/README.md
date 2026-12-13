@@ -1,6 +1,6 @@
 # Meal log
 
-What the owner ate and drank, estimated by an agent from a capture and kept as append-only entries in the data plane. `meals.py` is the only writer. It validates an entry and does the arithmetic; the agent supplies the foods and their numbers. Standard library only.
+What the owner ate and drank, estimated by an agent from a capture. `meals.py` is the food front end of the [health event log](../health/README.md): a meal is a `food` event there, so meals, sleep, weight and the rest share one log and one writer. It validates a meal and does the arithmetic; the agent supplies the foods and their numbers. Standard library only.
 
 ## When a capture is marked `meal`
 
@@ -54,7 +54,9 @@ A capture is logged once: a second `add` with the same `captureId` is refused an
 
 ## Storage
 
-`$HUMANWARE_DATA_ROOT/evidence/meals/events/<yyyy-mm>.jsonl`, mode 0600, one event per line, filed by the month it was recorded. Each line has `schemaVersion`, `event` (`logged`, `revised`, `removed`), the entry `id`, `recordedAt`, and for the first two the whole entry: `eatenAt` and `day` in the given time zone, `kind`, `title`, `items`, `totals`, `confidence`, `assumptions`, `note`, `source` (`captureId`, `thread`) and `estimator` (`model`). Nothing is edited or deleted; the entry that stands is the last line for its id, and a removed id is gone from every view. A line that cannot be read, such as one cut short by a crash, is passed over and never joined to the next write; every command then reports `unreadableLines`, which is worth telling the owner, because an entry may be missing. The numbers are estimates from a photo, not measurements, and each entry says how sure and on what assumption.
+A meal is a `food` event in `$HUMANWARE_DATA_ROOT/evidence/health/events/<yyyy-mm>.jsonl`, mode 0600, one event per line, filed by the month it was recorded; [the health log README](../health/README.md) has the line format. The meal's `eatenAt` is the event's `occurredAt`, `kind` its `type`, `captureId` its `externalId` under source `meals`, and the title, items, confidence, assumptions, thread and model are its `payload`. Entry totals are never stored: they are summed from the items on every read, and `day` and `range` sum those. Nothing is edited or deleted; the entry that stands is the last line for its id, and a removed id is gone from every view. A line that cannot be read, such as one cut short by a crash, is passed over and never joined to the next write; every command then reports `unreadableLines`, which is worth telling the owner, because an entry may be missing. The numbers are estimates from a photo, not measurements, and each entry says how sure and on what assumption.
+
+Meals logged before the health log existed are in `evidence/meals/events/`. That directory is evidence and is never edited; `health.py migrate-meals` replays it into the health log once, and nothing reads it afterwards.
 
 ## Tests
 
@@ -62,4 +64,4 @@ A capture is logged once: a second `add` with the same `captureId` is refused an
 python3 -m unittest discover -s ops/meals
 ```
 
-Made-up meals in a temporary data root. They do not prove any estimate is accurate, or the capture intake path that starts the turn.
+Made-up meals in a temporary data root; the health log's tests cover the move from the old directory. They do not prove any estimate is accurate, or the capture intake path that starts the turn.
