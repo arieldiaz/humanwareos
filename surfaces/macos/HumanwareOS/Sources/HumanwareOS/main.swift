@@ -174,4 +174,7 @@ delegate.showCaptureOnLaunch = CommandLine.arguments.contains("--show-capture")
 
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
+// Never shown (an accessory has no menu bar), but it is how ⌘V and the other
+// editing keys reach the capture field and the Settings code field.
+EditMenu.install()
 app.run()

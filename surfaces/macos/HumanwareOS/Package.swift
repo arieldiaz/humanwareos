@@ -38,6 +38,12 @@ let package = Package(
             dependencies: ["TimeTracking"],
             path: "Tests/TimeTrackingTests"
         ),
+        // The app target's own AppKit pieces, such as its Edit menu.
+        .testTarget(
+            name: "HumanwareOSTests",
+            dependencies: ["HumanwareOS"],
+            path: "Tests/HumanwareOSTests"
+        ),
         .testTarget(
             name: "CaptureTests",
             dependencies: ["Capture", .product(name: "HumanwareKit", package: "HumanwareKit")],
