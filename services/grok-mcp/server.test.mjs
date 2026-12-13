@@ -334,6 +334,9 @@ test("a door corrects only its own entries", async (t) => {
   const revised = await call({ operationId: "meal-1-fix", ...MEAL, payload: { ...MEAL.payload, title: "Eggs and toast" }, supersedes: mine.structuredContent.id });
   assert.deepEqual(revised.structuredContent, { id: mine.structuredContent.id, status: "revised" });
   assert.equal(healthLines(root).at(-1).payload.title, "Eggs and toast");
+  const repeated = await call({ operationId: "meal-1-fix", ...MEAL, payload: { ...MEAL.payload, title: "Eggs and toast" }, supersedes: mine.structuredContent.id });
+  assert.deepEqual(repeated.structuredContent, { id: mine.structuredContent.id, status: "exists" });
+  assert.equal(healthLines(root).length, 3, "an identical correction adds no second revision");
 
   const refused = await call({ operationId: "w-fix", domain: "weight", type: "weigh_in", occurredAt: "2026-03-04T07:00:00-05:00", payload: { weightKg: 1 }, supersedes: other.id });
   assert.equal(refused.isError, true);

@@ -196,14 +196,24 @@ function escapeHtml(value) {
 // A refusal (exit 2) carries its one-line message back; anything else is not shown.
 function healthTool(args, input, dataRoot) {
   return new Promise((resolveRun, reject) => {
-    const child = spawn("python3", [HEALTH_TOOL, ...args], { env: { ...process.env, HUMANWARE_DATA_ROOT: dataRoot }, stdio: ["pipe", "pipe", "pipe"], timeout: 20_000 });
+    // The health writer needs the data root and time zone, never the connector's OAuth or door credentials.
+    const env = { HUMANWARE_DATA_ROOT: dataRoot, PATH: "/usr/bin:/bin", PYTHONDONTWRITEBYTECODE: "1" };
+    if (process.env.HUMANWARE_TIME_ZONE) env.HUMANWARE_TIME_ZONE = process.env.HUMANWARE_TIME_ZONE;
+    const child = spawn("/usr/bin/python3", [HEALTH_TOOL, ...args], { env, stdio: ["pipe", "pipe", "pipe"], timeout: 20_000 });
     let out = "";
     let err = "";
     child.stdout.on("data", (chunk) => { out += chunk; });
     child.stderr.on("data", (chunk) => { err += chunk; });
     child.on("error", () => reject(new Error("the health log could not be written")));
     child.on("close", (code) => {
-      if (code === 0) return resolveRun(JSON.parse(out));
+      if (code === 0) {
+        try {
+          resolveRun(JSON.parse(out));
+        } catch {
+          reject(new Error("the health log could not be written"));
+        }
+        return;
+      }
       reject(new Error(code === 2 ? err.trim().replace(/^health: /, "") : "the health log could not be written"));
     });
     child.stdin.on("error", () => {});

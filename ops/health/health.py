@@ -67,6 +67,14 @@ class Duplicate(HealthError):
         self.existing = existing
 
 
+class Unchanged(HealthError):
+    """A revision restates the standing entry exactly, so no evidence line is needed."""
+
+    def __init__(self, existing: dict):
+        super().__init__(f"{existing['id']} already has those values")
+        self.existing = existing
+
+
 def data_root() -> Path:
     root = os.environ.get("HUMANWARE_DATA_ROOT")
     if not root:
@@ -331,6 +339,9 @@ class Log:
         existing = self.key(body["source"], body["externalId"], ignoring=entry_id)
         if existing:
             raise Duplicate(existing)
+        fields = ("occurredAt", "day", "domain", "type", "source", "externalId", "payload", "privacy", "note")
+        if all(before[field] == body[field] for field in fields):
+            raise Unchanged(before)
         return self._write("revised", entry_id, body)
 
     def remove(self, entry_id: str) -> dict:
@@ -652,6 +663,10 @@ def main(argv: list[str] | None = None, stdin=sys.stdin, stdout=sys.stdout, now:
                     if args.command != "add":
                         raise
                     result = {"status": "exists", "entry": duplicate.existing}
+                except Unchanged as unchanged:
+                    if args.command != "revise":
+                        raise
+                    result = {"status": "exists", "entry": unchanged.existing}
         elif args.command == "day":
             entries, unreadable = standing(root, args.include_private)
             result = day_summary(entries, parse_day(args.day, need_zone(), moment))
