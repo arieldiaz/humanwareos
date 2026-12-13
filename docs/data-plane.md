@@ -42,7 +42,7 @@ Imports preserve an external corpus exactly as received, with its original relat
 
 ## Locating things
 
-Agents find data-plane items by identifier, never by searching the home folder. `artifact_manager.py locate artifact <project>/<n>[/versions/<k>]` prints the canonical revision directory for an artifact address from the registry; artifacts have no per-project working path. `artifact_manager.py locate media <filename>` prints a generated media file from `generated/media/`. Both exit nonzero when nothing matches.
+Agents find data-plane items by identifier, never by searching the home folder. `artifact_manager.py locate artifact <project>/<n>[/versions/<k>]` prints the canonical revision directory for an artifact address from the registry; artifacts have no per-project working path. It exits nonzero when nothing matches.
 
 ## Sessions
 

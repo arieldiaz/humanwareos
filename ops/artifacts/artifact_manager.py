@@ -42,7 +42,6 @@ VERSIONS, DIFF = "versions", "diff"
 LEGACY_LABEL = re.compile(r"\s*(?:·\s*(?:[A-Z]?\d+(?:\.\d+)?|[A-Z]\d*)|\((?:[rv]?\d+)\))\s*$")
 DATE_FORMATS = ("%Y-%m-%d", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "%b %d %Y")
 ARTIFACT_ADDRESS = re.compile(r"(?:.*/artifacts/)?([a-z0-9-]+)/(\d+)(?:/versions/(\d+))?/?")
-MEDIA_ROOTS = [Path(DATA_ROOT) / "generated" / "media"] if DATA_ROOT else []
 ORIGINALS, PROVENANCE = "originals", "provenance.json"
 
 
@@ -557,15 +556,6 @@ def locate_artifact(root: Path, address: str) -> Path:
     return revisions_root(root) / project["id"] / artifact["versions"][(k or artifact["current_version"]) - 1]["revision"]
 
 
-def locate_media(name: str, roots: list[Path]) -> list[Path]:
-    if not name or Path(name).name != name:
-        raise LookupError(f"media lookup takes a bare filename, not a path: {name}")
-    found = sorted(path for root in roots if root.is_dir() for path in root.rglob(name) if path.is_file())
-    if not found:
-        raise LookupError(f"no media file {name} in " + ", ".join(map(str, roots)))
-    return found
-
-
 # Grouping: merge projects and fold artifacts by changing metadata only; old addresses become redirects.
 
 def version_key(version: dict) -> str:
@@ -930,16 +920,10 @@ def main() -> None:
     group_parser.add_argument("--write", action="store_true")
     renumber_parser = sub.add_parser("renumber", help="number artifacts densely by first version date; --apply snapshots and writes")
     renumber_parser.add_argument("--apply", action="store_true")
-    locate_parser = sub.add_parser("locate", help="print the exact path of an artifact revision or generated media file")
-    locate_parser.add_argument("kind", choices=("artifact", "media"))
-    locate_parser.add_argument("target", help="<project>/<n>[/versions/<k>] or artifact URL; media filename")
+    locate_parser = sub.add_parser("locate", help="print the exact path of an artifact revision")
+    locate_parser.add_argument("kind", choices=("artifact",))
+    locate_parser.add_argument("target", help="<project>/<n>[/versions/<k>] or artifact URL")
     args = parser.parse_args()
-    if args.command == "locate" and args.kind == "media":
-        try:
-            print("\n".join(map(str, locate_media(args.target, MEDIA_ROOTS))))
-        except LookupError as error:
-            raise SystemExit(f"locate: {error}")
-        return
     if args.root is None or args.review_root is None:
         parser.error("no data root: set HUMANWARE_DATA_ROOT or run from an assembled runtime")
     if args.command == "create":
