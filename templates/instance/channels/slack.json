@@ -5,12 +5,12 @@
   "enabled": false,
   "accounts": {
     "liv": {
-      "botToken": {"provider": "doppler", "id": "liv/SLACK_BOT_TOKEN"},
-      "appToken": {"provider": "doppler", "id": "liv/SLACK_APP_TOKEN"}
+      "botToken": {"provider": "doppler", "id": "agents/LIV_SLACK_BOT_TOKEN"},
+      "appToken": {"provider": "doppler", "id": "agents/LIV_SLACK_APP_TOKEN"}
     },
     "max": {
-      "botToken": {"provider": "doppler", "id": "max/SLACK_BOT_TOKEN"},
-      "appToken": {"provider": "doppler", "id": "max/SLACK_APP_TOKEN"}
+      "botToken": {"provider": "doppler", "id": "agents/MAX_SLACK_BOT_TOKEN"},
+      "appToken": {"provider": "doppler", "id": "agents/MAX_SLACK_APP_TOKEN"}
     }
   },
   "routing": {
