@@ -134,15 +134,13 @@ def report_channel(instance, manifest, initiating):
 def schedule_wake(args, approval_id, report, channel):
     prompt = (
         f'Verify Humanware cutover {approval_id} using {report}. '
-        'Read the cutover logs and active runtime manifest. On success, post exactly "Humanware cutover succeeded." '
-        'as the channel root; otherwise use a short human-readable cutover outcome label. No emoji, IDs, or timestamps '
-        'in the root; Slack supplies the timestamp. Put technical details and evidence in the first reply: the approval '
-        'and runtime build IDs, any precise failure, the deploy path taken (switch, reload, or restart), '
-        'the `Deploy complete` line when present, and for a switch or reload whether the gateway process and start time are '
-        'unchanged. When the deploy reported plugin replacement as pending, run `openclaw gateway call config.get --json` and '
-        'say whether appliedConfigHash now equals configRevisionHash. Answer NO_REPLY so nothing else is posted. '
-        'Do not start, retry, or restart anything. If the cutover is still running, schedule one new check 15 minutes later '
-        'to the same channel before ending.'
+        'Read the cutover logs and active runtime manifest. Do not start, retry, or restart anything. '
+        'If the cutover is still running, schedule one new check 15 minutes later to the same channel and end with NO_REPLY. '
+        'Otherwise reply in the short labelled shape: a few bold labels, one or two sentences each, covering what '
+        'happened, what Ariel must do (nothing, when nothing is needed), and where to look. Link to the report instead '
+        'of quoting build IDs, paths, schema numbers, or log lines. Say what you verified and what you did not. '
+        'When the deploy reported plugin replacement as pending, run `openclaw gateway call config.get --json` and '
+        'say whether appliedConfigHash now equals configRevisionHash.'
     )
     result = subprocess.run([
         OPENCLAW, 'automations', 'add', '--name', f'Cutover check {approval_id}', '--at', '30m',
