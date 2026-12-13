@@ -47,30 +47,6 @@ private func info(_ overrides: [String: Any] = [:], remove: [String] = []) -> [S
     #expect((try? AppConfiguration(info: info(remove: ["KeychainGroup"])))?.keychainGroup == nil)
 }
 
-@Test func enrollmentCodeIsAcceptedOnlyForThisBuildsCaptureHost() throws {
-    let code = #"{"v":1,"host":"Intake.Example.com","device":"test-iphone","clientId":"abc.access","clientSecret":"s3cret"}"#
-    let payload = try EnrollmentPayload.parse("  \(code)\n", captureHost: "intake.example.com")
-    #expect(DeviceCredential(payload).headers == ["CF-Access-Client-Id": "abc.access", "CF-Access-Client-Secret": "s3cret"])
-    #expect(throws: EnrollmentPayload.Failure.wrongHost("Intake.Example.com")) { try EnrollmentPayload.parse(code, captureHost: "intake.example.net") }
-    #expect(throws: EnrollmentPayload.Failure.unreadable) { try EnrollmentPayload.parse("https://example.com/not-a-code", captureHost: "intake.example.com") }
-    #expect(throws: EnrollmentPayload.Failure.unsupportedVersion(2)) {
-        try EnrollmentPayload.parse(code.replacingOccurrences(of: #""v":1"#, with: #""v":2"#), captureHost: "intake.example.com")
-    }
-    #expect(throws: EnrollmentPayload.Failure.incomplete) {
-        try EnrollmentPayload.parse(code.replacingOccurrences(of: "s3cret", with: ""), captureHost: "intake.example.com")
-    }
-}
-
-@Test func storedCredentialsFollowTheStoreAndReportNotEnrolled() async throws {
-    let store = MemoryCredentialStore()
-    let provider = StoredCredentials(store: store)
-    await #expect(throws: CaptureError.notEnrolled) { try await provider.headers() }
-    store.save(DeviceCredential(device: "test-iphone", clientId: "id", clientSecret: "secret"))
-    #expect(try await provider.headers() == ["CF-Access-Client-Id": "id", "CF-Access-Client-Secret": "secret"])
-    store.remove()
-    await #expect(throws: CaptureError.notEnrolled) { try await provider.headers() }
-}
-
 @Test func sharedItemsBecomeOneCapturePerFileOrLinkWithTheOwnersNote() throws {
     let at = Date(timeIntervalSince1970: 1_800_000_000)
     let photo = SharedFile(data: Data([0xFF, 0xD8, 0xFF]), fileName: "IMG_0001.jpg")

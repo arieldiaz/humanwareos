@@ -1,5 +1,4 @@
 import Foundation
-import HumanwareKit
 import Security
 
 /// Where a device credential is kept. The Keychain store is the real one; the
@@ -14,15 +13,19 @@ public struct KeychainError: Error, Equatable, Sendable {
     public let status: Int32
 }
 
-/// One generic-password item in the Keychain, shared with the app's extensions
-/// through the access group. It is readable after the first unlock, so a
-/// capture queued from the Lock Screen can be sent, and never leaves this
-/// device: it is excluded from backups and from iCloud Keychain.
+/// One generic-password item in the Keychain, never in iCloud Keychain.
+///
+/// On iOS it is in the data protection keychain, shared with the app's
+/// extensions through the access group, readable after the first unlock so a
+/// capture queued from the Lock Screen can be sent, and excluded from backups.
+/// On macOS it is in the login keychain, readable by the app that wrote it:
+/// the data protection keychain there needs a provisioned entitlement that a
+/// Developer ID or ad-hoc build does not carry.
 public struct KeychainCredentialStore: CredentialStore {
     public let service: String
     public let accessGroup: String?
 
-    public init(service: String = "humanware.capture-credential", accessGroup: String?) {
+    public init(service: String = "humanware.capture-credential", accessGroup: String? = nil) {
         self.service = service
         self.accessGroup = accessGroup
     }
@@ -33,9 +36,11 @@ public struct KeychainCredentialStore: CredentialStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: "device",
             kSecAttrSynchronizable as String: false,
-            kSecUseDataProtectionKeychain as String: true,
         ]
+        #if !os(macOS)
+        query[kSecUseDataProtectionKeychain as String] = true
         if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+        #endif
         return query
     }
 
@@ -52,10 +57,10 @@ public struct KeychainCredentialStore: CredentialStore {
 
     public func save(_ credential: DeviceCredential) throws {
         let data = try JSONEncoder().encode(credential)
-        let attributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
+        var attributes: [String: Any] = [kSecValueData as String: data]
+        #if !os(macOS)
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        #endif
         var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             status = SecItemAdd(query.merging(attributes) { $1 } as CFDictionary, nil)

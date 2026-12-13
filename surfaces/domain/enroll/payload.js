@@ -1,5 +1,5 @@
-/* The enrollment code's content, in the format the iOS app reads
-   (surfaces/ios/Sources/HumanwareShared/Enrollment.swift): one JSON object.
+/* The enrollment code's content, in the format the iOS and Mac apps read
+   (surfaces/shared/HumanwareKit/Sources/HumanwareKit/Enrollment.swift): one JSON object.
    The limits here match the app's, so a code this page draws is one it accepts. */
 export const LIMITS = {device: 100, clientId: 200, clientSecret: 200};
 const HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;

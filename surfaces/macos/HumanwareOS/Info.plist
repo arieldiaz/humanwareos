@@ -19,7 +19,7 @@
 	<key>CFBundleVersion</key>
 	<string>11</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>13.0</string>
+	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>
@@ -30,7 +30,7 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>HumanwareOS</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>HumanwareOS records audio only when you choose Record audio.</string>
+	<string>HumanwareOS records audio only while you record an audio note.</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>
