@@ -29,11 +29,11 @@ export function closeThreadTool(context, {lifecycle}) {
   if (!route) return;
   return {
     name: "close_thread",
-    description: "Close this Slack thread. Call it only when the owner asks to close the thread, after finishing the other requested work. You write the session's two summaries; the host records closure, seals the session record with them and posts the close report, which leads with your summary, at once. Your final reply follows it. Do not announce the closure, repeat the summary or touch any other state after calling it.",
+    description: "Close this Slack thread. Call it only when the owner asks to close the thread, after finishing the other requested work, and never while a decision is open with the owner: ask, and close after the answer. You write the session's two summaries; the host records closure, seals the session record with them and posts the close report, which leads with your summary, at once. That report is your reply to the owner: end the turn with exactly NO_REPLY and touch no other state after calling it.",
     parameters: {type: "object", additionalProperties: false, required: ["summary", "technical"], properties: {
-      summary: {type: "string", description: "For the owner, two to four plain sentences in one paragraph: what was asked, what was decided, what changed, and what is still open. No headings, lists or internal identifiers."},
+      summary: {type: "string", description: "Your whole answer to the owner, two to four plain sentences in one paragraph: what was asked, what was decided, what changed, and what is still open. If that cannot carry the answer, reply without closing. No headings, lists or internal identifiers."},
       technical: {type: "string", description: "For whoever picks this work up later, in Markdown: repositories, pull requests, files and services touched, the commands that mattered, the evidence read, and known gaps."},
-      followUps: {type: "array", items: {type: "string"}, description: "Work still open after this close, one short item each. Omit when nothing is open."},
+      followUps: {type: "array", items: {type: "string"}, description: "Work still open after this close that needs no decision from the owner, one short item each. Omit when nothing is open."},
       retry: {type: "boolean", description: "Only to finish an earlier close whose report named a step that was not saved: runs just the missing or failed steps and keeps the summaries that close recorded."},
     }},
     // No sender check: OpenClaw hands external-harness runs senderIsOwner=false
@@ -50,8 +50,13 @@ export function closeThreadTool(context, {lifecycle}) {
       } catch (error) {
         return reply(message(error), true);
       }
-      if (failed?.length) return reply(`Closed, but these close steps failed: ${failed.join("; ")}. The thread already says so. Put the complete answer to the owner's message in your final response, with one plain line about the failure.`);
-      return reply("Closed: the lifecycle record, session record and close report are done. Put the complete answer to the owner's message in your final response and do nothing else.");
+      const outcome = failed?.length ? `Closed, but these close steps failed: ${failed.join("; ")}.` : "Closed: the lifecycle record, session record and close report are done.";
+      const lost = step => failed?.some(line => line.startsWith(step));
+      // The report is the one post, and the reply, only when this call posted it. It names every failed step but
+      // itself and the Notion queue that follows it; a retry answers "finish closing", which no report does.
+      if (lost(STEPS.post) || lost("close sequence")) return reply(`${outcome} The close report did not post: put the complete answer to the owner's message in your final response, with one plain line about the failure.`);
+      if (params?.retry === true || lost(STEPS.notion)) return reply(`${outcome} The thread does not say this: your final response is one plain line that does.`);
+      return reply(`${outcome} The close report is your reply to the owner${failed?.length ? " and names the failure" : ""}: end the turn with exactly NO_REPLY, because anything else posts a second message.`);
     },
   };
 }
