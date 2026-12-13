@@ -10,7 +10,7 @@ Promote a staged directory as the working session's artifact. The first promotio
 /usr/bin/python3 "<runtime>/current/framework/ops/artifacts/artifact_manager.py" create --source <STAGED_DIRECTORY> --project <PROJECT_SLUG> --project-name <PROJECT_NAME> --session <SESSION_KEY> --title <TITLE> --date <DATE_LABEL>
 ```
 
-Generate or edit images straight into the staged directory with `image_generator.py`. It runs one `codex exec` turn with Codex's built-in image tool, which bills the owner's signed-in ChatGPT subscription rather than an API key, copies each full-resolution image under `originals/`, and appends its prompt, Codex version, parameters, reference checksums, and date to `provenance.json`; `create` rejects originals and provenance that do not match. Repeat `--reference` to edit from up to 16 images. Codex failures, including subscription limits, exit nonzero with Codex's message. It never posts to a chat.
+Generate or edit images straight into the staged directory with `image_generator.py`. It runs one `codex exec` turn with Codex's built-in image tool, which bills the owner's signed-in ChatGPT subscription rather than an API key, moves each full-resolution image out of Codex's own folder into `originals/`, and appends its prompt, Codex version, parameters, reference checksums, and date to `provenance.json`; `create` rejects originals and provenance that do not match. Repeat `--reference` to edit from up to 16 images. Codex failures, including subscription limits, exit nonzero with Codex's message. It never posts to a chat.
 
 ```text
 /usr/bin/python3 "<runtime>/current/framework/ops/artifacts/image_generator.py" --staging <STAGED_DIRECTORY> --name <IMAGE_SLUG> --prompt <PROMPT> [--reference <IMAGE>]... [--aspect <W:H>] [--count 1-4]

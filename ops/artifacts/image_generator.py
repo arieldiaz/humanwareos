@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate or edit images through the signed-in Codex CLI into an artifact staging folder. Contract: docs/data-plane.md.
 
-Codex's built-in image tool runs on the owner's ChatGPT subscription, so no API key is involved. Each image is copied
-into <staging>/originals/ and recorded in <staging>/provenance.json, the shape `artifact_manager.py create` carries into
+Codex's built-in image tool runs on the owner's ChatGPT subscription, so no API key is involved. Each image is moved
+out of Codex's own folder into <staging>/originals/ and recorded in <staging>/provenance.json, the shape `artifact_manager.py create` carries into
 the revision. Nothing is posted to any chat."""
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def run_codex(text: str, references: list[Path]) -> tuple[list[Path], str]:
     if result.returncode:
         raise RuntimeError(f"codex exited {result.returncode}: {(result.stderr or result.stdout).strip()[-2000:]}")
     root = generated_root().resolve()
-    images = [Path(line.strip()).resolve() for line in reply.splitlines() if line.strip()]
+    images = list(dict.fromkeys(Path(line.strip()).resolve() for line in reply.splitlines() if line.strip()))
     images = [path for path in images if path.is_relative_to(root) and path.is_file()]
     if not images:
         raise RuntimeError(f"codex reported no generated image: {reply.strip()[-2000:] or '(empty reply)'}")
@@ -79,7 +79,9 @@ def generate(staging: Path, name: str, prompt: str, references: list[Path], *, a
             i += 1
         taken.add(f"{name}-{i}")
         path = originals / f"{name}-{i}{image.suffix.lower()}"
-        shutil.copyfile(image, path)
+        shutil.move(image, path)  # Codex's folder is a cache; the artifact holds the only copy
+        if image.parent != generated_root().resolve() and not any(image.parent.iterdir()):
+            image.parent.rmdir()
         written.append(path)
         record["images"].append({
             "file": f"{ORIGINALS}/{path.name}", "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
