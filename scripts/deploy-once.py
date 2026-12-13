@@ -43,7 +43,7 @@ def job_spec(label, deploy, framework, instance, approval, directory, version=No
 
 def verify_supervisor(label, pid, output, spec, plist_path, deploy):
     if not re.fullmatch(re.escape(PREFIX) + r'[0-9a-f]{32}', label):
-        raise ValueError('not a managed one-shot cutover')
+        raise ValueError('not a managed one-shot deploy')
     fields = dict(re.findall(r'^\s*(path|pid) = (.*?)\s*$', output, re.M))
     if fields.get('pid') != str(pid) or fields.get('path') != str(plist_path):
         raise ValueError('launchd does not own this deployment PID and plist')
@@ -54,7 +54,7 @@ def verify_supervisor(label, pid, output, spec, plist_path, deploy):
     version = arguments[7] if len(arguments) == 8 else None
     expected = job_spec(label, deploy, arguments[2], arguments[3], arguments[5], plist_path.parent, version)
     if spec != expected or spec.get('KeepAlive') is not False or spec.get('RunAtLoad') is not True:
-        raise ValueError('cutover job must run once without timers or keepalive')
+        raise ValueError('deploy job must run once without timers or keepalive')
 
 
 def check(pid, label):
@@ -133,19 +133,19 @@ def report_channel(instance, manifest, initiating):
 
 def schedule_wake(args, approval_id, report, channel):
     prompt = (
-        f'Verify Humanware cutover {approval_id} using {report}. '
-        'Read the cutover logs and active runtime manifest. On success, post exactly "Humanware cutover succeeded." '
-        'as the channel root; otherwise use a short human-readable cutover outcome label. No emoji, IDs, or timestamps '
+        f'Verify Humanware deploy {approval_id} using {report}. '
+        'Read the deploy logs and active runtime manifest. On success, post exactly "Humanware deploy succeeded." '
+        'as the channel root; otherwise use a short human-readable deploy outcome label. No emoji, IDs, or timestamps '
         'in the root; Slack supplies the timestamp. Put technical details and evidence in the first reply: the approval '
         'and runtime build IDs, any precise failure, the deploy path taken (switch, reload, or restart), '
         'the `Deploy complete` line when present, and for a switch or reload whether the gateway process and start time are '
         'unchanged. When the deploy reported plugin replacement as pending, run `openclaw gateway call config.get --json` and '
         'say whether appliedConfigHash now equals configRevisionHash. Answer NO_REPLY so nothing else is posted. '
-        'Do not start, retry, or restart anything. If the cutover is still running, schedule one new check 15 minutes later '
+        'Do not start, retry, or restart anything. If the deploy is still running, schedule one new check 15 minutes later '
         'to the same channel before ending.'
     )
     result = subprocess.run([
-        OPENCLAW, 'automations', 'add', '--name', f'Cutover check {approval_id}', '--at', '30m',
+        OPENCLAW, 'automations', 'add', '--name', f'Deploy check {approval_id}', '--at', '30m',
         '--agent', args.agent, '--session', 'isolated', '--message', prompt, '--announce',
         '--channel', 'slack', '--account', args.agent, '--to', f'channel:{channel}',
         # The CLI accepts only integer Telegram topic ids here, and only the initiating
@@ -157,7 +157,7 @@ def schedule_wake(args, approval_id, report, channel):
     job = payload.get('job', payload)
     job_id = job.get('id') if isinstance(job, dict) else None
     if not job_id:
-        raise ValueError('durable cutover wake returned no job ID')
+        raise ValueError('durable deploy wake returned no job ID')
     return job_id
 
 
@@ -195,7 +195,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     launch_command = commands.add_parser(
-        'launch', help="record the current human approval and start an independent one-shot cutover")
+        'launch', help="record the current human approval and start an independent one-shot deploy")
     launch_command.add_argument('framework')
     launch_command.add_argument('instance')
     launch_command.add_argument('--approved-by', required=True)
@@ -206,8 +206,8 @@ def main():
     launch_command.add_argument('--session', required=True)
     launch_command.add_argument('--thread', required=True)
     launch_command.add_argument('--allow-restart', action='store_true',
-                                help='let this deploy restart the gateway when the change needs it; without it such a '
-                                     'deploy is refused with nothing changed')
+                                help='let this deploy restart the gateway when the change needs it, only on explicit human '
+                                     'approval of that restart; without it such a deploy is refused with nothing changed')
     launch_command.add_argument('--allow-active-sessions', action='store_true',
                                 help='let a restart interrupt sessions that are still running')
     launch_command.add_argument('--openclaw-version')
@@ -221,7 +221,7 @@ def main():
         else:
             check(args.pid, args.supervisor)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
-        print(f'Cutover refused: {error}', file=sys.stderr)
+        print(f'Deploy refused: {error}', file=sys.stderr)
         return 2
     return 0
 

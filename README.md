@@ -15,7 +15,7 @@ Humanware installations have three sources and one generated output:
 
 This separation makes updates reviewable, restores mechanical, and debugging local: a behavior defect belongs to the framework, a deployment fact belongs to the instance, accumulated material belongs to data, and a runtime discrepancy is fixed by rebuilding.
 
-OpenClaw is one framework-managed runtime dependency, not the owner of the whole host. Its cutover replaces the pinned OpenClaw package, rendered configuration, workspaces, and native gateway service only. Other launchd services continue through stable paths in the generated runtime and are selected and configured by the private instance. An OpenClaw upgrade does not reinstall or restart Caddy, local web applications, observability, ingestion, calendar, email, or backup services.
+OpenClaw is one framework-managed runtime dependency, not the owner of the whole host. Its deploy replaces the pinned OpenClaw package, rendered configuration, workspaces, and native gateway service only. Other launchd services continue through stable paths in the generated runtime and are selected and configured by the private instance. An OpenClaw upgrade does not reinstall or restart Caddy, local web applications, observability, ingestion, calendar, email, or backup services.
 
 Read [System boundaries](docs/system-boundaries.md), [Architecture](docs/architecture.md), and [Runtime](docs/runtime.md) for the full contracts.
 
