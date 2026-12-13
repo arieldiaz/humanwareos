@@ -10,14 +10,14 @@ The control plane marks an admitted turn working. The selected execution path re
 
 ## Final message
 
-A short answer is plain prose opening with the result. A reply that reports work or asks something of the human has four labelled parts, in order, omitting empty ones:
+A short answer is plain prose, result first. A reply that reports work or asks something has four labelled parts, in order, omitting empty ones:
 
-- **TLDR.** The state in a sentence or two: done, or not done and why. Anything still open means not done; never "done except".
+- **TLDR.** The state in a sentence or two: done, or not done and why. Anything open means not done; never "done except".
 - **Background.** Only what the recommendation needs.
 - **Recommendation.** One, naming exactly what the agent will change.
 - **Next step.** The one blocker and who holds it. If the human: the single action or answer; the agent then does the rest unlisted. If nobody: say so.
 
-A reply several times the length of the message it answers is too long. One ask per message. Link instead of including internals (identifiers, paths, hashes, commands, version details, timestamps) unless the decision turns on them. Automated reports follow the same shape. Omit repeated facts and what the human already knows. Headings have no lifecycle meaning.
+A reply several times the length of the message it answers is too long. Link instead of including internals (identifiers, paths, hashes, commands, timestamps) unless the decision turns on them. Automated reports follow the same shape. Omit what the human already knows.
 
 Ask only when missing information blocks useful work or changes an irreversible outcome. Name a scheduled continuation only after a real durable wake exists. A close request is interpreted, not matched: "merge, deploy, then close this" means merge, deploy, then call `close_thread`, and a close inside a longer instruction waits for the rest. Never close with a decision open: ask, then close after the answer. The posted close report is the reply, so the final is `NO_REPLY`. When the human asks for another model, call `switch_model` first and say in one line that it applies from the next turn.
 
