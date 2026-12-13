@@ -1,13 +1,43 @@
 import AppKit
 import Capture
+import Carbon.HIToolbox
 import HumanwareKit
 import UniformTypeIdentifiers
 
+/// What the capture panel's keys do right now, apart from any window so it can be tested.
+enum CapturePanelKeys {
+    /// The small line under the field: the keys that work now.
+    static func hint(recording: Bool) -> String {
+        recording ? "⏎ Stop and send" : "⏎ Send  ·  ⌥Space Record  ·  esc Close"
+    }
+
+    enum HotKeyAction: Equatable {
+        /// Show the panel for typing; never starts recording.
+        case open
+        /// Start an audio note at once.
+        case record
+        /// Stop the recording and send it.
+        case stop
+        /// Leave the panel and its text as they are.
+        case keep
+    }
+
+    /// What ⌥Space does. `panelShowing` means showing for input (key), not a passing notice.
+    static func hotKeyAction(panelShowing: Bool, recording: Bool, fieldEmpty: Bool) -> HotKeyAction {
+        if recording { return .stop }
+        guard panelShowing else { return .open }
+        return fieldEmpty ? .record : .keep
+    }
+}
+
 /// The ⌥Space capture surface: a centered, Spotlight-style floating panel with
 /// one text field and two direct actions: a microphone records an audio note and
-/// a plus imports media. The microphone becomes the stop control while recording.
+/// a plus imports media. The microphone becomes the labelled stop control while
+/// recording. A small line under the field names the keys that work now.
 ///
-/// ⏎ sends the text as a note and closes; Esc closes. Notes and audio notes go
+/// ⏎ sends the text as a note and closes; Esc closes; ⌥Space again, with the
+/// field empty, records, and while recording ⏎, Esc or ⌥Space stop and send it
+/// and the panel leaves. Notes and audio notes go
 /// to capture intake (`MacCapture`), like the iPhone's. Whatever is not sent,
 /// and why, comes back here in plain words. Imported media enter the external
 /// stream inbox and are picked up by the existing local ingest pipeline.
@@ -16,9 +46,11 @@ final class CaptureField: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
     private let field = NSTextField()
     private let recordButton = NSButton()
     private let importButton = NSButton()
+    private let hintLabel = NSTextField(labelWithString: "")
+    private let recordWidth: NSLayoutConstraint
     private var statusReset: DispatchWorkItem?
 
-    private static let panelSize = NSSize(width: 620, height: 68)
+    private static let panelSize = NSSize(width: 620, height: 82)
     private static let defaultPlaceholder = "Capture anything…"
 
     /// Recording started or ended, for the status menu.
@@ -26,6 +58,7 @@ final class CaptureField: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
 
     init(capture: MacCapture) {
         self.capture = capture
+        recordWidth = recordButton.widthAnchor.constraint(equalToConstant: 36)
         super.init(
             contentRect: NSRect(origin: .zero, size: Self.panelSize),
             styleMask: [.nonactivatingPanel, .borderless],
@@ -59,6 +92,12 @@ final class CaptureField: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
         recordButton.translatesAutoresizingMaskIntoConstraints = false
         restoreRecordButton()
 
+        hintLabel.font = .systemFont(ofSize: 12)
+        hintLabel.textColor = .secondaryLabelColor
+        hintLabel.lineBreakMode = .byTruncatingTail
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+        showHint()
+
         importButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "Import file")
         importButton.bezelStyle = .circular
         importButton.controlSize = .large
@@ -76,14 +115,18 @@ final class CaptureField: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
         content.layer?.cornerRadius = 17
         content.layer?.masksToBounds = true
         content.addSubview(field)
+        content.addSubview(hintLabel)
         content.addSubview(recordButton)
         content.addSubview(importButton)
         NSLayoutConstraint.activate([
             field.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            field.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            field.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
             field.trailingAnchor.constraint(equalTo: recordButton.leadingAnchor, constant: -14),
+            hintLabel.leadingAnchor.constraint(equalTo: field.leadingAnchor, constant: 4),
+            hintLabel.trailingAnchor.constraint(equalTo: field.trailingAnchor),
+            hintLabel.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 4),
             recordButton.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-            recordButton.widthAnchor.constraint(equalToConstant: 36),
+            recordWidth,
             recordButton.heightAnchor.constraint(equalToConstant: 36),
             importButton.leadingAnchor.constraint(equalTo: recordButton.trailingAnchor, constant: 8),
             importButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -18),
@@ -103,10 +146,21 @@ final class CaptureField: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
     func present(relativeTo anchor: NSStatusBarButton?) {
         positionOnActiveScreen(anchor)
         statusReset?.cancel()
-        setPlaceholder(nil)
+        showHint()
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
         makeFirstResponder(field)
+    }
+
+    /// ⌥Space: open the panel, or from inside it start or stop an audio note.
+    func hotKeyPressed(relativeTo anchor: NSStatusBarButton?) {
+        let typed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch CapturePanelKeys.hotKeyAction(panelShowing: isVisible && isKeyWindow, recording: capture.isRecording,
+                                             fieldEmpty: typed.isEmpty) {
+        case .open: present(relativeTo: anchor)
+        case .record, .stop: toggleRecording()
+        case .keep: break
+        }
     }
 
     @objc private func submit() {
@@ -148,31 +202,48 @@ final class CaptureField: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
         }
         statusReset?.cancel()
         field.stringValue = ""
-        setPlaceholder("Recording… stop with the button or Esc")
+        field.placeholderString = "Recording…"
         field.isEnabled = false
+        makeFirstResponder(nil)
         importButton.isEnabled = false
+        recordButton.bezelStyle = .rounded
+        recordWidth.constant = 84
         recordButton.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: "Stop recording")
+        recordButton.imagePosition = .imageLeading
+        recordButton.attributedTitle = NSAttributedString(string: "Stop ⏎", attributes: [
+            .foregroundColor: NSColor.systemRed,
+            .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+        ])
         recordButton.contentTintColor = .systemRed
         recordButton.toolTip = "Stop recording"
         recordButton.setAccessibilityLabel("Stop recording")
+        showHint()
         onRecordingChange?()
     }
 
     /// Saved on this Mac, by Stop or by interruption; sending follows and reports through `show`.
+    /// A normal stop takes the panel away; an interruption says so first, then leaves by itself.
     private func recordingEnded(_ manifest: RecordingManifest) {
         restoreRecordButton()
         field.isEnabled = true
+        field.placeholderString = Self.defaultPlaceholder
         importButton.isEnabled = true
+        statusReset?.cancel()
         if let interruption = manifest.interruption {
-            showStatus("Recording stopped: \(interruption) Sending what was saved…", activate: false)
+            showStatus("Recording stopped: \(interruption) Sending what was saved…", activate: false, hidesWhenKey: true)
+            if isKeyWindow { makeFirstResponder(field) }
         } else {
-            showStatus("Audio note saved. Sending…", activate: false)
+            showHint()
+            orderOut(nil)
         }
-        if isKeyWindow { makeFirstResponder(field) }
         onRecordingChange?()
     }
 
     private func restoreRecordButton() {
+        recordButton.bezelStyle = .circular
+        recordWidth.constant = 36
+        recordButton.imagePosition = .imageOnly
+        recordButton.attributedTitle = NSAttributedString(string: "")
         recordButton.image = NSImage(systemSymbolName: "mic", accessibilityDescription: "Record audio note")
         recordButton.contentTintColor = nil
         recordButton.toolTip = "Record audio note"
@@ -189,7 +260,8 @@ final class CaptureField: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
         showStatus(notice.text, detail: notice.detail, activate: false, seconds: notice.isProblem ? 8 : 2)
     }
 
-    private func showStatus(_ text: String, detail: String? = nil, activate: Bool, seconds: TimeInterval = 4) {
+    private func showStatus(_ text: String, detail: String? = nil, activate: Bool, seconds: TimeInterval = 4,
+                            hidesWhenKey: Bool = false) {
         statusReset?.cancel()
         if !isVisible { positionOnActiveScreen(nil) }
         if activate {
@@ -198,30 +270,23 @@ final class CaptureField: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
         } else {
             orderFrontRegardless()
         }
-        setPlaceholder(text)
-        field.toolTip = detail ?? text
+        hintLabel.stringValue = text
+        hintLabel.toolTip = detail ?? text
         let reset = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            field.toolTip = nil
+            hintLabel.toolTip = nil
+            showHint()
             if capture.isRecording { return }
-            setPlaceholder(nil)
-            if !isKeyWindow { orderOut(nil) }
+            if hidesWhenKey || !isKeyWindow { orderOut(nil) }
         }
         statusReset = reset
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: reset)
     }
 
-    /// A status line in a smaller secondary font, so a full sentence fits; nil restores the prompt.
-    private func setPlaceholder(_ status: String?) {
-        guard let status else {
-            field.placeholderAttributedString = nil
-            field.placeholderString = Self.defaultPlaceholder
-            return
-        }
-        field.placeholderAttributedString = NSAttributedString(string: status, attributes: [
-            .font: NSFont.systemFont(ofSize: 14),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ])
+    /// The keys that work now, under the field; a status line replaces it while shown.
+    private func showHint() {
+        hintLabel.stringValue = CapturePanelKeys.hint(recording: capture.isRecording)
+        hintLabel.toolTip = nil
     }
 
     // MARK: - Import
@@ -271,6 +336,16 @@ final class CaptureField: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
             return true
         }
         return false
+    }
+
+    /// ⏎ while recording: the field is disabled then, so the panel takes the key.
+    override func sendEvent(_ event: NSEvent) {
+        let returnKeys = [UInt16(kVK_Return), UInt16(kVK_ANSI_KeypadEnter)]
+        if event.type == .keyDown, capture.isRecording, returnKeys.contains(event.keyCode) {
+            Task { await capture.stopRecording() }
+            return
+        }
+        super.sendEvent(event)
     }
 
     /// Esc while recording, when the field is disabled and cannot take it.

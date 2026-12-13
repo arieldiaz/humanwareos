@@ -125,7 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.openMenu()
             controller.focusCaptureField()
         } else {
-            captureField.present(relativeTo: controller.statusButton)
+            captureField.hotKeyPressed(relativeTo: controller.statusButton)
         }
     }
 }
