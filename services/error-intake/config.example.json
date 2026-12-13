@@ -1,0 +1,16 @@
+{
+  "port": 8802,
+  "dataDir": "/path/to/data/working/projects/error-intake",
+  "rootsPerHour": 5,
+  "quietDays": 7,
+  "apps": {
+    "example-app": {
+      "agentId": "liv",
+      "slackChannel": "ops",
+      "repo": "owner/example-app",
+      "guides": ["docs/engineering/release.md#production-alerting"],
+      "env": {"clientId": "ERROR_INTAKE_EXAMPLE_APP_CLIENT_ID", "secret": "ERROR_INTAKE_EXAMPLE_APP_CLIENT_SECRET"},
+      "sources": {"server": "investigate", "browser": "alert"}
+    }
+  }
+}
