@@ -158,8 +158,10 @@ def schedule_wake(args, approval_id, report, channel, changes, root_status):
         carried = 'It carries no merged changes: the same source was rebuilt. '
     prompt = (
         f'Verify Humanware deploy {approval_id} using {report}. '
-        'Read the deploy logs and active runtime manifest. On success, post exactly "Humanware deploy succeeded." '
-        'as the channel root; otherwise use a short human-readable deploy outcome label. No emoji, IDs, or timestamps '
+        'Read the deploy logs and active runtime manifest. Post one line as the channel root: on success '
+        '"Humanware deploy: " then what changed for the owner in six words at most, lowercase, no closing period, '
+        'like "Humanware deploy: posts close when nothing is needed"; on failure "Humanware deploy failed: " then what '
+        'did not go live, in the same form. No emoji, IDs, or timestamps '
         'in the root; Slack supplies the timestamp. Write the first reply for the owner in plain language, four short '
         'lines at most: what changed for them, whether the gateway restarted or kept running, and what they must do, '
         f'or that there is nothing to do. {carried}'
