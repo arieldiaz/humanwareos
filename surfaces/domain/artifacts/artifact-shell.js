@@ -80,33 +80,6 @@
   });
   const button = bar.querySelector('button');
   if (!button) return;
-  import('/os-footer.js').then(async ({mountOSFooter}) => {
-    const provenance = await fetch(`/artifacts/${project}/${artifact}.footer.html`, {cache: 'no-store'})
-      .then(response => response.ok ? response.text() : null)
-      .catch(() => null);
-    await mountOSFooter({
-      title: currentLabel,
-      created: metadata('artifact-created'),
-      updated: metadata('artifact-updated'),
-      historyUrl: false,
-      provenance,
-    });
-    if (!signature.length) return;
-    const footer = document.querySelector('body > .os-shell-footer');
-    const dated = footer?.querySelector('.foot-meta');
-    if (!dated) return;
-    const line = document.createElement('span');
-    line.className = 'foot-meta artifact-runtime-signature';
-    signature.forEach(([label, value]) => {
-      const item = document.createElement('span');
-      const key = document.createElement('b');
-      key.className = 'foot-label';
-      key.textContent = `${label}:`;
-      item.append(key, ` ${value}`);
-      line.append(item);
-    });
-    dated.after(line);
-  });
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   button.addEventListener('click', async () => {
     if (!confirm('Publish this artifact\'s current version to the public site?')) return;
