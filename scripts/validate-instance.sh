@@ -94,6 +94,20 @@ done
   exit 1
 }
 
+# Instance skills add to the framework's. A shared name would shadow a reviewed procedure.
+for skill_dir in "$INSTANCE_DIR"/skills/*; do
+  [ -e "$skill_dir" ] || continue
+  skill=$(basename "$skill_dir")
+  [ -f "$skill_dir/SKILL.md" ] || {
+    printf 'validate-instance: skills/%s has no SKILL.md\n' "$skill" >&2
+    exit 1
+  }
+  [ ! -e "$FRAMEWORK_DIR/skills/$skill" ] || {
+    printf 'validate-instance: instance skill %s reuses a framework skill name\n' "$skill" >&2
+    exit 1
+  }
+done
+
 if git -C "$INSTANCE_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   forbidden=$(git -C "$INSTANCE_DIR" ls-files | /usr/bin/awk '/^(evidence|current|working|artifacts|generated|operations|memory|sessions|workspaces|stream|derived|cache)\// { print }')
   [ -z "$forbidden" ] || {

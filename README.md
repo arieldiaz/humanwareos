@@ -67,7 +67,7 @@ humanwareos/
 ├── schemas/           typed instance contracts
 ├── scripts/           validation, data initialization, runtime build
 ├── services/          reusable background services and bridges
-├── skills/            review, compound, challenge and task skills
+├── skills/            review, compound and challenge
 ├── surfaces/          domain web frontend and macOS app
 ├── templates/         private-instance and data-plane seeds
 └── tests/             shell and deploy contract tests

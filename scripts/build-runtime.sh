@@ -100,6 +100,9 @@ cp -R "$INSTANCE_DIR/agents" "$BUILD_DIR/instructions/agent-overlays"
 if [ -d "$INSTANCE_DIR/docs" ]; then
   cp -R "$INSTANCE_DIR/docs/." "$BUILD_DIR/instructions/docs/"
 fi
+if [ -d "$INSTANCE_DIR/skills" ]; then
+  cp -R "$INSTANCE_DIR/skills/." "$BUILD_DIR/instructions/skills/"
+fi
 cp "$INSTANCE_DIR/humanware.instance.json" "$BUILD_DIR/config/instance.json"
 cp -R "$INSTANCE_DIR/runtime" "$BUILD_DIR/config/runtime"
 cp -R "$INSTANCE_DIR/channels" "$BUILD_DIR/config/channels"
