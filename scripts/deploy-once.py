@@ -2,7 +2,7 @@
 """Hand an approved deploy to an independent launchd job that restarts the gateway only when it must.
 
 Instance values come from the instance's humanware.instance.json (`id`,
-`paths.dataRoot`, `agents`, and the Slack declaration's `registry.ops`, where the
+`paths.dataRoot`, `paths.runtimeRoot`, `agents`, and the Slack declaration's `registry.ops`, where the
 check reports); the launchd domain is the invoking user's; the initiating Slack
 channel and thread are arguments.
 """
@@ -131,18 +131,46 @@ def report_channel(instance, manifest, initiating):
     return initiating
 
 
-def schedule_wake(args, approval_id, report, channel):
+def merged_changes(framework, instance, manifest):
+    """Commit subjects this deploy adds to the active runtime, or None when they cannot be read.
+
+    The check restates them for the owner. A list that cannot be read (a first deploy
+    has no active runtime) must not stop the deploy.
+    """
+    try:
+        active = json.loads((Path(manifest['paths']['runtimeRoot']) / 'current/manifest.json').read_text())
+        return [subject for checkout, key in ((framework, 'frameworkRevision'), (instance, 'instanceRevision'))
+                for subject in subprocess.run(
+                    ['git', '-C', str(checkout), 'log', '--format=%s', f'{active[key]}..HEAD'],
+                    capture_output=True, text=True, check=True).stdout.splitlines()]
+    except (OSError, KeyError, ValueError, subprocess.CalledProcessError):
+        return None
+
+
+def schedule_wake(args, approval_id, report, channel, changes):
+    if changes is None:
+        carried = 'What it changes could not be read at launch; say so instead of guessing. '
+    elif changes:
+        carried = ('It carries these merged changes; restate each in everyday words: '
+                   + '; '.join(f'"{subject}"' for subject in changes) + '. ')
+    else:
+        carried = 'It carries no merged changes: the same source was rebuilt. '
     prompt = (
         f'Verify Humanware deploy {approval_id} using {report}. '
         'Read the deploy logs and active runtime manifest. On success, post exactly "Humanware deploy succeeded." '
         'as the channel root; otherwise use a short human-readable deploy outcome label. No emoji, IDs, or timestamps '
-        'in the root; Slack supplies the timestamp. Put technical details and evidence in the first reply: the approval '
-        'and runtime build IDs, any precise failure, the deploy path taken (switch, reload, or restart), '
-        'the `Deploy complete` line when present, and for a switch or reload whether the gateway process and start time are '
-        'unchanged. When the deploy reported plugin replacement as pending, run `openclaw gateway call config.get --json` and '
-        'say whether appliedConfigHash now equals configRevisionHash. Answer NO_REPLY so nothing else is posted. '
+        'in the root; Slack supplies the timestamp. Write the first reply for the owner in plain language, four short '
+        'lines at most: what changed for them, whether the gateway restarted or kept running, and what they must do, '
+        f'or that there is nothing to do. {carried}'
+        'Take restarted or kept running from the `Deploy complete` line, and for a switch or reload confirm the gateway '
+        'process start time is unchanged. On success leave out IDs, paths, hashes, log lines and warnings. On failure say '
+        "the changes did not go live, quote the log's own failure line, say what state the system was left in, and give "
+        'the report directory; do not guess a cause or promise follow-up. '
+        'When the deploy reported plugin replacement as pending, run `openclaw gateway call config.get --json` and '
+        'say whether it has now been applied (appliedConfigHash equals configRevisionHash). '
+        'Answer NO_REPLY so nothing else is posted. '
         'Do not start, retry, or restart anything. If the deploy is still running, schedule one new check 15 minutes later '
-        'to the same channel before ending.'
+        'to the same channel with these same instructions before ending.'
     )
     result = subprocess.run([
         OPENCLAW, 'automations', 'add', '--name', f'Deploy check {approval_id}', '--at', '30m',
@@ -176,7 +204,8 @@ def launch(args):
     report = Path(manifest['paths']['dataRoot']) / 'generated/reports/cutover-jobs' / label
     wake = None
     try:
-        wake = schedule_wake(args, approval.stem, report, report_channel(instance, manifest, args.channel))
+        wake = schedule_wake(args, approval.stem, report, report_channel(instance, manifest, args.channel),
+                             merged_changes(args.framework, instance, manifest))
         result = submit(args.framework, instance, approval, args.openclaw_version, label)
     except Exception as error:
         if wake:

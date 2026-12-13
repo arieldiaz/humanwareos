@@ -87,7 +87,7 @@ class ApprovalTests(unittest.TestCase):
         args = SimpleNamespace(agent='agent-a', channel='C1', thread='1.2')
         completed = subprocess.CompletedProcess([], 0, '{"job":{"id":"wake-1"}}', '')
         with mock.patch.object(once.subprocess, 'run', return_value=completed) as run:
-            self.assertEqual(once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS'), 'wake-1')
+            self.assertEqual(once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS', None), 'wake-1')
         command = run.call_args.args[0]
         self.assertEqual(command[command.index('--agent') + 1], 'agent-a')
         self.assertEqual(command[command.index('--to') + 1], 'channel:C-OPS')
@@ -98,11 +98,51 @@ class ApprovalTests(unittest.TestCase):
         args = SimpleNamespace(agent='agent-a', channel='C1', thread='42')
         completed = subprocess.CompletedProcess([], 0, '{"job":{"id":"wake-1"}}', '')
         with mock.patch.object(once.subprocess, 'run', return_value=completed) as run:
-            once.schedule_wake(args, 'approval-1', '/reports/job', 'C1')
-            once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS')
+            once.schedule_wake(args, 'approval-1', '/reports/job', 'C1', None)
+            once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS', None)
         same, other = (call.args[0] for call in run.call_args_list)
         self.assertEqual(same[same.index('--thread-id') + 1], '42')
         self.assertNotIn('--thread-id', other)
+
+    def test_check_tells_the_owner_what_changed_not_the_deploy_internals(self):
+        args = SimpleNamespace(agent='agent-a', channel='C1', thread='1.2')
+        completed = subprocess.CompletedProcess([], 0, '{"job":{"id":"wake-1"}}', '')
+
+        def prompt(changes):
+            with mock.patch.object(once.subprocess, 'run', return_value=completed) as run:
+                once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS', changes)
+            command = run.call_args.args[0]
+            return command[command.index('--message') + 1]
+
+        named = prompt(['Meals: log by voice (#1)', 'Fix the footer (#2)'])
+        self.assertIn('"Meals: log by voice (#1)"; "Fix the footer (#2)"', named)
+        self.assertIn('plain language', named)
+        self.assertIn('leave out IDs', named)
+        self.assertIn('could not be read', prompt(None))
+        self.assertIn('no merged changes', prompt([]))
+
+    def test_merged_changes_are_the_commits_since_the_active_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(checkout, *command):
+                return subprocess.run(['git', '-C', str(checkout), '-c', 'user.name=t', '-c', 'user.email=t@example.com',
+                                       *command], capture_output=True, text=True, check=True).stdout.strip()
+
+            active = {}
+            for name, key in (('framework', 'frameworkRevision'), ('instance', 'instanceRevision')):
+                (root / name).mkdir()
+                git(root / name, 'init', '-q')
+                git(root / name, 'commit', '-q', '--allow-empty', '-m', f'{name} live')
+                active[key] = git(root / name, 'rev-parse', 'HEAD')
+                git(root / name, 'commit', '-q', '--allow-empty', '-m', f'{name} new')
+            manifest = {'paths': {'runtimeRoot': str(root / 'runtime')}}
+            self.assertIsNone(once.merged_changes(root / 'framework', root / 'instance', manifest),
+                              'a first deploy has no active runtime')
+            (root / 'runtime/current').mkdir(parents=True)
+            (root / 'runtime/current/manifest.json').write_text(json.dumps(active))
+            self.assertEqual(once.merged_changes(root / 'framework', root / 'instance', manifest),
+                             ['framework new', 'instance new'])
 
     def test_report_channel_is_the_registered_ops_channel_or_the_initiating_one(self):
         with tempfile.TemporaryDirectory() as directory:
