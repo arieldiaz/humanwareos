@@ -51,9 +51,9 @@ class MealLog(unittest.TestCase):
         self.assertEqual([e["title"] for e in day["entries"]], ["Eggs and toast", "Oat latte"])
         self.assertEqual(day["totals"], {"kcal": 450.0, "proteinG": 19.6, "carbsG": 43.2, "fatG": 21.4, "fiberG": 1.1, "sodiumMg": 190.0, "caffeineMg": 130.0})
         self.assertEqual(self.run_tool("day")["count"], 2, "today is the default day")
-        files = sorted(p.name for p in (self.root / "evidence/meals/events").glob("*.jsonl"))
+        files = sorted(p.name for p in (self.root / "evidence/health/events").glob("*.jsonl"))
         self.assertEqual(files, ["2026-03.jsonl"])
-        self.assertEqual(oct((self.root / "evidence/meals/events/2026-03.jsonl").stat().st_mode & 0o777), "0o600")
+        self.assertEqual(oct((self.root / "evidence/health/events/2026-03.jsonl").stat().st_mode & 0o777), "0o600")
 
     def test_a_late_night_meal_belongs_to_the_local_day_it_was_eaten(self):
         late = {**LATTE, "eatenAt": "2026-03-04T07:30:00Z"}  # 23:30 the evening before, locally
@@ -68,7 +68,7 @@ class MealLog(unittest.TestCase):
         self.assertEqual(revised["entry"]["id"], first["id"])
         self.assertEqual(revised["entry"]["source"]["captureId"], "a" * 32, "where it came from carries over")
         self.assertEqual(revised["day"]["totals"]["kcal"], 420.0)
-        lines = (self.root / "evidence/meals/events/2026-03.jsonl").read_text().splitlines()
+        lines = (self.root / "evidence/health/events/2026-03.jsonl").read_text().splitlines()
         self.assertEqual([json.loads(line)["event"] for line in lines], ["logged", "revised"], "the first estimate is still on file")
         self.run_tool("revise", "meal-0000000000", body=BREAKFAST, code=2)
 
@@ -77,7 +77,7 @@ class MealLog(unittest.TestCase):
         removed = self.run_tool("remove", entry["id"])
         self.assertEqual(removed["day"], {"day": "2026-03-04", "totals": {"kcal": 0, "proteinG": 0, "carbsG": 0, "fatG": 0}, "count": 0})
         self.run_tool("remove", entry["id"], code=2)
-        self.assertEqual(len((self.root / "evidence/meals/events/2026-03.jsonl").read_text().splitlines()), 2)
+        self.assertEqual(len((self.root / "evidence/health/events/2026-03.jsonl").read_text().splitlines()), 2)
 
     def test_a_range_gives_each_day_including_empty_ones(self):
         self.run_tool("add", body=LATTE)
@@ -107,11 +107,11 @@ class MealLog(unittest.TestCase):
         for body in bad:
             self.run_tool("add", body=body, code=2)
         self.assertEqual(self.run_tool("day")["count"], 0)
-        self.assertFalse(list((self.root / "evidence/meals/events").glob("*.jsonl")))
+        self.assertFalse(list((self.root / "evidence/health/events").glob("*.jsonl")))
 
     def test_a_line_cut_short_by_a_crash_is_counted_and_costs_nothing_else(self):
         first = self.run_tool("add", body=LATTE)["entry"]
-        log = self.root / "evidence/meals/events/2026-03.jsonl"
+        log = self.root / "evidence/health/events/2026-03.jsonl"
         with log.open("a") as handle:
             handle.write('{"schemaVersion":1,"event":"logged","id":"meal-torn","recordedAt":"2026-03-04T12:3')
         day = self.run_tool("day")
