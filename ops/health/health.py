@@ -262,6 +262,7 @@ class Log:
         events, self.unreadable = read_events(self.root)
         self.entries, self.removed = current(events)
         self.ids = {event["id"] for event in events}
+        self.held = {(e["source"], e["externalId"]): e for e in self.entries.values() if e.get("source") and e.get("externalId")}
         return self
 
     def __exit__(self, *_):
@@ -269,15 +270,19 @@ class Log:
 
     def key(self, source, external_id, ignoring: str | None = None):
         """The standing entry that holds a source's own id, if any."""
-        if not (source and external_id):
-            return None
-        return next((e for e in self.entries.values() if e["source"] == source and e["externalId"] == external_id and e["id"] != ignoring), None)
+        entry = self.held.get((source, external_id)) if source and external_id else None
+        return entry if entry and entry["id"] != ignoring else None
 
     def _write(self, event: str, entry_id: str, body: dict, recorded_at: str | None = None) -> dict:
         record = {"schemaVersion": SCHEMA_VERSION, "event": event, "id": entry_id,
                   "recordedAt": recorded_at or self.now.isoformat(timespec="seconds"), **body}
         append(self.root, record)
         self.ids.add(entry_id)
+        before = self.entries.get(entry_id)
+        if before and self.held.get((before["source"], before["externalId"]), {}).get("id") == entry_id:
+            del self.held[(before["source"], before["externalId"])]
+        if event != "removed" and body.get("source") and body.get("externalId"):
+            self.held[(body["source"], body["externalId"])] = record
         if event == "removed":
             self.entries.pop(entry_id, None)
             if body.get("source") and body.get("externalId"):
