@@ -2,7 +2,7 @@
 
 One append-only record of what happened to the owner's body: meals, sleep, readiness, activity, heart, weight, body measurements, blood pressure, workouts, check-ins, sensations, medication, fasts. `health.py` is the only writer. It validates what protects arithmetic and does every sum; an agent or an importer supplies the events. Standard library only.
 
-The [meal log](../meals/README.md) is the food front end of this log, not a second store.
+The [meal log](../meals/README.md) is the food front end of this log, not a second store. [Importers](IMPORTERS.md) bring in Oura and Withings data through the same writer.
 
 ## Commands
 
