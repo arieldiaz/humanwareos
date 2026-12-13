@@ -938,7 +938,7 @@ def _attachment_index(root):
 def capture_attachments(stores):
     """Copy every file OpenClaw has staged for a channel message into evidence, once per content.
 
-    OpenClaw's folder is a cache: it expires, and a thread's files are saved again under new names on each
+    OpenClaw's folder is its own staging area, and a thread's files are saved again under new names on each
     turn. So a copy is named by its SHA-256 and index.jsonl maps every staged name to its copy.
     """
     source, staged = _staged(stores)
