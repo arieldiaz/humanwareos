@@ -72,6 +72,6 @@ The credential feed becomes stale after 26 hours by default. Stale data remains 
 
 The instance should run the collector at least daily and after a key is created, rotated, or revoked. A failed provider must not suppress successful provider or Doppler observations. A total collection failure preserves the previous atomic output and exits nonzero.
 
-No finding automatically changes provider state. The dashboard supports review; explicit human authority remains required for revocation, billing changes, or production cutover.
+No finding automatically changes provider state. The dashboard supports review; explicit human authority remains required for revocation, billing changes, or production deploy.
 
 Optional `authNotifications` sends authentication failures, unavailable checks, impending expiry, and recovery directly to Slack using an injected bot token, without a model call. The instance owns the destination and schedule. Successful delivery records a metadata-only signature under `operations/credential-posture`; unchanged failures repeat at most daily, and failed delivery exits nonzero without advancing dedupe. The atomic posture snapshot is preserved if notification fails. A collector crash before snapshot creation is a supervisor failure, not a successful auth check. `--stdout` is observation-only and never sends alerts.
