@@ -37,7 +37,7 @@ test('owner close during a run records closure and posts the report without a ro
   await f.runtime.start(params);
   const result = await closeThreadTool(toolContext, {lifecycle: f.runtime}).execute('call', WORDS);
   assert.equal(result.isError, undefined);
-  assert.match(result.content[0].text, /final response/);
+  assert.match(result.content[0].text, /The close report is your reply to the owner: end the turn with exactly NO_REPLY/);
   assert.deepEqual(f.order, ['record:working', 'record:closed', 'report']);
   await f.runtime.end(params);
   assert.deepEqual(f.order.slice(3), [], 'in-process, the close is the latest event, so the run end records nothing');
@@ -342,12 +342,27 @@ test('a retry with no earlier close says so instead of posting', async () => {
   assert.deepEqual(slack.posts, []);
 });
 
-test('the tool tells the agent which close steps failed', async () => {
-  const lifecycle = {close: async ({retry}) => retry ? [] : ['Slack export (missing_scope)']};
-  const tool = closeThreadTool(toolContext, {lifecycle});
-  assert.match((await tool.execute('call', WORDS)).content[0].text, /failed: Slack export \(missing_scope\).*one plain line/);
-  assert.match((await tool.execute('call', {...WORDS, retry: true})).content[0].text, /^Closed: /);
+// One post per close: the agent stays silent whenever the posted report already says everything, and speaks only
+// for what the thread cannot show.
+test('the tool tells the agent which close steps failed, and to speak only when the thread does not say so', async () => {
+  let failed = ['Slack export (missing_scope)'];
+  const tool = closeThreadTool(toolContext, {lifecycle: {close: async () => failed}});
+  const said = async (words = WORDS) => (await tool.execute('call', words)).content[0].text;
+  assert.match(await said(), /failed: Slack export \(missing_scope\)\. The close report is your reply to the owner and names the failure: end the turn with exactly NO_REPLY/);
+  for (const unposted of ['close report post (channel_not_found)', 'close sequence (no data root)']) {
+    failed = ['Slack export (missing_scope)', unposted];
+    assert.match(await said(), /The close report did not post: put the complete answer to the owner's message in your final response/);
+  }
+  failed = ['Notion entry (EACCES)'];
+  assert.match(await said(), /failed: Notion entry \(EACCES\)\. The thread does not say this: your final response is one plain line/, 'the Notion queue fails after the post');
+  for (failed of [[], ['Slack export (missing_scope)']]) {
+    const retried = await said({...WORDS, retry: true});
+    assert.match(retried, /^Closed[:,] .*one plain line/, 'a retry answers "finish closing", which no report does');
+    assert.doesNotMatch(retried, /NO_REPLY/);
+  }
   assert.equal(tool.parameters.properties.retry.type, 'boolean');
+  assert.match(tool.description, /never while a decision is open with the owner/);
+  assert.match(tool.parameters.properties.followUps.description, /needs no decision from the owner/);
 });
 
 test('the closing agent writes both summaries: the tool requires them and hands them on as one paragraph and a clean list', async () => {
