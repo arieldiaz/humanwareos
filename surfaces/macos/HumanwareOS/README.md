@@ -1,0 +1,15 @@
+# HumanwareOS menu bar app
+
+A menu bar accessory for capture, tags, automatic time tracking and the open-thread list. Build it with `build-app.sh` (`debug` or `release`; ad-hoc signed unless the release helper supplies a Developer ID identity), test it with `surfaces/shared/swift-test.sh surfaces/macos/HumanwareOS`.
+
+## Capture
+
+⌥Space opens the capture panel. ⏎ sends the text as a note; the microphone in the panel, Record Audio Note in the menu, or an optional shortcut starts an audio note at once, and stopping it sends the recording. Both are clients of capture intake ([docs/voice-channel.md](docs/voice-channel.md)) through [HumanwareKit](surfaces/shared/HumanwareKit), exactly as the iPhone is: each capture is saved first in `~/Library/Application Support/HumanwareOS/Capture` and delivered from there by a background upload session, so a note typed offline is sent when the Mac is back. An original stays until the service confirms it and for 30 days after. Whatever is not sent (not enrolled, refused, still waiting) is said in the panel, and a waiting capture retries on its own.
+
+## Enroll this Mac
+
+The Mac has its own Cloudflare Access service token, created by hand and named for it (`mac`). Open `/enroll/` on the private domain, enter the token's Client ID and secret, copy the code text, and paste it in Settings. The Mac build is generic, so it sends to the capture host the code names and shows that host in Settings; the code is kept in the login keychain on this Mac only. Removing it in Settings forgets it locally; revoking it is deleting the token in Cloudflare.
+
+## Settings
+
+Settings holds the enrollment and the Record Audio Note shortcut, unset until recorded; ⌥Space and ⌃⌥T are refused because the app uses them.

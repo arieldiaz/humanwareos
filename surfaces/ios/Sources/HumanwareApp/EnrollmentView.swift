@@ -1,3 +1,4 @@
+import HumanwareKit
 import HumanwareShared
 import SwiftUI
 #if os(iOS)

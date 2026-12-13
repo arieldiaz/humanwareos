@@ -7,6 +7,8 @@ final class HotKey {
     private var ref: EventHotKeyRef?
     private let id: UInt32
     private let callback: () -> Void
+    /// Whether macOS accepted the combination.
+    private(set) var registered = false
 
     private static var nextID: UInt32 = 1
     private static var instances: [UInt32: HotKey] = [:]
@@ -30,7 +32,8 @@ final class HotKey {
             0,
             &ref
         )
-        if status == noErr {
+        registered = status == noErr
+        if registered {
             NSLog("HumanwareOS: registered global hotkey (keyCode \(keyCode), modifiers \(modifiers))")
         } else {
             NSLog("HumanwareOS: hotkey registration FAILED with OSStatus \(status)")
