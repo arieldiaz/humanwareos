@@ -86,6 +86,14 @@ class HealthLog(unittest.TestCase):
         self.assertEqual(self.run_tool("day", "2026-03-04")["count"], 0)
         self.assertEqual([json.loads(line)["event"] for line in self.lines()], ["logged", "revised", "removed"])
 
+    def test_a_revision_limited_to_a_source_cannot_reach_another_sources_entry(self):
+        mine = self.run_tool("add", body=weigh("2026-03-04T08:00:00-05:00", 80.5, "w1"))["entry"]
+        theirs = self.run_tool("add", body={**weigh("2026-03-04T09:00:00-05:00", 70, "w2"), "source": "ring"})["entry"]
+        self.run_tool("revise", theirs["id"], "--source", "scale", body={"note": "mine now"}, code=2)
+        self.run_tool("revise", "weight-0000000000", "--source", "scale", body={"note": "x"}, code=2)
+        self.assertEqual(self.run_tool("revise", mine["id"], "--source", "scale", body={"note": "ok"})["status"], "revised")
+        self.assertEqual(len(self.lines()), 3, "the refused revisions wrote nothing")
+
     def test_only_what_protects_arithmetic_is_validated(self):
         ok = {"domain": "sleep", "type": "period", "occurredAt": "2026-03-04T01:00:00-05:00", "source": "ring",
               "payload": {"totalSleepSeconds": 25_000, "somethingNew": {"nested": [1, 2]}, "stage": "rem"}}

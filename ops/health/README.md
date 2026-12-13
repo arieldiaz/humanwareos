@@ -10,7 +10,7 @@ The [meal log](../meals/README.md) is the food front end of this log, not a seco
 
 ```sh
 python3 ops/health/health.py --tz <zone> add < event.json
-python3 ops/health/health.py --tz <zone> revise <id> < fields.json
+python3 ops/health/health.py --tz <zone> revise <id> [--source S] < fields.json
 python3 ops/health/health.py --tz <zone> remove <id>
 python3 ops/health/health.py --tz <zone> day [YYYY-MM-DD | today | yesterday] [--include-private]
 python3 ops/health/health.py --tz <zone> range <first day> <last day> [--include-private]
@@ -41,7 +41,7 @@ An event on standard input:
 
 **Idempotent import:** an event with a `source` and `externalId` that are already on file is not written again. `add` prints `{"status": "exists", "entry": …}` naming the entry that stands and exits 0. A provider that changes a record after the fact (a day's step count, a corrected reading) is handled by importers through `Log.upsert`: it adds the entry, restates it only when the provider's numbers differ, keeps what the owner set (privacy, note), and does not bring back an entry the owner removed.
 
-**Corrections** are new events. `revise` names the fields that change and the rest carries over; an entry keeps its domain. `remove` ends it. Nothing is edited or deleted.
+**Corrections** are new events. `revise` names the fields that change and the rest carries over; an entry keeps its domain. With `--source S` it refuses any entry another source wrote, as if it did not exist; the MCP bridge uses this so a door corrects only its own entries. `remove` ends it. Nothing is edited or deleted.
 
 ## Reading
 

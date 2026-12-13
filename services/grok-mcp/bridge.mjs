@@ -1,6 +1,8 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, open, readFile, stat } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -10,6 +12,8 @@ export class OperationConflictError extends Error {}
 const MOUNT = /^\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{2,63}$/;
 const RESERVED_ENV = new Set(["GROK_MCP_TOKEN", "GROK_MCP_OWNER_PASSWORD"]);
+const HEALTH_SOURCE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const HEALTH_TOOL = resolve(dirname(fileURLToPath(import.meta.url)), "../../ops/health/health.py");
 const ROOTS = ["turnRoot", "workRoot", "memoryProposalRoot", "artifactStageRoot"];
 
 export function validateConfig(config) {
@@ -43,7 +47,7 @@ export function validateConfig(config) {
   if (!Array.isArray(config.clients) || config.clients.length === 0) {
     throw new Error("grok-mcp requires at least one client");
   }
-  const seen = { id: new Set(), mountPath: new Set(), clientId: new Set(), keyEnv: new Set() };
+  const seen = { id: new Set(), mountPath: new Set(), clientId: new Set(), keyEnv: new Set(), healthSource: new Set() };
   const unique = (kind, value) => {
     if (seen[kind].has(value)) throw new Error(`duplicate client ${kind}: ${value}`);
     seen[kind].add(value);
@@ -77,6 +81,10 @@ export function validateConfig(config) {
         throw new Error(`client ${client.id} keyEnv is invalid`);
       }
       unique("keyEnv", client.keyEnv);
+    }
+    if (client.healthLog !== undefined) {
+      if (!HEALTH_SOURCE.test(client.healthLog?.source ?? "")) throw new Error(`client ${client.id} healthLog.source is invalid`);
+      unique("healthSource", client.healthLog.source);
     }
     if (!Array.isArray(client.contextFiles) || client.contextFiles.length === 0) {
       throw new Error(`client ${client.id} requires at least one context file`);
@@ -182,6 +190,25 @@ function quote(value) {
 
 function escapeHtml(value) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
+// The one write into the health log goes through health.py, which validates and files it.
+// A refusal (exit 2) carries its one-line message back; anything else is not shown.
+function healthTool(args, input, dataRoot) {
+  return new Promise((resolveRun, reject) => {
+    const child = spawn("python3", [HEALTH_TOOL, ...args], { env: { ...process.env, HUMANWARE_DATA_ROOT: dataRoot }, stdio: ["pipe", "pipe", "pipe"], timeout: 20_000 });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (chunk) => { out += chunk; });
+    child.stderr.on("data", (chunk) => { err += chunk; });
+    child.on("error", () => reject(new Error("the health log could not be written")));
+    child.on("close", (code) => {
+      if (code === 0) return resolveRun(JSON.parse(out));
+      reject(new Error(code === 2 ? err.trim().replace(/^health: /, "") : "the health log could not be written"));
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify(input));
+  });
 }
 
 // One client's door: its read list, its destinations, and its name on every record.
@@ -317,5 +344,17 @@ export class Bridge {
       location: logicalPath(this.dataRoot, root),
       nextStep: "Review, then promote through the Humanware artifact service.",
     };
+  }
+
+  // Write only: the answer is the entry's id and whether it was created, already there, or revised.
+  // The door's source and the operationId (as externalId) come from here, never from the caller.
+  async logHealthEvent({ operationId, supersedes, ...event }) {
+    const { source } = this.client.healthLog;
+    if (!ID.test(operationId)) throw new Error("operationId has an invalid format");
+    if (supersedes !== undefined && !ID.test(supersedes)) throw new Error("supersedes has an invalid format");
+    const args = supersedes ? ["revise", supersedes, "--source", source] : ["add"];
+    const body = { ...event, source, ...(supersedes ? {} : { externalId: operationId }) };
+    const { status, entry } = await healthTool(args, body, this.dataRoot);
+    return { id: entry.id, status };
   }
 }

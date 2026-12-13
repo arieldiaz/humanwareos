@@ -117,6 +117,27 @@ export function buildMcpServer(bridge) {
     },
     tool((input) => bridge.stageArtifact(input)),
   );
+
+  if (bridge.client.healthLog) {
+    server.registerTool(
+      "log_health_event",
+      {
+        description: `Append one event the owner reports to their health log: a meal, drink, reading, workout, check-in, sensation, medication or fast. Call once per event with a unique operationId; a retry with the same operationId changes nothing. This is write-only: it returns the entry id and status, and nothing in the log can be read back through ${label}. To correct an event you logged, send the corrected event with supersedes set to the id returned for it.`,
+        inputSchema: z.object({
+          operationId: IDENTIFIER,
+          domain: z.string().min(1).max(40).describe("food, sleep, readiness, activity, heart, weight, body_measurement, blood_pressure, workout, checkin, sensation, medication, fast or private"),
+          type: z.string().min(1).max(40).describe("lowercase name within the domain, such as meal, drink, reading, session or note"),
+          occurredAt: z.string().min(1).max(64).describe("when it happened, ISO 8601 with a UTC offset, never in the future"),
+          payload: z.record(z.string(), z.unknown()),
+          privacy: z.string().max(16).optional(),
+          note: z.string().max(2_000).optional(),
+          supersedes: IDENTIFIER.optional(),
+        }),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      },
+      tool((input) => bridge.logHealthEvent(input)),
+    );
+  }
   return server;
 }
 
