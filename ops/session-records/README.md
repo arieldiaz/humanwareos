@@ -16,6 +16,10 @@ Gives every session one folder in the data root holding its full record, so no c
 
 Every run end starts `write` in the gateway plugin, one at a time per session. The session console build starts it once more for each session whose usage reports it has just appended, because a run's report reaches the ledger after that first capture. A folder lock keeps all writers serial. Unchanged sources are not recopied; a copy replaced by anything but its own extension is kept under a versioned name. A copy is verified when it and the source's first copied bytes hash the same.
 
+## Attachments
+
+`evidence/sessions/attachments/` holds every file OpenClaw staged for a channel message: a screenshot, a document, a voice note. OpenClaw's `media/inbound/` is its own staging folder, and it saves a thread's files again under new names on each turn. So each distinct content is copied once, named `<sha256><extension>`, and `index.jsonl` has one line per staged name: `name` (the name transcripts cite), `file`, `sha256`, `bytes`, `modifiedAt`, `capturedAt`. Every `write` captures what is new, so a file is copied within one run of arriving; `verify --all` re-checks every copy.
+
 ## Commands
 
 ```sh
@@ -24,6 +28,7 @@ session_records.py backfill [--dry-run] [--since YYYY-MM-DD] [--limit N]
 session_records.py seal --session <id> < steps.json
 session_records.py verify <folder> | --all
 session_records.py index
+session_records.py attachments
 session_records.py audit [--since YYYY-MM-DD]
 ```
 

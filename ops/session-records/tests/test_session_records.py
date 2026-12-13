@@ -277,6 +277,36 @@ class SessionRecordsTest(unittest.TestCase):
         self.assertEqual((again["bytes"], again["transcriptLines"]), (0, 0))
         self.assertEqual(tree(self.f.data), before)
 
+    def test_staged_attachments_are_copied_once_per_content_and_outlive_the_cache(self):
+        inbound, root = self.f.state / "media" / "inbound", self.f.data / "evidence" / "sessions" / "attachments"
+        (inbound / "kept").mkdir(parents=True)
+        for name, data in (("a.PNG", b"shot"), ("b.png", b"shot"), ("kept/memo.m4a", b"voice"), (".c.png.tmp", b"half"), ("odd", b"bare")):
+            (inbound / name).write_bytes(data)
+        self.assertEqual(self.write()["attachments"], {"staged": 4, "indexed": 4, "copied": 3})
+        sha = {data: hashlib.sha256(data).hexdigest() for data in (b"shot", b"voice", b"bare")}
+        self.assertEqual(tree(root).keys() - {"index.jsonl"}, {sha[b"shot"] + ".png", sha[b"voice"] + ".m4a", sha[b"bare"]})
+        index = [json.loads(line) for line in (root / "index.jsonl").read_text().splitlines()]
+        self.assertEqual([(line["name"], line["file"], line["bytes"]) for line in index],
+                         [("a.PNG", sha[b"shot"] + ".png", 4), ("b.png", sha[b"shot"] + ".png", 4), ("kept/memo.m4a", sha[b"voice"] + ".m4a", 5), ("odd", sha[b"bare"], 4)])
+        self.assertEqual(stat.S_IMODE((root / index[0]["file"]).stat().st_mode), 0o600)
+        before = tree(self.f.data)
+        (inbound / "a.PNG").unlink()
+        (inbound / "c.png").write_bytes(b"later")
+        self.assertEqual(R.capture_attachments(self.f.stores), {"staged": 4, "indexed": 1, "copied": 1})
+        after = tree(self.f.data)
+        self.assertEqual({name: value for name, value in after.items() if name in before and not name.endswith("index.jsonl")},
+                         {name: value for name, value in before.items() if not name.endswith("index.jsonl")})
+        self.assertEqual(R.capture_attachments(self.f.stores)["indexed"], 0)
+        self.assertEqual(tree(self.f.data), after)
+        self.assertEqual(R.verify_attachments(self.f.stores), [])
+        (root / index[2]["file"]).write_bytes(b"tampered")
+        self.assertEqual(R.verify_attachments(self.f.stores), [f"{index[2]['file']}: copy does not match its recorded hash"])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = R.main(["--data-root", str(self.f.data), "--openclaw-state", str(self.f.state), "--claude-root", str(self.f.claude),
+                           "--codex-home", str(self.f.codex), "--cursor-root", str(self.f.cursor), "verify", "--all"])
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL attachments:", out.getvalue())
+
     def test_stores_are_read_only_and_nothing_is_written_outside_the_data_root(self):
         stores = [self.f.state, self.f.claude, self.f.codex, self.f.cursor]
         modes = {}

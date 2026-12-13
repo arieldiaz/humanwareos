@@ -45,6 +45,8 @@ PROJECTIONS = ("transcript.jsonl", "usage.json", "summary.md")
 SEALED = ("slack-thread.json", "close.json", "technical.md")
 WORDS = ("summary", "technical", "followUps")  # what the closing agent wrote; close.json keeps the first attempt's
 CLOSE_STEPS = ("capture", "slackThread", "summary", "ledger", "post", "notion")
+ATTACHMENTS = "attachments"
+SUFFIX = re.compile(r"\.[a-z0-9]{1,16}")
 NOTION_CLOSED = "\u2705 Closed"  # the Notion projector's label for a thread its owner closed
 
 
@@ -919,6 +921,78 @@ def _write_plan(stores, plan, ledger, folder, dry):
             "projectionsChanged": sorted(name for name, flag in changed.items() if flag), "verified": document["verified"]}
 
 
+# --- attachments --------------------------------------------------------------------
+
+def _staged(stores):
+    source = stores.openclaw / "media" / "inbound"
+    if not source.is_dir():
+        return source, []
+    return source, sorted(path for path in source.rglob("*") if path.is_file() and not path.is_symlink()
+                          and not any(part.startswith(".") for part in path.relative_to(source).parts))
+
+
+def _attachment_index(root):
+    return [json.loads(line) for line in (read_bytes(root / "index.jsonl") or b"").splitlines()]
+
+
+def capture_attachments(stores):
+    """Copy every file OpenClaw has staged for a channel message into evidence, once per content.
+
+    OpenClaw's folder is its own staging area, and a thread's files are saved again under new names on each
+    turn. So a copy is named by its SHA-256 and index.jsonl maps every staged name to its copy.
+    """
+    source, staged = _staged(stores)
+    report = {"staged": len(staged), "indexed": 0, "copied": 0}
+    if not staged:
+        return report
+    root = stores.sessions / ATTACHMENTS
+    with folder_lock(root):
+        index = _attachment_index(root)
+        known, fresh = {line["name"] for line in index}, []
+        for path in staged:
+            name = path.relative_to(source).as_posix()
+            if name in known:
+                continue
+            temp, digest, size = _temp(root / "incoming"), hashlib.sha256(), 0
+            try:
+                modified = os.stat(path).st_mtime
+                with open(temp, "wb") as handle:
+                    for chunk in _chunks({"path": path}):
+                        digest.update(chunk)
+                        handle.write(chunk)
+                        size += len(chunk)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except FileNotFoundError:  # expired between the listing and the copy
+                temp.unlink(missing_ok=True)
+                continue
+            sha, suffix = digest.hexdigest(), path.suffix.lower()
+            dest = root / (sha + (suffix if SUFFIX.fullmatch(suffix) else ""))
+            if dest.exists():
+                os.remove(temp)
+            else:
+                os.chmod(temp, 0o600)
+                os.replace(temp, dest)
+                report["copied"] += 1
+            fresh.append({"name": name, "file": dest.name, "sha256": sha, "bytes": size,
+                          "modifiedAt": iso(modified * 1000), "capturedAt": now()})
+        if fresh:
+            write_atomic(root / "index.jsonl", "".join(dumps(line) + "\n" for line in index + fresh).encode())
+        report["indexed"] = len(fresh)
+    return report
+
+
+def verify_attachments(stores):
+    """Problems found re-checking every indexed attachment copy against its recorded hash."""
+    root, checked, problems = stores.sessions / ATTACHMENTS, {}, []
+    for line in _attachment_index(root):
+        if line["file"] not in checked:
+            checked[line["file"]] = sha_file(root / line["file"]) == line["sha256"]
+            if not checked[line["file"]]:
+                problems.append(f"{line['file']}: copy does not match its recorded hash")
+    return problems
+
+
 # --- commands -----------------------------------------------------------------------
 
 def plan_for(stores, catalog, query):
@@ -959,7 +1033,9 @@ def plan_for(stores, catalog, query):
 
 def command_write(stores, query):
     catalog = Catalog(stores)
-    return write_plan(stores, plan_for(stores, catalog, query), Ledger(stores))
+    result = write_plan(stores, plan_for(stores, catalog, query), Ledger(stores))
+    result["attachments"] = capture_attachments(stores)
+    return result
 
 
 def command_seal(stores, query, payload):
@@ -1173,6 +1249,7 @@ def main(argv=None):
     verify.add_argument("folder", nargs="?")
     verify.add_argument("--all", action="store_true")
     commands.add_parser("index", help="one line per session folder")
+    commands.add_parser("attachments", help="copy the files OpenClaw has staged for channel messages into evidence")
     audit = commands.add_parser("audit", help="closes without a Notion page and Notion closes without a record; exits 1 on any")
     audit.add_argument("--since", help="YYYY-MM-DD; skip threads that started earlier")
     args = parser.parse_args(argv)
@@ -1183,6 +1260,8 @@ def main(argv=None):
     stores = Stores(args.data_root, args.openclaw_state, args.claude_root, args.codex_home, args.cursor_root)
     if args.command == "write":
         print(json.dumps(command_write(stores, args.session), indent=2))
+    elif args.command == "attachments":
+        print(json.dumps(capture_attachments(stores), indent=2))
     elif args.command == "seal":
         print(json.dumps(command_seal(stores, args.session, json.load(sys.stdin)), indent=2))
     elif args.command == "backfill":
@@ -1201,6 +1280,13 @@ def main(argv=None):
                 print(f"note {folder.name}: {line}")
             if not problems:
                 print(f"ok {folder.name}")
+        if args.all:
+            problems = verify_attachments(stores)
+            failed += bool(problems)
+            for line in problems:
+                print(f"FAIL {ATTACHMENTS}: {line}")
+            if not problems:
+                print(f"ok {ATTACHMENTS}")
         return 1 if failed else 0
     elif args.command == "audit":
         problems = command_audit(stores, args.since)
