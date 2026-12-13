@@ -16,6 +16,7 @@ SCRIPT = pathlib.Path(__file__).parents[1] / "build-session-console.py"
 SPEC = importlib.util.spec_from_file_location("session_console", SCRIPT)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
+import openclaw_sessions  # noqa: E402  (the builder put ops/lib on sys.path)
 
 
 class SessionConsoleTest(unittest.TestCase):
@@ -718,6 +719,49 @@ class CanonicalSessionReaderTest(unittest.TestCase):
         self.db.execute('INSERT INTO transcript_events VALUES (?, ?, ?, ?, NULL)', ('current', 1, json.dumps(records[0]), 1))
         self.db.commit()
         self.assertEqual(list(MODULE.iter_transcript_records(self.root, 'liv', self.entry)), records)
+
+    def brotli(self, text):
+        node = os.environ.get('NODE_BIN') or shutil.which('node')
+        return subprocess.run([node, '-e', 'process.stdout.write(require("zlib").brotliCompressSync(require("fs").readFileSync(0)))'],
+                              input=text.encode(), capture_output=True, check=True).stdout
+
+    def trajectory_table(self, rows):
+        """OpenClaw 2026.12 layout: events of 1 KiB or more are brotli in event_payload and event_json is empty."""
+        self.db.execute('CREATE TABLE trajectory_runtime_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, run_id TEXT, '
+                        'event_json TEXT NOT NULL, created_at INTEGER NOT NULL, event_utf8_bytes INTEGER, event_payload BLOB, event_codec TEXT, '
+                        'PRIMARY KEY (session_id, seq))')
+        for seq, event in rows:
+            text = json.dumps(event)
+            packed = len(text) >= 1024
+            self.db.execute('INSERT INTO trajectory_runtime_events VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                            ('current', seq, 'run-1', '' if packed else text, 1000 + seq, len(text.encode()),
+                             self.brotli(text) if packed else None, 'br' if packed else None))
+        self.db.commit()
+
+    def test_brotli_trajectory_events_are_read_with_the_plain_ones(self):
+        small = {'type': 'prompt.submitted', 'data': {}}
+        large = {'type': 'model.completed', 'data': {'text': 'x' * 2048}}
+        self.trajectory_table([(1, small), (2, large), (3, small)])
+        events = list(MODULE.iter_trajectory_events(self.root, 'liv'))
+        self.assertEqual([row['event'] for row in events], [small, large, small])
+        self.assertEqual([row['seq'] for row in events], [1, 2, 3])
+
+    def test_trajectory_payload_that_cannot_be_trusted_stops_the_read(self):
+        self.trajectory_table([(1, {'type': 'model.completed', 'data': {'text': 'x' * 2048}})])
+        self.db.execute('UPDATE trajectory_runtime_events SET event_utf8_bytes = event_utf8_bytes - 1')
+        self.db.commit()
+        with self.assertRaises(openclaw_sessions.SessionStoreError):
+            list(MODULE.iter_trajectory_events(self.root, 'liv'))
+        self.db.execute('UPDATE trajectory_runtime_events SET event_codec = ?', ('lz4',))
+        self.db.commit()
+        with self.assertRaisesRegex(openclaw_sessions.SessionStoreError, 'codec'):
+            list(MODULE.iter_trajectory_events(self.root, 'liv'))
+
+    def test_build_completes_with_brotli_trajectory_events(self):
+        self.trajectory_table([(1, {'type': 'session.started', 'ts': '2026-09-09T12:00:00Z', 'data': {}}),
+                               (2, {'type': 'model.completed', 'ts': '2026-09-09T12:00:01Z', 'data': {'text': 'x' * 2048}})])
+        result, _ = MODULE.build(str(self.root/'data'), str(self.root/'agents'), dry_run=True)
+        self.assertEqual(result['summary']['total'], 1)
 
     def test_transcript_event_shape_order_usage_and_wal_visibility(self):
         self.db.execute('PRAGMA journal_mode=WAL')
