@@ -32,7 +32,9 @@ The human's current task instructions override ordinary style and workflow defau
 
 `skills/*/SKILL.md` files are optional procedures invoked for a bounded task. A skill may sequence work, name evidence to inspect, and define a completion condition. It may not establish global policy, copy a domain rule, define reply or lifecycle behavior, select an execution profile, or add standing identity instructions.
 
-The immutable runtime carries one canonical skill directory and projects it into every agent workspace. Agent-local workspace skills are unsupported because they create hidden policy and identity drift. A useful local procedure is either project material in the data plane or a proposed framework skill through review.
+A skill lives with the widest group that would use it. The framework's `skills/` holds procedures any installation would use. The instance's `skills/` holds the human's own procedures that apply across their projects; it may add a skill but never reuse a framework skill's name. A procedure that only makes sense inside one codebase lives in that project's repository and loads only for work there.
+
+The immutable runtime assembles the framework and instance skills into one canonical directory and projects it into every agent workspace. Agent-local workspace skills are unsupported because they create hidden policy and identity drift.
 
 ## Three source classes
 

@@ -64,10 +64,15 @@ printf '%s\n' 'local server config' > "$INSTANCE/services/runtime-fixture/config
 printf '%s\n' 'must not enter the runtime' > "$INSTANCE/services/openclaw/gateway-launch.sh"
 printf '%s\n' '{"enabled":true}' > "$INSTANCE/services/openclaw.json"
 printf '%s\n' 'must not enter the runtime' > "$INSTANCE/ops/deploy.sh"
+mkdir -p "$INSTANCE/skills/house-style"
+printf '%s\n' 'instance procedure' > "$INSTANCE/skills/house-style/SKILL.md"
 DEPENDENCY_OUTPUT=$("$FRAMEWORK/scripts/build-runtime.sh" "$FRAMEWORK" "$INSTANCE")
 DEPENDENCY_BUILD=$(printf '%s\n' "$DEPENDENCY_OUTPUT" | sed -n 's/^build-runtime: built //p')
 [ -d "$DEPENDENCY_BUILD" ]
 [ -f "$DEPENDENCY_BUILD/config/services/runtime-fixture/config" ]
+# The runtime's one skill directory holds the framework's skills and the instance's.
+[ -f "$DEPENDENCY_BUILD/instructions/skills/review/SKILL.md" ]
+[ "$(cat "$DEPENDENCY_BUILD/instructions/skills/house-style/SKILL.md")" = "instance procedure" ]
 [ ! -e "$DEPENDENCY_BUILD/config/services/openclaw" ]
 [ ! -e "$DEPENDENCY_BUILD/config/services/openclaw.json" ]
 [ ! -e "$DEPENDENCY_BUILD/config/ops" ]
@@ -138,6 +143,14 @@ if "$FRAMEWORK/scripts/validate-instance.sh" "$FRAMEWORK" "$INSTANCE" >/dev/null
   exit 1
 fi
 cp "$TEST_ROOT/domain.json" "$INSTANCE/surfaces/domain.json"
+
+mkdir -p "$INSTANCE/skills/review"
+printf '%s\n' 'shadow' > "$INSTANCE/skills/review/SKILL.md"
+if "$FRAMEWORK/scripts/validate-instance.sh" "$FRAMEWORK" "$INSTANCE" >/dev/null 2>&1; then
+  printf '%s\n' "runtime-boundaries: an instance skill reusing a framework name was not rejected" >&2
+  exit 1
+fi
+rm -r "$INSTANCE/skills/review"
 
 mkdir -p "$INSTANCE/memory"
 printf '%s\n' "must not be tracked" > "$INSTANCE/memory/example.md"
