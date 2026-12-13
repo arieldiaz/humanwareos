@@ -512,7 +512,7 @@ def sql(root: Path, statement: str) -> dict:
         connection.set_authorizer(lambda action, *_: sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY)
         try:
             rows = [dict(row) for row in connection.execute(statement).fetchmany(1000)]
-        except sqlite3.Error as error:
+        except (sqlite3.Error, sqlite3.Warning) as error:
             raise HealthError(f"sql: {error}") from error
         built = dict(connection.execute("SELECT key, value FROM meta").fetchall())
     finally:
