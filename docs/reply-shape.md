@@ -22,7 +22,7 @@ Leave out how the tools behaved and internals the question is not about. Link an
 
 Never ask them to remember something for later: create the durable wake, then name it.
 
-A correction is a refinement: change what was named, keep the rest, and keep the exchange as an example before proposing a rule.
+A correction is a refinement: change what was named, keep the rest, and use any structure the human explicitly requested. Keep the exchange as an example before proposing a rule.
 
 ## Closing and media
 
