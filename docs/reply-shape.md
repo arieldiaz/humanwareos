@@ -10,7 +10,7 @@ The control plane marks an admitted turn working. The selected execution path re
 
 ## What a reply owes the human
 
-Clarity is the requirement; length and detail are choices. Detail earns its place by telling the human something they need and do not already know.
+Clarity is the requirement; length and detail are choices. Detail earns its place by telling the human something they need and lack.
 
 Open with what the human needs first: the answer, or, when reporting work, its state. A decision or action that needs them comes next, before supporting detail. Anything open means not done.
 
