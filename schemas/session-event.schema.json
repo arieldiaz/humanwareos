@@ -193,6 +193,8 @@
             "rootSessionId": {"anyOf": [{"type": "string", "pattern": "^[A-Za-z0-9_./:@+\\-]{1,256}$"}, {"type": "null"}]},
             "model": {"anyOf": [{"type": "string", "pattern": "^[A-Za-z0-9_./:@+\\-]{1,256}$"}, {"type": "null"}]},
             "reasoning": {"anyOf": [{"type": "string", "pattern": "^[A-Za-z0-9_./:@+\\-]{1,256}$"}, {"type": "null"}]},
+            "purpose": {"anyOf": [{"type": "string", "minLength": 1, "maxLength": 256}, {"type": "null"}]},
+            "harness": {"anyOf": [{"type": "string", "pattern": "^[A-Za-z0-9_./:@+\\-]{1,256}$"}, {"type": "null"}]},
             "status": {"enum": ["ok", "error", "timeout", "killed", "reset", "deleted", "unknown"]},
             "durationMs": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
           },

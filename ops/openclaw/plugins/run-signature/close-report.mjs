@@ -68,14 +68,16 @@ export function usageLine(usage) {
 
 const WORKER_LINES = 8;
 
-// One line per worker run the ledger's run registry observed under this session: model, outcome, duration,
-// tokens and list-price equivalent. A local model has no API price; anything not observed prints as unavailable.
+// One line per worker run the ledger's run registry observed under this session: purpose, model, harness,
+// execution location, outcome, duration, tokens and list-price equivalent. Anything unobserved prints as unavailable.
 export function workerLines(workers, limit = WORKER_LINES) {
   if (!Array.isArray(workers) || !workers.length) return [];
   const span = ms => ms < 60000 ? `${Math.max(1, Math.round(ms / 1000))}s` : duration(ms / 1000);
   const lines = workers.slice(0, limit).map(worker => `- Worker: ${[
+    worker.purpose || "purpose unavailable",
     worker.model ? String(worker.model).split("/").at(-1) : "model unavailable",
-    worker.local && "local",
+    worker.harness || "harness unavailable",
+    worker.local ? "local" : "hosted",
     worker.status ?? "not finished",
     worker.durationMs != null && span(worker.durationMs),
     worker.tokens ? `${compact(worker.tokens)} tok` : "tokens unavailable",

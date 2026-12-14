@@ -62,20 +62,20 @@ test("unpriced reports are counted, and missing usage is never printed as zero",
 
 test("each worker run prints one line, and what the ledger did not observe is never printed as zero", () => {
   const workers = [
-    {runId: "w1", model: "claude-cli/claude-sonnet-5-5", local: false, status: "ok", durationMs: 240000, tokens: 120400, amount: 0.314},
-    {runId: "w2", model: "ollama/qwen3-coder:30b", local: true, status: "ok", durationMs: 12000, tokens: 1000, amount: 0},
+    {runId: "w1", purpose: "repo-scout", model: "claude-cli/claude-sonnet-5-5", harness: "openclaw", local: false, status: "ok", durationMs: 240000, tokens: 120400, amount: 0.314},
+    {runId: "w2", purpose: "document-extract", model: "ollama/qwen3-coder:30b", harness: "openclaw", local: true, status: "ok", durationMs: 12000, tokens: 1000, amount: 0},
     {runId: "w3", model: "openrouter/google/gemini-4-neon", local: false, status: "error", durationMs: 400, tokens: null, amount: null},
-    {runId: "w4", model: null, local: false, status: null, durationMs: null, tokens: 5550000, amount: 7},
+    {runId: "w4", purpose: "review", model: null, harness: "openclaw", local: false, status: null, durationMs: null, tokens: 5550000, amount: 7},
   ];
   assert.deepEqual(workerLines(workers), [
-    "- Worker: claude-sonnet-5-5 · ok · 4m · 120k tok · $0.31",
-    "- Worker: qwen3-coder:30b · local · ok · 12s · 1k tok",
-    "- Worker: gemini-4-neon · error · 1s · tokens unavailable · price unavailable",
-    "- Worker: model unavailable · not finished · 5.5M tok · $7.00",
+    "- Worker: repo-scout · claude-sonnet-5-5 · openclaw · hosted · ok · 4m · 120k tok · $0.31",
+    "- Worker: document-extract · qwen3-coder:30b · openclaw · local · ok · 12s · 1k tok",
+    "- Worker: purpose unavailable · gemini-4-neon · harness unavailable · hosted · error · 1s · tokens unavailable · price unavailable",
+    "- Worker: review · model unavailable · openclaw · hosted · not finished · 5.5M tok · $7.00",
   ]);
   assert.deepEqual(workerLines(workers, 2).slice(2), ["- Workers: 2 more on the session page"]);
   for (const none of [undefined, null, [], {error: "OSError"}]) assert.deepEqual(workerLines(none), []);
-  assert.equal(formatCloseReport({usage: {...FABLE, workers: workers.slice(1, 2)}}).split("\n")[2], "- Worker: qwen3-coder:30b · local · ok · 12s · 1k tok");
+  assert.equal(formatCloseReport({usage: {...FABLE, workers: workers.slice(1, 2)}}).split("\n")[2], "- Worker: document-extract · qwen3-coder:30b · openclaw · local · ok · 12s · 1k tok");
 });
 
 test("records one idempotent completion event", async () => {

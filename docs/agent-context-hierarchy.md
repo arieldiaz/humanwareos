@@ -24,7 +24,7 @@ Harness, model, reasoning, permissions, and working directory are execution-prof
 
 ### Layer 4 — current memory projection
 
-The data plane supplies concise non-normative context: active facts, decisions, project state, and references to evidence. Memory can inform judgment but cannot establish a rule. Contradictory memory is stale data to correct, never a policy tiebreaker.
+The data plane supplies concise non-normative context: active facts, decisions, project state, and references to evidence. Memory can inform judgment but cannot establish a rule. Contradictory memory is stale data to correct, never a policy tiebreaker. One projection is loaded every turn: `current/memory/portrait.md`, a short portrait of the human, which workspace materialization appends to each root agent's `USER.md`. It describes the reader, adds no rules, and never enters a repository or the runtime build.
 
 The human's current task instructions override ordinary style and workflow defaults. Privacy, security, data scope, and authorization boundaries remain binding; historical memory cannot override the current request.
 

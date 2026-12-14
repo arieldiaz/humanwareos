@@ -365,7 +365,7 @@ test('the tool tells the agent which close steps failed, and to speak only when 
   assert.match(tool.parameters.properties.followUps.description, /needs no decision from the owner/);
 });
 
-test('the closing agent writes both summaries: the tool requires them and hands them on as one paragraph and a clean list', async () => {
+test('the closing agent writes both summaries: the tool preserves readable Markdown and cleans the follow-up list', async () => {
   const closes = [];
   const tool = closeThreadTool(toolContext, {lifecycle: {close: async turn => { closes.push(turn); return []; }}});
   assert.deepEqual(tool.parameters.required, ['summary', 'technical']);
@@ -376,7 +376,7 @@ test('the closing agent writes both summaries: the tool requires them and hands 
   }
   assert.deepEqual(closes, [], 'nothing is recorded without them');
   await tool.execute('call', {summary: ' Asked for X.\n\nDid X. ', technical: '- repo r\n- PR 1\n', followUps: [' rerun the backup ', '', 3]});
-  assert.deepEqual(closes[0].summaries, {summary: 'Asked for X. Did X.', technical: '- repo r\n- PR 1', followUps: ['rerun the backup']});
+  assert.deepEqual(closes[0].summaries, {summary: 'Asked for X.\n\nDid X.', technical: '- repo r\n- PR 1', followUps: ['rerun the backup']});
   await tool.execute('call', {summary: 'Done.', technical: 'PR 1.'});
   assert.deepEqual(closes[1].summaries.followUps, []);
 });

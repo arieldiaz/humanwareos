@@ -31,7 +31,7 @@ export function closeThreadTool(context, {lifecycle}) {
     name: "close_thread",
     description: "Close this Slack thread. Call it only when the owner asks to close the thread, after finishing the other requested work, and never while a decision is open with the owner: ask, and close after the answer. You write the session's two summaries; the host records closure, seals the session record with them and posts the close report, which leads with your summary, at once. That report is your reply to the owner: end the turn with exactly NO_REPLY and touch no other state after calling it.",
     parameters: {type: "object", additionalProperties: false, required: ["summary", "technical"], properties: {
-      summary: {type: "string", description: "Your whole answer to the owner, two to four plain sentences in one paragraph: what was asked, what was decided, what changed, and what is still open. If that cannot carry the answer, reply without closing. No headings, lists or internal identifiers."},
+      summary: {type: "string", description: "Your whole answer to the owner in concise Markdown: what was asked, what was decided, what changed, what remains open, and who owns it. Use short paragraphs or bullets when they make the outcome easier to scan. Omit internal identifiers unless the decision turns on them."},
       technical: {type: "string", description: "For whoever picks this work up later, in Markdown: repositories, pull requests, files and services touched, the commands that mattered, the evidence read, and known gaps."},
       followUps: {type: "array", items: {type: "string"}, description: "Work still open after this close that needs no decision from the owner, one short item each. Omit when nothing is open."},
       retry: {type: "boolean", description: "Only to finish an earlier close whose report named a step that was not saved: runs just the missing or failed steps and keeps the summaries that close recorded."},
@@ -40,7 +40,7 @@ export function closeThreadTool(context, {lifecycle}) {
     // unconditionally, so the owner's request as the agent understood it is the authority.
     async execute(_toolCallId, params) {
       const text = value => typeof value === "string" ? value.trim() : "";
-      const summaries = {summary: text(params?.summary).replace(/\s*\n\s*/g, " "), technical: text(params?.technical),
+      const summaries = {summary: text(params?.summary), technical: text(params?.technical),
         followUps: (Array.isArray(params?.followUps) ? params.followUps : []).map(text).filter(Boolean)};
       if (!summaries.summary || !summaries.technical) return reply("close_thread needs both summary and technical; nothing was closed.", true);
       let failed;
