@@ -18,7 +18,7 @@ Each `docs/*.md` file owns one reusable subject, such as replies, permissions, c
 
 ### Layer 3 — identity template plus instance overlay
 
-HumanwareOS supplies durable identity templates such as Liv and Max. The private instance may add a person's chosen name, voice preference, memory scope, channel account, and narrower authority. An overlay cannot restate or weaken framework rules.
+HumanwareOS supplies durable identity templates such as Liv and Max. The private instance may add a person's chosen name, voice preference, memory scope, channel account, and narrower authority. An overlay cannot restate or weaken framework rules. The instance may also supply `USER.md`, a short portrait of the human that every root agent loads; it describes the reader and adds no rules.
 
 Harness, model, reasoning, permissions, and working directory are execution-profile fields. They are not identity facts.
 

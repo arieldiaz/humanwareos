@@ -97,6 +97,9 @@ mkdir -p "$BUILD_DIR/framework/surfaces/macos"
 cp -R "$FRAMEWORK_DIR/surfaces/macos/service-app" "$BUILD_DIR/framework/surfaces/macos/service-app"
 cp "$INSTANCE_DIR/AGENTS-instance.md" "$BUILD_DIR/instructions/AGENTS-instance.md"
 cp -R "$INSTANCE_DIR/agents" "$BUILD_DIR/instructions/agent-overlays"
+if [ -f "$INSTANCE_DIR/USER.md" ]; then
+  cp "$INSTANCE_DIR/USER.md" "$BUILD_DIR/instructions/USER-instance.md"
+fi
 if [ -d "$INSTANCE_DIR/docs" ]; then
   cp -R "$INSTANCE_DIR/docs/." "$BUILD_DIR/instructions/docs/"
 fi
