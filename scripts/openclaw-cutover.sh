@@ -174,7 +174,8 @@ services() {
 #            gateway replaces its own plugins once their in-flight runs finish
 #   restart  everything else, and everything this cannot prove
 # The live settings are the ones proven on an isolated gateway: a new load path for the same
-# plugin replaces that plugin, and an exec secrets provider's command is read on each use. Every
+# plugin replaces that plugin, an exec secrets provider's command is read on each use, and the
+# media retention window is read by each hourly sweep. Every
 # other changed key restarts under approval, because hybrid reload restarts the gateway by itself
 # for a key it cannot apply hot.
 deploy_path() {
@@ -198,7 +199,8 @@ deploy_path() {
     def plugin: tostring | split("/") | last;
     ($live[0].plugins.load.paths // []) as $loaded | ($candidate[0].plugins.load.paths // []) as $wanted
     | def applies_live: (.[0:3] == ["plugins", "load", "paths"] and length == 4 and ($loaded[.[3]] | plugin) == ($wanted[.[3]] | plugin))
-      or (.[0:2] == ["secrets", "providers"] and length >= 4 and (.[3] == "command" or .[3] == "trustedDirs"));
+      or (.[0:2] == ["secrets", "providers"] and length >= 4 and (.[3] == "command" or .[3] == "trustedDirs"))
+      or . == ["attachments", "ttlHours"];
     ($live[0] | leaves) as $a | ($candidate[0] | leaves) as $b
     | (($a - $b) + ($b - $a)) | map(.[0]) | unique | .[]
     | [(if applies_live then "live" else "restart" end), (map(tostring) | join("."))] | @tsv' 2>/dev/null); then

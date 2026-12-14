@@ -18,7 +18,7 @@ Every run end starts `write` in the gateway plugin, one at a time per session. T
 
 ## Attachments
 
-`evidence/sessions/attachments/` holds every file OpenClaw staged for a channel message: a screenshot, a document, a voice note. OpenClaw's `media/inbound/` is its own staging folder, and it saves a thread's files again under new names on each turn. So each distinct content is copied once, named `<sha256><extension>`, and `index.jsonl` has one line per staged name: `name` (the name transcripts cite), `file`, `sha256`, `bytes`, `modifiedAt`, `capturedAt`. Every `write` captures what is new, so a file is copied within one run of arriving; `verify --all` re-checks every copy.
+`evidence/sessions/attachments/` holds every file OpenClaw staged for a channel message: a screenshot, a document, a voice note. OpenClaw's `media/inbound/` is a cache: the base config's `attachments.ttlHours` has OpenClaw remove staged media older than seven days, and it saves a thread's files again under new names on each turn. So each distinct content is copied once, named `<sha256><extension>`, and `index.jsonl` has one line per staged name: `name` (the name transcripts cite), `file`, `sha256`, `bytes`, `modifiedAt`, `capturedAt`. Every `write` captures what is new, so a file is copied within one run of arriving; `verify --all` re-checks every copy.
 
 ## Commands
 
