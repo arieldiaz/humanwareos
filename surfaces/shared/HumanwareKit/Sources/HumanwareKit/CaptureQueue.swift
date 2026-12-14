@@ -383,7 +383,8 @@ public actor CaptureQueue {
 extension CaptureQueue: RecordingCustodian {
     public func takeCustody(of recording: RecordingManifest, media: URL) throws {
         try adopt(recording.identity, media: media,
-                  recording: RecordingSummary(duration: recording.duration, interruption: recording.interruption),
+                  recording: RecordingSummary(duration: recording.duration, interruption: recording.interruption,
+                                             microphone: recording.input?.label),
                   location: recording.location)
     }
 }

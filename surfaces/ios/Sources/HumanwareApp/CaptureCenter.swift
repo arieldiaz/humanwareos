@@ -4,6 +4,7 @@ import HumanwareShared
 import Network
 import Observation
 #if os(iOS)
+import AVFAudio
 import UIKit
 #endif
 
@@ -55,19 +56,26 @@ public final class CaptureCenter {
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private var arrivals: (any NSObjectProtocol)?
     @ObservationIgnored private let activity = RecordingActivity()
+    @ObservationIgnored private let tones = Tones()
+    /// The hands-free recording in progress, and what has gone wrong with it so far.
+    @ObservationIgnored private var handsFree: HandsFreeReport?
+    /// A hands-free recording a previous process did not finish, reported once recovered.
+    @ObservationIgnored private var orphan: HandsFreeReport?
+    @ObservationIgnored private var starting = false
 
     public init(environment: CaptureEnvironment, watchInbox: WatchInbox? = nil) {
         self.environment = environment
         self.watchInbox = watchInbox
         recorder = VoiceRecorder(store: environment.recordings)
+        recorder.stopsAfterSilence = true
         enrolledDevice = (try? environment.credentials.load())?.device
         (uploads, delivery) = environment.delivery(.app, afterDelivery: { await watchInbox?.reportDeliveries() },
                                                    onChange: { [weak self] in await self?.delivered($0) })
-        recorder.onEnd = { [weak self] manifest in
-            self?.activity.end()
-            self?.notice = manifest.state == .saved ? "Saved on this device" : "Recording interrupted. What was recorded is saved on this device."
-            self?.handOverRecordings()
+        recorder.onEnd = { [weak self] manifest in self?.recordingEnded(manifest) }
+        activity.onLost = { [weak self] state in
+            self?.fault(HandsFreeReport.Fault(step: "The Live Activity ended while recording (state \(state)); recording continued"))
         }
+        orphan = Self.takeMarker()
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
             Task { @MainActor in self?.send() }
@@ -89,17 +97,74 @@ public final class CaptureCenter {
 
     // MARK: - Recording
 
-    /// Starts recording into the store and shows the Live Activity with the
-    /// elapsed time and Stop. Throws with a message for the owner when the
-    /// microphone or storage refuses; nothing shows as recording then. The
-    /// app's button and the recording intent (Action button, Lock Screen,
-    /// Control Center, Siri) both come here, on screen or not.
+    /// Starts recording from the app's button. Throws with a message for the
+    /// owner when the microphone or storage refuses; nothing shows as
+    /// recording then.
     public func startRecording() async throws {
-        guard !recorder.isRecording else { return }
+        _ = try await start(handsFree: false)
+    }
+
+    /// Starts recording for the recording intent (Siri, Shortcuts, the Action
+    /// button, the controls), on screen or not. Every failure to start throws
+    /// a one-sentence `CaptureIntentError` for Siri to speak and queues one
+    /// diagnostic note. Returns false if a recording was already running.
+    public func startHandsFree() async throws -> Bool {
+        do {
+            return try await start(handsFree: true)
+        } catch let error as CaptureIntentError {
+            throw error
+        } catch {
+            throw CaptureIntentError(Self.sentence(for: error))
+        }
+    }
+
+    /// The Live Activity is requested first, then the microphone: Apple
+    /// requires an audio-recording intent to start a Live Activity when it
+    /// begins recording, and the request is made while the intent's
+    /// permission to start one from the background is fresh. If it cannot
+    /// start, recording goes on (no words are lost) and a hands-free
+    /// recording reports it. The start tone plays once audio is on disk.
+    private func start(handsFree: Bool) async throws -> Bool {
+        guard !recorder.isRecording, !starting else { return false }
+        starting = true
+        defer { starting = false }
         let identity = environment.newRecording(context: context)
-        try await recorder.start(identity)
+        var report = handsFree ? newReport() : nil
+        report?.recording = identity.sequenceKey
+        do {
+            try activity.start(startedAt: Date())
+        } catch {
+            report?.faults.append(.init(step: "Starting the Live Activity (recording went on without it)", error: error))
+        }
+        do {
+            try await recorder.start(identity)
+        } catch {
+            activity.end()
+            if var report {
+                report.faults.append(.init(step: "Starting the recorder", error: recorder.startError ?? error))
+                report.setupFallback = recorder.setupFallback
+                report.recording = nil
+                send(report)
+                playTone(.failed)
+            }
+            throw error
+        }
         notice = nil
-        if let startedAt = recorder.startedAt { activity.start(startedAt: startedAt) }
+        if let startedAt = recorder.startedAt { activity.update(startedAt: startedAt) }
+        if var report {
+            report.microphone = recorder.input.map(Self.describe)
+            report.setupFallback = recorder.setupFallback
+            self.handsFree = report
+            Self.saveMarker(report)
+        }
+        // The start tone waits for the first audio on disk, as the button's red does.
+        Task { [weak self] in
+            for _ in 0..<100 {
+                guard let self, self.recorder.current?.id == identity.id else { return }
+                if self.recorder.savedDuration > 0 { self.playTone(.started); return }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
         // The place is looked up only after the recording is committed, and it
         // never delays saving or delivery: if it arrives after the recording
         // was handed to the queue, it is dropped.
@@ -109,6 +174,7 @@ public final class CaptureCenter {
                 await store.setLocation(location, for: identity.id)
             }
         }
+        return true
     }
 
     /// Stop means saved on this device; delivery starts after (see `init`).
@@ -116,6 +182,119 @@ public final class CaptureCenter {
         if await recorder.stop() == nil {
             activity.end()
             notice = "Nothing was recorded."
+        }
+    }
+
+    private func recordingEnded(_ manifest: RecordingManifest) {
+        activity.end()
+        let interrupted = manifest.state != .saved
+        notice = interrupted ? "Recording interrupted. What was recorded is saved on this device."
+            : recorder.stoppedForSilence ? "Saved on this device after a minute of silence" : "Saved on this device"
+        if var report = handsFree {
+            handsFree = nil
+            Self.clearMarker()
+            if interrupted {
+                report.faults.append(.init(step: "Recording ended interrupted", message: manifest.interruption))
+            }
+            if !report.faults.isEmpty {
+                report.savedSeconds = manifest.duration
+                report.interruption = manifest.interruption
+                report.endDetail = recorder.endDetail
+                send(report)
+            }
+        }
+        playTone(interrupted ? .failed : .saved)
+        handOverRecordings()
+    }
+
+    /// A fault in the running hands-free recording: kept, and reported once
+    /// when it ends (or at the next launch, if the process does not survive).
+    private func fault(_ fault: HandsFreeReport.Fault) {
+        guard handsFree != nil else { return }
+        handsFree?.faults.append(fault)
+        if let report = handsFree { Self.saveMarker(report) }
+    }
+
+    // MARK: - Hands-free diagnostics
+
+    private func newReport() -> HandsFreeReport {
+        HandsFreeReport(startedAt: Date(), os: ProcessInfo.processInfo.operatingSystemVersionString,
+                        app: environment.configuration.clientLabel, atStart: Self.conditions())
+    }
+
+    /// Queues the report as one text note marked `diagnostic`, then sends.
+    private func send(_ report: HandsFreeReport) {
+        let text = report.text(now: Self.conditions())
+        Task {
+            _ = try? await environment.queue.enqueue(CaptureDraft(.note(text), context: "diagnostic"))
+            await refresh()
+            send()
+        }
+    }
+
+    /// The previous process died during a hands-free recording: report it
+    /// once, with what was recovered. Runs after recovery at launch.
+    private func reportOrphan() async {
+        guard var report = orphan else { return }
+        orphan = nil
+        report.faults.append(.init(step: "The app's process ended while recording (iOS ended it or it crashed); recovered at the next launch"))
+        if let key = report.recording {
+            if let item = await environment.queue.record(sequenceKey: key) {
+                report.savedSeconds = item.recording?.duration
+                report.interruption = item.recording?.interruption
+            } else if let manifest = await environment.recordings.list().first(where: { $0.identity.sequenceKey == key }) {
+                report.savedSeconds = manifest.duration
+                report.interruption = manifest.interruption
+            }
+        }
+        send(report)
+    }
+
+    private static let markerKey = "HandsFreeRecordingInProgress"
+
+    private static func saveMarker(_ report: HandsFreeReport) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(report), forKey: markerKey)
+    }
+
+    private static func clearMarker() { UserDefaults.standard.removeObject(forKey: markerKey) }
+
+    /// Reads and removes the marker, so it is reported at most once.
+    private static func takeMarker() -> HandsFreeReport? {
+        defer { clearMarker() }
+        return UserDefaults.standard.data(forKey: markerKey).flatMap { try? JSONDecoder().decode(HandsFreeReport.self, from: $0) }
+    }
+
+    private static func conditions() -> HandsFreeReport.Conditions {
+        #if os(iOS)
+        let route = AVAudioSession.sharedInstance().currentRoute
+        func ports(_ list: [AVAudioSessionPortDescription]) -> [String] { list.map { "\($0.portType.rawValue) \"\($0.portName)\"" } }
+        return .init(inputs: ports(route.inputs), outputs: ports(route.outputs),
+                     protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable,
+                     liveActivitiesEnabled: RecordingActivity.areEnabled)
+        #else
+        return .init(inputs: [], outputs: [], protectedDataAvailable: true, liveActivitiesEnabled: false)
+        #endif
+    }
+
+    private static func describe(_ input: AudioInput) -> String {
+        "\(input.portType ?? "?") \"\(input.name ?? "?")\", \(Int(input.sampleRate)) Hz, \(input.channels) channel\(input.channels == 1 ? "" : "s")"
+    }
+
+    /// One sentence Siri can speak for a recording that did not start.
+    static func sentence(for error: any Error) -> String {
+        switch error as? VoiceRecorder.Failure {
+        case .microphoneDenied: "Recording didn't start because the microphone is turned off for this app in Settings."
+        case .lowStorage: "Recording didn't start because this iPhone is almost out of storage."
+        case .storageLocked: "Recording didn't start because this iPhone hasn't been unlocked since it restarted."
+        case .couldNotStart(let detail): HandsFreeReport.sentence("Recording didn't start: " + detail)
+        case nil: HandsFreeReport.sentence("Recording didn't start: " + error.localizedDescription)
+        }
+    }
+
+    private func playTone(_ tone: CueTone) {
+        tones.play(tone, recording: recorder.isRecording) { [weak self] in
+            guard let self else { return true }
+            return !self.recorder.isRecording && !self.starting
         }
     }
 
@@ -135,6 +314,7 @@ public final class CaptureCenter {
                 await watchInbox?.process()
             } while handOverAgain
             handingOver = false
+            await reportOrphan()
             await refresh()
             await deliver(now: now)
             work.end()
@@ -241,7 +421,7 @@ public final class CaptureCenter {
     public var recordingRows: [RecordingRow] {
         let local = recordings.map { manifest in
             RecordingRow(source: .recording(manifest.id), capturedAt: manifest.identity.capturedAt,
-                         duration: manifest.duration, interruption: manifest.interruption,
+                         duration: manifest.duration, interruption: manifest.interruption, microphone: manifest.input?.label,
                          state: manifest.problem.map { .problem($0) } ?? .saved,
                          audio: environment.recordings.playableURL(manifest))
         }
@@ -252,7 +432,7 @@ public final class CaptureCenter {
             case .delivered: .sent
             }
             return RecordingRow(source: .queued(item.id), capturedAt: item.capturedAt, duration: item.recording?.duration,
-                                interruption: item.recording?.interruption, state: state,
+                                interruption: item.recording?.interruption, microphone: item.recording?.microphone, state: state,
                                 audio: environment.queue.payloadURL(item))
         }
         return (local + queued).sorted { $0.capturedAt > $1.capturedAt }
@@ -310,6 +490,8 @@ public struct RecordingRow: Identifiable, Equatable {
     public let capturedAt: String
     public let duration: TimeInterval?
     public let interruption: String?
+    /// The microphone's name, such as "AirPods Pro", when known.
+    public let microphone: String?
     public let state: State
     public let audio: URL?
 

@@ -37,7 +37,10 @@ public enum CaptureAction: String, CaseIterable, Sendable, AppEnum {
 
 /// What the intents drive: the app's `CaptureCenter`, registered at launch.
 @MainActor public protocol CaptureControlling: AnyObject {
-    func startRecording() async throws
+    /// Starts recording without the app on screen. Throws a one-sentence
+    /// `CaptureIntentError` for every failure; returns false if a recording
+    /// was already running.
+    func startHandsFree() async throws -> Bool
     func stopRecording() async
     /// Brings the Capture screen forward already doing this.
     func open(_ action: CaptureAction)
@@ -67,6 +70,9 @@ public struct CaptureIntentError: Error, CustomLocalizedStringResourceConvertibl
 /// launch the app's process without opening the app to run it, and lets that
 /// process start the Live Activity from the background.
 ///
+/// Siri speaks the dialog, or the thrown error's one sentence. Every failure
+/// also leaves a diagnostic note in the inbox (see `CaptureCenter`).
+///
 /// Compiled for the iPhone simulator and iPhoneOS SDKs, never run on a device.
 public struct StartCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
     public static let title: LocalizedStringResource = "Start Capture"
@@ -75,16 +81,11 @@ public struct StartCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
     public init() {}
 
     @MainActor
-    public func perform() async throws -> some IntentResult {
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
         guard let target = CaptureIntentTarget.current else {
             throw CaptureIntentError("Open the app once to finish setting it up, then try again.")
         }
-        do {
-            try await target.startRecording()
-        } catch {
-            throw CaptureIntentError((error as? LocalizedError)?.errorDescription ?? "Recording could not start.")
-        }
-        return .result()
+        return .result(dialog: try await target.startHandsFree() ? "Recording." : "Already recording.")
     }
 }
 
