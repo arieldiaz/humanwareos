@@ -18,13 +18,13 @@ Each `docs/*.md` file owns one reusable subject, such as replies, permissions, c
 
 ### Layer 3 — identity template plus instance overlay
 
-HumanwareOS supplies durable identity templates such as Liv and Max. The private instance may add a person's chosen name, voice preference, memory scope, channel account, and narrower authority. An overlay cannot restate or weaken framework rules. The instance may also supply `USER.md`, a short portrait of the human that every root agent loads; it describes the reader and adds no rules.
+HumanwareOS supplies durable identity templates such as Liv and Max. The private instance may add a person's chosen name, voice preference, memory scope, channel account, and narrower authority. An overlay cannot restate or weaken framework rules.
 
 Harness, model, reasoning, permissions, and working directory are execution-profile fields. They are not identity facts.
 
 ### Layer 4 — current memory projection
 
-The data plane supplies concise non-normative context: active facts, decisions, project state, and references to evidence. Memory can inform judgment but cannot establish a rule. Contradictory memory is stale data to correct, never a policy tiebreaker.
+The data plane supplies concise non-normative context: active facts, decisions, project state, and references to evidence. Memory can inform judgment but cannot establish a rule. Contradictory memory is stale data to correct, never a policy tiebreaker. One projection is loaded every turn: `current/memory/portrait.md`, a short portrait of the human, which workspace materialization appends to each root agent's `USER.md`. It describes the reader, adds no rules, and never enters a repository or the runtime build.
 
 The human's current task instructions override ordinary style and workflow defaults. Privacy, security, data scope, and authorization boundaries remain binding; historical memory cannot override the current request.
 
