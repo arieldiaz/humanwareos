@@ -56,6 +56,9 @@ PACKAGES=$(build packages code1); "$JQ" '.openclaw.plugins += ["@openclaw/other@
 [ "$(classify "$OLD" "$PLUGIN" | head -1)" = reload ]
 classify "$OLD" "$PLUGIN" | grep -Fqx 'config key plugins.load.paths.0 changes'
 classify "$OLD" "$PLUGIN" | grep -Fqx 'config key secrets.providers.p.command changes'
+RETAIN=$(build retain code1 '.attachments.ttlHours = 168')
+[ "$(classify "$OLD" "$RETAIN" | head -1)" = reload ]
+classify "$OLD" "$RETAIN" | grep -Fqx 'config key attachments.ttlHours changes'
 [ "$(classify "$OLD" "$KEY" | head -1)" = restart ]
 classify "$OLD" "$KEY" | grep -Fqx 'config key agents.entries.liv.model changes'
 # A value emptied or removed is a change even though no scalar remains at that key.
