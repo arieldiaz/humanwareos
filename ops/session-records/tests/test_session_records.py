@@ -391,19 +391,21 @@ class SessionRecordsTest(unittest.TestCase):
             report("d", "slack:C9:1.1", fable, {"input": 7, "output": 7, "cacheRead": 7, "cacheWrite": 0}),
             report("e", local, "ollama/qwen3-coder:30b", {"input": 900, "output": 100}, "w2"),
             {"schemaVersion": 3, "id": "spawn", "ts": "2026-11-20T12:20:00Z", "kind": "run.spawned", "logicalSessionId": LOGICAL, "runId": "w1",
-             "sourceRef": {"type": "raw", "id": "spawn"}, "run": {"childRunId": "w1", "childSessionId": worker, "parentSessionId": LOGICAL, "rootSessionId": LOGICAL}},
+             "sourceRef": {"type": "raw", "id": "spawn"}, "run": {"childRunId": "w1", "childSessionId": worker, "parentSessionId": LOGICAL, "rootSessionId": LOGICAL,
+                                                                    "purpose": "repo-scout", "harness": "openclaw"}},
             *({"schemaVersion": 3, "id": f"local-{kind}", "ts": ts, "kind": f"run.{kind}", "logicalSessionId": LOGICAL, "runId": "w2", "sourceRef": {"type": "raw", "id": kind},
                "cost": {"status": "unavailable", "usageId": "run:w2"}, "run": dict({"childRunId": "w2", "childSessionId": local, "parentSessionId": LOGICAL,
-                                                                                     "rootSessionId": LOGICAL, "model": "ollama/qwen3-coder:30b"}, **extra)}
+                                                                                     "rootSessionId": LOGICAL, "model": "ollama/qwen3-coder:30b",
+                                                                                     "purpose": "document-extract", "harness": "openclaw"}, **extra)}
               for kind, ts, extra in (("spawned", "2026-11-20T12:25:00Z", {}), ("completed", "2026-11-20T12:25:12Z", {"status": "ok", "durationMs": 12000}))),
         ]) + "\n")
         usage = self.seal({"closeId": "c1", "closedAt": R.iso(START), "steps": {"capture": {}}})["usage"]
         self.assertEqual(usage, {"amount": 53.0, "reports": 4, "unavailable": 1, "tokens": {
             "input": 1501900, "output": 150200, "cacheRead": 15000000, "cacheWrite": 0, "cacheWrite1h": 2000000, "total": 18652100}, "workers": [
             # A registry run that names no model takes the one its usage reports observed; one not yet ended has no status.
-            {"runId": "w1", "model": fable, "local": False, "status": None, "startedAt": "2026-11-20T12:20:00Z", "durationMs": None, "tokens": 5550000, "amount": 7.0},
+            {"runId": "w1", "purpose": "repo-scout", "model": fable, "harness": "openclaw", "local": False, "status": None, "startedAt": "2026-11-20T12:20:00Z", "durationMs": None, "tokens": 5550000, "amount": 7.0},
             # A local model has no API price: its tokens count and its amount is zero, whatever token classes it reports.
-            {"runId": "w2", "model": "ollama/qwen3-coder:30b", "local": True, "status": "ok", "startedAt": "2026-11-20T12:25:00Z", "durationMs": 12000, "tokens": 1000, "amount": 0.0}]})
+            {"runId": "w2", "purpose": "document-extract", "model": "ollama/qwen3-coder:30b", "harness": "openclaw", "local": True, "status": "ok", "startedAt": "2026-11-20T12:25:00Z", "durationMs": 12000, "tokens": 1000, "amount": 0.0}]})
         self.assertNotIn("usage", self.seal({"closeId": "c1", "steps": {"ledger": {}}}), "only the capture step reads the ledger")
         recorded = json.loads((self.f.folder() / "usage.json").read_text())
         self.assertEqual(recorded["rollup"], usage, "the folder names its workers and carries the same roll-up")

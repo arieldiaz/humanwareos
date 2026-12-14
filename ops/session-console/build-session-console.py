@@ -191,7 +191,8 @@ def run_events(runs, entries, logical_by_key):
         model = run.get("model") or "/".join(filter(None, (entry.get("modelProvider"), entry.get("model")))) or None
         meta = {"childRunId": run_id, "childSessionId": logical(child_key), "parentRunId": run.get("requesterTurnRunId"),
                 "parentSessionId": logical(parent_key), "rootSessionId": logical(root(child_key)),
-                "model": model, "reasoning": entry.get("thinkingLevel")}
+                "model": model, "reasoning": entry.get("thinkingLevel"),
+                "purpose": run.get("taskName") or run.get("label"), "harness": run.get("runtime") or "openclaw"}
         common = {"session_id": meta["parentSessionId"], "run_id": run_id, "reason_code": "observed",
                   "actor": {"identity": run.get("requesterAgentId")},
                   "source_ref": {"type": "raw", "id": f"openclaw:subagent-run:{run_id}", "localOnly": True}}

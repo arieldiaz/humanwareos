@@ -216,7 +216,8 @@ class SubagentRunCaptureTest(unittest.TestCase):
 
     def add_run(self, run_id, child, parent, ended=None):
         payload = {'childSessionKey': child, 'requesterSessionKey': parent, 'requesterAgentId': 'liv',
-                   'createdAt': 1787300000000, 'task': 'SYNTHETIC PRIVATE BRIEF', 'execution': {'status': 'running'}}
+                   'createdAt': 1787300000000, 'task': 'SYNTHETIC PRIVATE BRIEF', 'taskName': 'synthetic-purpose',
+                   'runtime': 'subagent', 'execution': {'status': 'running'}}
         if ended:
             payload['execution'] = {'status': 'terminal', 'startedAt': 1787300000000, 'endedAt': 1787300000000 + ended[1],
                                     'outcome': {'status': ended[0], 'elapsedMs': ended[1]}}
@@ -271,13 +272,15 @@ class SubagentRunCaptureTest(unittest.TestCase):
         completed = {row['runId']: row for row in self.ledger() if row['kind'] == 'run.completed'}
         self.assertEqual({(row['cost']['status'], json.dumps(row['cost']['tokens'])) for row in completed.values()}, {('unavailable', '{}')})
         self.assertEqual((completed['run-a']['outcome'], completed['run-d']['outcome']), ('succeeded', 'failed'))
+        self.assertEqual((completed['run-a']['run']['purpose'], completed['run-a']['run']['harness']), ('synthetic-purpose', 'subagent'))
         self.assertEqual((completed['run-b']['run']['parentSessionId'], completed['run-b']['run']['rootSessionId']), ('openclaw:liv:child-a', 'slack:C1:123.45'))
 
         session = self.session(result)
         self.assertEqual(session['workerRuns'], 4)
         self.assertEqual([run['runId'] for run in session['runs']], ['run-a', 'run-c', 'run-d'])
         worker = session['runs'][0]
-        self.assertEqual((worker['model'], worker['reasoning'], worker['durationMs']), ('p/m', 'high', 60000))
+        self.assertEqual((worker['purpose'], worker['harness'], worker['model'], worker['reasoning'], worker['durationMs']),
+                         ('synthetic-purpose', 'subagent', 'p/m', 'high', 60000))
         self.assertEqual((worker['tokens']['total'], worker['cost']), (1_100_000, {'amount': 2.0, 'reports': 2, 'unavailable': 0}))
         self.assertEqual([(run['runId'], run['cost']['amount']) for run in worker['children']], [('run-b', 0.5)])  # from the archive
         self.assertEqual([run['cost']['amount'] for run in session['runs'][1:]], [None, None])

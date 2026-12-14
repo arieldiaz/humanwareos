@@ -100,6 +100,9 @@ def run_metadata(value, kind):
         raise ValueError('Run events require observed child run and session identifiers')
     result = {'childRunId': child_run, 'childSessionId': child_session,
               **{key: identifier(value.get(key)) for key in ('parentRunId', 'parentSessionId', 'rootSessionId', 'model', 'reasoning')}}
+    purpose = value.get('purpose')
+    result.update(purpose=purpose.strip()[:256] if isinstance(purpose, str) and purpose.strip() else None,
+                  harness=identifier(value.get('harness')))
     if kind == 'run.completed':
         status, duration = value.get('status', 'unknown'), value.get('durationMs')
         if status not in RUN_STATUSES:
@@ -395,10 +398,13 @@ def run_tree(events, root_session_id):
         run = row['run']
         node = runs.setdefault(run['childRunId'], {
             'runId': run['childRunId'], 'sessionId': run['childSessionId'], 'parentRunId': run['parentRunId'],
-            'parentSessionId': run['parentSessionId'], 'model': None, 'reasoning': None, 'status': None,
+            'parentSessionId': run['parentSessionId'], 'model': None, 'reasoning': None,
+            'purpose': None, 'harness': None, 'status': None,
             'startedAt': None, 'endedAt': None, 'durationMs': None, 'tokens': {}, 'cost': None, 'children': []})
         node['model'] = node['model'] or run['model']
         node['reasoning'] = node['reasoning'] or run['reasoning']
+        node['purpose'] = node['purpose'] or run.get('purpose')
+        node['harness'] = node['harness'] or run.get('harness')
         if row['kind'] == 'run.spawned':
             node['startedAt'] = row['ts']
         else:
@@ -428,14 +434,15 @@ def run_tree(events, root_session_id):
 def worker_runs(events, root_session_id):
     """Every worker run under one root session, flattened in start order, for a one-line-per-worker report.
 
-    Metadata only: model, outcome, duration, observed tokens and the API list-price
-    equivalent. `local` marks a provider with no API price. Unknown stays None.
+    Metadata only: purpose, model, harness, outcome, duration, observed tokens and the
+    API list-price equivalent. `local` marks a provider with no API price. Unknown stays None.
     """
     rows, pending = [], run_tree(events, root_session_id)
     while pending:
         node = pending.pop(0)
         pending.extend(node['children'])
-        rows.append({'runId': node['runId'], 'model': node['model'], 'local': bool(pricing.local_provider(node['model'])),
+        rows.append({'runId': node['runId'], 'purpose': node['purpose'], 'model': node['model'], 'harness': node['harness'],
+                     'local': bool(pricing.local_provider(node['model'])),
                      'status': node['status'], 'startedAt': node['startedAt'], 'durationMs': node['durationMs'],
                      'tokens': node['tokens'].get('total'), 'amount': node['cost']['amount']})
     return sorted(rows, key=lambda row: (row['startedAt'] or '', row['runId']))
