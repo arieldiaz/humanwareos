@@ -294,8 +294,8 @@ extension RecordingRow {
     var title: String {
         let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(capturedAt)
         let when = date?.formatted(date: .abbreviated, time: .shortened) ?? capturedAt
-        guard let duration else { return when }
-        return when + " · " + Duration.seconds(duration.rounded()).formatted(.time(pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
+        let length = duration.map { Duration.seconds($0.rounded()).formatted(.time(pattern: $0 >= 3600 ? .hourMinuteSecond : .minuteSecond)) }
+        return ([when, length, microphone] as [String?]).compactMap { $0 }.joined(separator: " · ")
     }
 
     var detail: String {

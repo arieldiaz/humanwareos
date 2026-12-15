@@ -16,6 +16,13 @@ import Observation
 /// not stop the session; that is compiled here, and proven only on a device.
 /// On the Watch, which has one microphone, the recording is mono PCM: half the
 /// storage of stereo and nothing lost, since the sent file is upmixed to stereo.
+///
+/// On the iPhone a Bluetooth or wired headset's microphone is used when one is
+/// connected (AirPods over Bluetooth HFP, in high quality where iOS offers
+/// it); otherwise the built-in microphones in stereo. The file is written at
+/// whatever rate and channel count the microphone delivers. A headset
+/// connecting or disconnecting mid-recording is a microphone change, so it
+/// ends the recording as interrupted rather than switching microphones.
 @MainActor @Observable
 public final class VoiceRecorder {
     public enum Failure: Error, Equatable, LocalizedError {
@@ -41,12 +48,28 @@ public final class VoiceRecorder {
     public private(set) var startedAt: Date?
     /// Called when a recording ends, by Stop or by interruption, after it is saved.
     @ObservationIgnored public var onEnd: ((RecordingManifest) -> Void)?
+    /// Ends a recording as a normal Stop after `SilenceDetector.limit` seconds
+    /// with no speech. Off unless the app turns it on.
+    @ObservationIgnored public var stopsAfterSilence = false
+    /// Whether the last recording was stopped by `stopsAfterSilence`.
+    public private(set) var stoppedForSilence = false
+    /// The microphone of the recording in progress, or of the last one.
+    public private(set) var input: AudioInput?
+    /// Why the preferred microphone setup was not used, when it failed and
+    /// the built-in microphones were used instead. For diagnostics.
+    public private(set) var setupFallback: String?
+    /// The underlying error of the last start that failed, for diagnostics.
+    public private(set) var startError: (any Error)?
+    /// What the audio system reported when the last recording was
+    /// interrupted (notification and its keys), for diagnostics.
+    public private(set) var endDetail: String?
 
     public let store: RecordingStore
     @ObservationIgnored private var engine: AVAudioEngine?
     @ObservationIgnored private var file: RecordingFile?
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
+    @ObservationIgnored private var silence: SilenceWatch?
 
     #if os(watchOS)
     static let maximumChannels = 1
@@ -63,14 +86,25 @@ public final class VoiceRecorder {
 
     public func start(_ identity: CaptureIdentity) async throws {
         guard current == nil, engine == nil else { return }
+        startError = nil
+        do {
+            try await begin(identity)
+        } catch {
+            if startError == nil { startError = error }
+            throw error
+        }
+    }
+
+    private func begin(_ identity: CaptureIdentity) async throws {
         // Storage first: before the first unlock nothing can be saved, and the
         // microphone (and its indicator) must not start for a recording that cannot be kept.
-        do { try await store.checkWritable() } catch { throw Failure.storageLocked }
+        do { try await store.checkWritable() } catch { startError = error; throw Failure.storageLocked }
         guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
         if let free = store.freeBytes(), free < RecordingStore.minimumFreeToStart { throw Failure.lowStorage }
         do {
-            try Self.activateSession()
+            setupFallback = try Self.activateSession()
         } catch {
+            startError = error
             throw Failure.couldNotStart(error.localizedDescription)
         }
         let engine = AVAudioEngine()
@@ -80,30 +114,47 @@ public final class VoiceRecorder {
             Self.deactivateSession()
             throw Failure.couldNotStart("No microphone is available.")
         }
+        let channels = min(Int(format.channelCount), Self.maximumChannels)
+        let port = Self.currentInputPort()
+        let source = AudioInput(portType: port?.type, name: port?.name, sampleRate: format.sampleRate, channels: channels)
         let file: RecordingFile
         do {
-            file = try await store.begin(identity, sampleRate: format.sampleRate,
-                                         channels: min(Int(format.channelCount), Self.maximumChannels))
+            file = try await store.begin(identity, sampleRate: format.sampleRate, channels: channels, input: source)
         } catch {
+            startError = error
             Self.deactivateSession()
             throw error as? RecordingStoreError == .lowStorage ? Failure.lowStorage : Failure.couldNotStart(error.localizedDescription)
         }
-        Self.installTap(on: input, format: format, into: file)
+        let silence = stopsAfterSilence ? SilenceWatch() : nil
+        Self.installTap(on: input, format: format, into: file, silence: silence)
         do {
             engine.prepare()
             try engine.start()
             try await store.markRecording(identity.id)
         } catch {
+            startError = error
             input.removeTap(onBus: 0)
             engine.stop()
             _ = try? await store.finish(identity.id, file: file, interruption: "Recording could not start.")
             Self.deactivateSession()
             throw Failure.couldNotStart(error.localizedDescription)
         }
+        run(identity, engine: engine, file: file, input: source, silence: silence)
+    }
+
+    /// Everything after the engine runs and the manifest says recording:
+    /// from here an interruption ends the recording. Separate so a test can
+    /// drive it with an engine that needs no microphone.
+    func run(_ identity: CaptureIdentity, engine: AVAudioEngine, file: RecordingFile, input: AudioInput?,
+             silence: SilenceWatch?) {
         self.engine = engine
         self.file = file
+        self.input = input
+        self.silence = silence
+        stoppedForSilence = false
+        endDetail = nil
         startedAt = Date()
-        current = RecordingManifest(identity: identity, state: .recording)
+        current = RecordingManifest(identity: identity, state: .recording, input: input)
         observe(engine)
         watchdog = Task { [weak self] in
             while !Task.isCancelled {
@@ -124,7 +175,11 @@ public final class VoiceRecorder {
         } else if let free = store.freeBytes(), free < RecordingStore.minimumFreeWhileRecording {
             await end(interruption: "This device ran low on storage, so recording stopped. Everything before that is saved.")
         } else if !engine.isRunning {
+            endDetail = "AVAudioEngine stopped running"
             await end(interruption: "The microphone stopped.")
+        } else if silence?.isElapsed == true {
+            stoppedForSilence = true
+            await end(interruption: nil)
         }
     }
 
@@ -135,6 +190,7 @@ public final class VoiceRecorder {
         self.engine = nil
         self.file = nil
         startedAt = nil
+        silence = nil
         watchdog?.cancel()
         watchdog = nil
         observers.forEach { NotificationCenter.default.removeObserver($0) }
@@ -153,7 +209,12 @@ public final class VoiceRecorder {
         func on(_ name: Notification.Name, _ object: AnyObject? = nil, _ reason: @escaping @Sendable (Notification) -> String?) {
             observers.append(center.addObserver(forName: name, object: object, queue: .main) { [weak self] note in
                 guard let reason = reason(note) else { return }
-                Task { @MainActor in await self?.end(interruption: reason) }
+                let detail = Self.describe(note)
+                Task { @MainActor in
+                    guard let self, self.current != nil else { return }
+                    self.endDetail = detail
+                    await self.end(interruption: reason)
+                }
             })
         }
         on(.AVAudioEngineConfigurationChange, engine) { _ in "The microphone changed, so recording stopped." }
@@ -173,21 +234,83 @@ public final class VoiceRecorder {
     /// main-actor method, the closure would be bound to the main actor and
     /// Swift would stop the process at the first buffer, so it is made here,
     /// outside any actor.
-    nonisolated static func installTap(on node: AVAudioNode, format: AVAudioFormat, into file: RecordingFile) {
-        node.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in file.append(buffer) }
+    nonisolated static func installTap(on node: AVAudioNode, format: AVAudioFormat, into file: RecordingFile,
+                                       silence: SilenceWatch? = nil) {
+        node.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+            file.append(buffer)
+            silence?.observe(buffer)
+        }
     }
 
-    private static func activateSession() throws {
-        #if os(iOS) || os(watchOS)
+    /// A notification's name and user info, for diagnostics.
+    nonisolated static func describe(_ note: Notification) -> String {
+        let info = (note.userInfo ?? [:]).map { "\($0.key)=\($0.value)" }.sorted().joined(separator: ", ")
+        return note.name.rawValue + (info.isEmpty ? "" : " (" + info + ")")
+    }
+
+    /// Activates the audio session for recording. Returns why the headset
+    /// setup was abandoned for the built-in microphones, if it was.
+    private static func activateSession() throws -> String? {
+        #if os(iOS)
+        var fallback: String?
+        do {
+            if try activateHeadset() { return nil }
+        } catch {
+            let error = error as NSError
+            fallback = "Headset microphone setup failed (\(error.domain) \(error.code): \(error.localizedDescription)); used the built-in microphones."
+            try? AVAudioSession.sharedInstance().setActive(false)
+        }
+        try activateBuiltIn()
+        return fallback
+        #elseif os(watchOS)
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .default)
-        #if os(iOS)
-        try? session.setPreferredSampleRate(44_100)
-        #endif
         try session.setActive(true)
-        #if os(iOS)
-        preferStereo(session)
+        return nil
+        #else
+        return nil
         #endif
+    }
+
+    #if os(iOS)
+    static let headsetPorts: [AVAudioSession.Port] = [.bluetoothHFP, .headsetMic, .bluetoothLE]
+
+    /// Records from a connected Bluetooth or wired headset: play-and-record,
+    /// so Bluetooth HFP inputs are offered, with Bluetooth high-quality
+    /// recording where iOS has it (it falls back to HFP when the headset
+    /// cannot). Returns false, having activated nothing, when no headset
+    /// microphone is connected.
+    private static func activateHeadset() throws -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
+        if #available(iOS 26.0, *) { options.insert(.bluetoothHighQualityRecording) }
+        try session.setCategory(.playAndRecord, mode: .default, options: options)
+        guard let headset = session.availableInputs?.first(where: { headsetPorts.contains($0.portType) }) else { return false }
+        try session.setPreferredInput(headset)
+        // Apple suggests this with high-quality recording, so a ringtone does not interrupt it.
+        try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
+        try session.setActive(true)
+        guard session.currentRoute.inputs.contains(where: { $0.uid == headset.uid }) else {
+            throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "iOS did not route \(headset.portName) as the input"])
+        }
+        return true
+    }
+
+    /// The built-in microphones, exactly as before headsets were used.
+    private static func activateBuiltIn() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.record, mode: .default)
+        try? session.setPreferredSampleRate(44_100)
+        try session.setActive(true)
+        preferStereo(session)
+    }
+    #endif
+
+    private static func currentInputPort() -> (type: String, name: String)? {
+        #if os(iOS) || os(watchOS)
+        AVAudioSession.sharedInstance().currentRoute.inputs.first.map { ($0.portType.rawValue, $0.portName) }
+        #else
+        nil
         #endif
     }
 
@@ -208,6 +331,9 @@ public final class VoiceRecorder {
     private static func deactivateSession() {
         #if os(iOS) || os(watchOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setPrefersNoInterruptionsFromSystemAlerts(false)
         #endif
     }
 }
