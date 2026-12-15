@@ -70,7 +70,8 @@ public struct CaptureIntentError: Error, CustomLocalizedStringResourceConvertibl
 /// launch the app's process without opening the app to run it, and lets that
 /// process start the Live Activity from the background.
 ///
-/// Siri speaks the dialog, or the thrown error's one sentence. Every failure
+/// Siri says nothing on success (the start tone is the signal) and speaks
+/// the thrown error's one sentence on failure. Every failure
 /// also leaves a diagnostic note in the inbox (see `CaptureCenter`).
 ///
 /// Compiled for the iPhone simulator and iPhoneOS SDKs, never run on a device.
@@ -81,11 +82,14 @@ public struct StartCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
     public init() {}
 
     @MainActor
-    public func perform() async throws -> some IntentResult & ProvidesDialog {
+    public func perform() async throws -> some IntentResult {
         guard let target = CaptureIntentTarget.current else {
             throw CaptureIntentError("Open the app once to finish setting it up, then try again.")
         }
-        return .result(dialog: try await target.startHandsFree() ? "Recording." : "Already recording.")
+        // No spoken dialog on success: the start tone is the signal, and Siri
+        // speaking over a microphone that has just opened could interrupt it.
+        _ = try await target.startHandsFree()
+        return .result()
     }
 }
 
