@@ -134,12 +134,16 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
     public func text(now: Conditions?) -> String {
         func yes(_ value: Bool) -> String { value ? "yes" : "no" }
         func list(_ ports: [String]) -> String { ports.isEmpty ? "none" : ports.joined(separator: ", ") }
+        // Appended one at a time: as one sum of optional arrays the compiler gives up type-checking it.
         func conditions(_ c: Conditions) -> [String] {
-            ["input: \(list(c.inputs))", "output: \(list(c.outputs))"]
-                + (c.protectedDataAvailable.map { ["protected data available: \(yes($0))\($0 ? "" : " (device locked)")"] } ?? [])
-                + (c.liveActivitiesEnabled.map { ["Live Activities enabled: \(yes($0))"] } ?? [])
-                + (c.app.map { ["app: \($0)"] } ?? [])
-                + (c.otherAudio.map { ["other audio playing: \(yes($0))"] } ?? [])
+            var lines: [String] = ["input: \(list(c.inputs))", "output: \(list(c.outputs))"]
+            if let available = c.protectedDataAvailable {
+                lines.append("protected data available: \(yes(available))" + (available ? "" : " (device locked)"))
+            }
+            if let enabled = c.liveActivitiesEnabled { lines.append("Live Activities enabled: \(yes(enabled))") }
+            if let app = c.app { lines.append("app: \(app)") }
+            if let playing = c.otherAudio { lines.append("other audio playing: \(yes(playing))") }
+            return lines
         }
         var lines = ["Hands-free recording diagnostic"]
         for (n, fault) in faults.enumerated() {
