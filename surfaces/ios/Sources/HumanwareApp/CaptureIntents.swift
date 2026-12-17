@@ -50,12 +50,36 @@ extension CaptureAction {
     }
 }
 
+/// What the recording intent knows about one start, for the diagnostic.
+public struct HandsFreeRequest: Sendable {
+    /// When `perform` began.
+    public var asked: Date
+    /// iOS 27's `isVoiceOnly`: Siri with no screen to show anything on. Nil
+    /// before iOS 27. The system says nothing else about what ran an intent,
+    /// so the Action button, a control, Shortcuts and Siri on a lit screen
+    /// cannot be told apart.
+    public var voiceOnly: Bool?
+
+    public init(asked: Date = Date(), voiceOnly: Bool? = nil) {
+        self.asked = asked
+        self.voiceOnly = voiceOnly
+    }
+
+    public var startedBy: String {
+        switch voiceOnly {
+        case true?: "Siri, voice only"
+        case false?: "the recording intent, not voice only (the Action button, a control, Shortcuts, or Siri with the screen)"
+        case nil: "the recording intent (this iOS does not say whether by voice only)"
+        }
+    }
+}
+
 /// What the intents drive: the app's `CaptureCenter`, registered at launch.
 @MainActor public protocol CaptureControlling: AnyObject {
     /// Starts recording without the app on screen. Throws a one-sentence
-    /// `CaptureIntentError` for every failure; returns false if a recording
-    /// was already running.
-    func startHandsFree() async throws -> Bool
+    /// `CaptureIntentError` for a failure it knows before it returns; returns
+    /// false if a recording was already running or starting.
+    func startHandsFree(_ request: HandsFreeRequest) async throws -> Bool
     func stopRecording() async
     /// Brings the Capture screen forward already doing this.
     func open(_ action: CaptureAction)
@@ -85,9 +109,11 @@ public struct CaptureIntentError: Error, CustomLocalizedStringResourceConvertibl
 /// launch the app's process without opening the app to run it, and lets that
 /// process start the Live Activity from the background.
 ///
-/// Siri says nothing on success (the start tone is the signal) and speaks
-/// the thrown error's one sentence on failure. Every failure
-/// also leaves a diagnostic note in the inbox (see `CaptureCenter`).
+/// Siri says nothing on success (the start tone is the signal). A failure
+/// known before `perform` returns is thrown as one sentence, which is how an
+/// intent reports failure to the system; on a phone Siri has run three failed
+/// starts without the owner hearing anything, so the failure tone and the
+/// diagnostic note in the inbox do not depend on it (see `CaptureCenter`).
 ///
 /// Compiled for the iPhone simulator and iPhoneOS SDKs, never run on a device.
 public struct StartCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
@@ -108,9 +134,11 @@ public struct StartCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
         guard let target = CaptureIntentTarget.current else {
             throw CaptureIntentError("Open the app once to finish setting it up, then try again.")
         }
+        var request = HandsFreeRequest()
+        if #available(iOS 27.0, *) { request.voiceOnly = systemContext.isVoiceOnly }
         // No spoken dialog on success: the start tone is the signal, and Siri
         // speaking over a microphone that has just opened could interrupt it.
-        _ = try await target.startHandsFree()
+        _ = try await target.startHandsFree(request)
         return .result()
     }
 }

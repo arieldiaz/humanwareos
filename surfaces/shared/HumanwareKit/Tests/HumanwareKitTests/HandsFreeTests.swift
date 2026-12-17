@@ -191,3 +191,104 @@ func cueTonesAreShortValidWavFilesThatRiseFallOrStayLow(tone: CueTone) throws {
     #expect(why?.hasPrefix("BluetoothA2DPOutput \"AirPods Pro\" connected, but no headset microphone was offered") == true)
     #expect(why?.contains("(offered: MicrophoneBuiltIn \"Microphone\")") == true)
 }
+
+/// The three starts Siri ran on a phone with 0.2.13 left notes that named one
+/// refusal and nothing about what ran them. The note now carries what ran the
+/// start, every try at the audio session with its time, when the intent
+/// returned without a recording, and whether the failure tone was heard.
+@Test func reportListsEveryTryAtTheAudioSessionAndWhatRanTheStart() {
+    let refusal = NSError(domain: NSOSStatusErrorDomain, code: 561_015_905)
+    var report = HandsFreeReport(startedAt: baseDate, os: "o", app: "a", atStart: .init(inputs: [], outputs: []))
+    report.startedBy = "Siri, voice only"
+    report.sessionTries = [
+        SessionTry(after: 0.021, setup: "headset microphone, mixing", error: refusal),
+        SessionTry(after: 0.034, setup: "built-in microphones, mixing", error: refusal),
+        SessionTry(after: 3.2, setup: "headset microphone, mixing", error: refusal),
+    ]
+    report.returnedWithout = 2.61
+    report.failedToStart(refusal, setupFallback: nil)
+    report.failureTone = "not played (playback session: NSOSStatusErrorDomain 561015905)"
+    #expect(!report.startedAfterRefusal)
+    let text = report.text(now: nil)
+    #expect(text.contains("Started by: Siri, voice only"))
+    #expect(text.contains("""
+        Audio session tries, in seconds after the start was asked for:
+          +0.02 s headset microphone, mixing: NSOSStatusErrorDomain 561015905
+          +0.03 s built-in microphones, mixing: NSOSStatusErrorDomain 561015905
+          +3.20 s headset microphone, mixing: NSOSStatusErrorDomain 561015905
+          the intent returned at +2.61 s with no recording yet; later tries ran after it
+        """))
+    #expect(text.contains("Failure tone: not played (playback session: NSOSStatusErrorDomain 561015905)"))
+    #expect(!text.contains("Nothing failed"))
+}
+
+/// A start that got its session only at a later try is reported once its
+/// recording ends, though nothing failed: that is how a phone says whether
+/// trying again is what made Siri's start record. A start that got it at
+/// once still leaves no note.
+@Test func aStartThatNeededAnotherTryIsReportedAndOneThatDidNotIsNot() throws {
+    let refusal = NSError(domain: NSOSStatusErrorDomain, code: 561_015_905)
+    let saved = RecordingManifest(identity: CaptureIdentity(capturedAt: baseDate, device: testDevice, client: "c", context: nil),
+                                  state: .saved, duration: 4)
+    var report = HandsFreeReport(startedAt: baseDate, os: "o", app: "a", atStart: .init(inputs: [], outputs: []))
+    report.sessionTries = [SessionTry(after: 0.02, setup: "headset microphone, mixing")]
+    #expect(!report.startedAfterRefusal && report.ended(saved, endDetail: nil) == nil)
+
+    report.sessionTries = [
+        SessionTry(after: 0.02, setup: "headset microphone, mixing", error: refusal),
+        SessionTry(after: 0.03, setup: "built-in microphones, mixing", error: refusal),
+        SessionTry(after: 0.29, setup: "headset microphone, mixing"),
+    ]
+    #expect(report.startedAfterRefusal)
+    let sent = try #require(report.ended(saved, endDetail: nil))
+    let text = sent.text(now: nil)
+    #expect(text.contains("Nothing failed: recording started after the audio session was refused first"))
+    #expect(text.contains("  +0.29 s headset microphone, mixing: activated") && text.contains("Recording saved: 4.0 s"))
+    #expect(!text.contains("Failed step"))
+    // A report an earlier build kept has none of this and still reads.
+    let kept = try JSONDecoder().decode(HandsFreeReport.self, from: Data(#"{"startedAt":0,"os":"o","app":"a","atStart":{"inputs":[],"outputs":[]},"faults":[]}"#.utf8))
+    #expect(kept.sessionTries == nil && !kept.startedAfterRefusal)
+}
+
+@Suite struct SessionRetryTests {
+    struct Refused: Error, Equatable { let n: Int }
+
+    /// The audio system refuses twice and grants the third try: the start
+    /// waits before each further try and gets its session.
+    @MainActor @Test func aRefusedSessionIsTriedAgainUntilItIsGranted() async throws {
+        var calls = 0
+        let started = ContinuousClock.now
+        let value = try await VoiceRecorder.retrying(after: [.milliseconds(40), .milliseconds(40), .milliseconds(40)]) {
+            calls += 1
+            if calls < 3 { throw Refused(n: calls) }
+            return "granted"
+        }
+        #expect(value == "granted" && calls == 3)
+        #expect(ContinuousClock.now - started >= .milliseconds(80))
+    }
+
+    /// Still refused when the waits are used up: the last refusal is the error. With no waits, one try.
+    @MainActor @Test func aSessionRefusedToTheEndThrowsTheLastRefusal() async {
+        var calls = 0
+        await #expect(throws: Refused(n: 3)) {
+            try await VoiceRecorder.retrying(after: [.milliseconds(5), .milliseconds(5)]) { calls += 1; throw Refused(n: calls) }
+        }
+        calls = 0
+        await #expect(throws: Refused(n: 1)) {
+            try await VoiceRecorder.retrying(after: []) { calls += 1; throw Refused(n: calls) }
+        }
+    }
+
+    /// Stop during a start cancels it: the waits end at once instead of running out.
+    @MainActor @Test func cancellingEndsTheWaits() async {
+        let started = ContinuousClock.now
+        let task = Task { @MainActor in
+            try await VoiceRecorder.retrying(after: [.seconds(30), .seconds(30)]) { throw Refused(n: 0) }
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        task.cancel()
+        let result = await task.result
+        #expect(throws: Refused(n: 0)) { try result.get() }
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+}

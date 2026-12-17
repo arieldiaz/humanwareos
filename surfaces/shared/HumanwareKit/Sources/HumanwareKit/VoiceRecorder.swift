@@ -31,7 +31,16 @@ import Observation
 /// A recording started while the app is not in front (the recording intent)
 /// uses a session that mixes with other audio. iOS refuses a session that
 /// would silence other apps from the background (`cannotInterruptOthers`,
-/// 560557684), which is what every such start got on a phone.
+/// 560557684), which is what every such start got on a phone. The mixing
+/// session has been refused there too (`cannotStartPlaying`, 561015905) when
+/// Siri ran the start, so that start tries again for as long as its caller
+/// allows (`retryAfter`) and keeps every try for the diagnostic (`sessionTries`).
+///
+/// Asking Siri to stop interrupts the recording before the stop arrives,
+/// because Siri takes the microphone to listen. With `stopGrace` set, a
+/// recording the audio system interrupts waits that long for Stop and is then
+/// saved as stopped; with no Stop it ends as interrupted, as before. Nothing
+/// is recorded while it waits and nothing resumes.
 @MainActor @Observable
 public final class VoiceRecorder {
     public enum Failure: Error, Equatable, LocalizedError {
@@ -72,6 +81,13 @@ public final class VoiceRecorder {
     /// What the audio system reported when the last recording was
     /// interrupted (notification and its keys), for diagnostics.
     public private(set) var endDetail: String?
+    /// Every try at the audio session in the last start, for diagnostics.
+    public private(set) var sessionTries: [SessionTry] = []
+    /// Whether the last start failed because the audio session was refused.
+    public private(set) var sessionRefused = false
+    /// How long a recording the audio system interrupted waits for Stop
+    /// before it ends as interrupted. Zero, the default, does not wait.
+    @ObservationIgnored public var stopGrace: Duration = .zero
 
     public let store: RecordingStore
     @ObservationIgnored private var engine: AVAudioEngine?
@@ -79,6 +95,10 @@ public final class VoiceRecorder {
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
     @ObservationIgnored private var silence: SilenceWatch?
+    /// Set while an interrupted recording waits for Stop: when and why it was interrupted.
+    @ObservationIgnored private var heldSince: Date?
+    @ObservationIgnored private var heldReason: String?
+    @ObservationIgnored private var hold: Task<Void, Never>?
 
     #if os(watchOS)
     static let maximumChannels = 1
@@ -95,28 +115,39 @@ public final class VoiceRecorder {
 
     /// `mixing` is for a start while the app is not in front: the session
     /// plays alongside other apps' audio, lowered, instead of silencing it.
-    /// Only the iPhone's session uses it.
-    public func start(_ identity: CaptureIdentity, mixing: Bool = false) async throws {
+    /// Only the iPhone's session uses it. `retryAfter` is how long to wait
+    /// before each further try when the audio system refuses the session;
+    /// empty, the default, is one try. `since` is when the start was asked
+    /// for, which `sessionTries` are timed from.
+    public func start(_ identity: CaptureIdentity, mixing: Bool = false, retryAfter: [Duration] = [],
+                      since: Date = Date()) async throws {
         guard current == nil, engine == nil else { return }
         startError = nil
+        sessionTries = []
+        sessionRefused = false
         do {
-            try await begin(identity, mixing: mixing)
+            try await begin(identity, mixing: mixing, retryAfter: retryAfter, since: since)
         } catch {
             if startError == nil { startError = error }
             throw error
         }
     }
 
-    private func begin(_ identity: CaptureIdentity, mixing: Bool) async throws {
+    private func begin(_ identity: CaptureIdentity, mixing: Bool, retryAfter: [Duration], since: Date) async throws {
         // Storage first: before the first unlock nothing can be saved, and the
         // microphone (and its indicator) must not start for a recording that cannot be kept.
         do { try await store.checkWritable() } catch { startError = error; throw Failure.storageLocked }
         guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
         if let free = store.freeBytes(), free < RecordingStore.minimumFreeToStart { throw Failure.lowStorage }
         do {
-            setupFallback = try Self.activateSession(mixing: mixing)
+            setupFallback = try await Self.retrying(after: retryAfter) {
+                try Self.activateSession(mixing: mixing) { setup, error in
+                    self.sessionTries.append(SessionTry(after: Date().timeIntervalSince(since), setup: setup, error: error))
+                }
+            }
         } catch {
             startError = error
+            sessionRefused = true
             throw Failure.couldNotStart(error.localizedDescription)
         }
         let engine = AVAudioEngine()
@@ -178,9 +209,47 @@ public final class VoiceRecorder {
 
     /// Stops and saves. Returns the saved recording, or nil if nothing was recorded.
     @discardableResult
-    public func stop() async -> RecordingManifest? { await end(interruption: nil) }
+    public func stop() async -> RecordingManifest? {
+        if let heldSince, let endDetail {
+            self.endDetail = endDetail + String(format: "; Stop came %.1f s later, so it was saved as stopped", Date().timeIntervalSince(heldSince))
+        }
+        return await end(interruption: nil)
+    }
+
+    /// The audio system interrupted the recording. With no `stopGrace` it ends
+    /// here; otherwise it waits that long for Stop, with nothing recorded
+    /// meanwhile, and then ends as interrupted. Separate so a test can drive it.
+    func interrupted(_ reason: String, detail: String) async {
+        guard current != nil, hold == nil else { return }
+        endDetail = detail
+        guard stopGrace > .zero else {
+            await end(interruption: reason)
+            return
+        }
+        heldSince = Date()
+        heldReason = reason
+        let grace = stopGrace
+        hold = Task { [weak self] in
+            try? await Task.sleep(for: grace)
+            guard !Task.isCancelled, let self, self.hold != nil else { return }
+            self.endDetail = detail + "; no Stop came in the \(grace.formatted(.units(allowed: [.seconds], width: .narrow))) after it"
+            await self.end(interruption: reason)
+        }
+    }
+
+    /// Whether an interrupted recording is waiting for Stop.
+    public var isWaitingForStop: Bool { hold != nil }
+
+    /// Ends a recording that waits for Stop as interrupted now, because
+    /// another recording is about to start.
+    public func endWait() async {
+        guard hold != nil, let heldReason else { return }
+        await end(interruption: heldReason)
+    }
 
     private func check() async {
+        // An interrupted recording that waits for Stop has no running engine, and that is not news.
+        guard hold == nil else { return }
         guard let engine, let file else { return }
         if let error = file.error {
             await end(interruption: "Saving the audio failed (\(error.localizedDescription)). Everything before that is saved.")
@@ -205,6 +274,10 @@ public final class VoiceRecorder {
         silence = nil
         watchdog?.cancel()
         watchdog = nil
+        hold?.cancel()
+        hold = nil
+        heldSince = nil
+        heldReason = nil
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers = []
         engine.inputNode.removeTap(onBus: 0)
@@ -218,20 +291,27 @@ public final class VoiceRecorder {
 
     private func observe(_ engine: AVAudioEngine) {
         let center = NotificationCenter.default
-        func on(_ name: Notification.Name, _ object: AnyObject? = nil, _ reason: @escaping @Sendable (Notification) -> String?) {
+        func on(_ name: Notification.Name, _ object: AnyObject? = nil, held: Bool = false,
+                _ reason: @escaping @Sendable (Notification) -> String?) {
             observers.append(center.addObserver(forName: name, object: object, queue: .main) { [weak self] note in
                 guard let reason = reason(note) else { return }
                 let detail = Self.describe(note)
                 Task { @MainActor in
-                    guard let self, self.current != nil else { return }
-                    self.endDetail = detail
-                    await self.end(interruption: reason)
+                    // While an interrupted recording waits for Stop, what follows the
+                    // interruption (the route changing under Siri) decides nothing.
+                    guard let self, self.current != nil, self.hold == nil else { return }
+                    if held {
+                        await self.interrupted(reason, detail: detail)
+                    } else {
+                        self.endDetail = detail
+                        await self.end(interruption: reason)
+                    }
                 }
             })
         }
         on(.AVAudioEngineConfigurationChange, engine) { _ in "The microphone changed, so recording stopped." }
         #if os(iOS) || os(watchOS)
-        on(AVAudioSession.interruptionNotification) { note in
+        on(AVAudioSession.interruptionNotification, held: true) { note in
             let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             return raw == AVAudioSession.InterruptionType.began.rawValue
                 ? "A call or another app took the microphone, so recording stopped." : nil
@@ -260,22 +340,46 @@ public final class VoiceRecorder {
         return note.name.rawValue + (info.isEmpty ? "" : " (" + info + ")")
     }
 
+    /// Runs `body` until it succeeds, waiting `waits[n]` before try `n + 2`;
+    /// throws the last error once the waits are used up or the task is cancelled.
+    static func retrying<T>(after waits: [Duration], _ body: @MainActor () throws -> T) async throws -> T {
+        var waits = waits[...]
+        while true {
+            do {
+                return try body()
+            } catch {
+                guard let wait = waits.popFirst(), (try? await Task.sleep(for: wait)) != nil else { throw error }
+            }
+        }
+    }
+
     /// Activates the audio session for recording. Returns why the headset
-    /// setup was abandoned for the built-in microphones, if it was.
-    private static func activateSession(mixing: Bool) throws -> String? {
+    /// setup was abandoned for the built-in microphones, if it was. `tried`
+    /// gets each setup that reached the audio system, with its error if refused.
+    private static func activateSession(mixing: Bool, tried: (String, (any Error)?) -> Void) throws -> String? {
         #if os(iOS) || os(watchOS)
+        let kind = mixing ? "mixing" : "exclusive"
         var fallback: String?
         do {
             switch try activateHeadset(mixing: mixing) {
-            case .active: return nil
+            case .active:
+                tried("headset microphone, \(kind)", nil)
+                return nil
             case .absent(let why): fallback = why
             }
         } catch {
+            tried("headset microphone, \(kind)", error)
             let error = error as NSError
             fallback = "Headset microphone setup failed (\(error.domain) \(error.code): \(error.localizedDescription)); used the \(builtIn)."
             try? AVAudioSession.sharedInstance().setActive(false)
         }
-        try activateBuiltIn(mixing: mixing)
+        do {
+            try activateBuiltIn(mixing: mixing)
+        } catch {
+            tried("\(builtIn), \(kind)", error)
+            throw error
+        }
+        tried("\(builtIn), \(kind)", nil)
         return fallback
         #else
         return nil
