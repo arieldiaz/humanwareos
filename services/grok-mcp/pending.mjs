@@ -2,6 +2,7 @@
 //   node pending.mjs --data-root <dir> [--since <ISO time>] [--quiet-seconds <n>]
 // Prints {pending: [{session, source, startedAt, updatedAt, lines}], newest}. `newest` is the latest
 // updatedAt returned (null when nothing is), for the caller to pass as the next --since.
+import { realpathSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -57,7 +58,8 @@ export async function pendingSessions({ dataRoot, since = "1970-01-01T00:00:00Z"
   return { pending, newest: pending.at(-1)?.updatedAt ?? null };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// The runtime starts this through a symlinked `current`, and Node gives the module its real path.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const { values } = parseArgs({ options: { "data-root": { type: "string" }, since: { type: "string" }, "quiet-seconds": { type: "string" } } });
     if (!values["data-root"]?.startsWith("/")) throw new Error("--data-root must be an absolute path");
