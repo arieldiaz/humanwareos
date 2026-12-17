@@ -5,7 +5,7 @@ from __future__ import annotations
 import urllib.parse
 
 
-STATUS_LABELS = {"act": "On you", "working": "On agent", "scheduled": "Scheduled"}
+STATUS_LABELS = {"act": "On you", "working": "On agent", "scheduled": "Scheduled", "waiting": "Waiting"}
 
 
 def session_status(session: dict) -> str | None:

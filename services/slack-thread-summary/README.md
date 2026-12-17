@@ -1,6 +1,6 @@
 # Daily Slack thread summary
 
-A scheduled job that posts a compact count of open Slack threads (active, clarify, act, scheduled) to one Slack channel, built from the session-ledger projection (`<data-root>/generated/sessions/current.json`). It does not scan Slack. Each run validates that the projection is fresh, writes `<data-root>/generated/reports/slack-thread-summaries/latest.json` atomically, posts one message, and emits one structured `slack_thread_summary_completed` or `slack_thread_summary_failed` event.
+A scheduled job that posts a compact count of open Slack threads (active, clarify, act, scheduled, waiting) to one Slack channel, built from the session-ledger projection (`<data-root>/generated/sessions/current.json`). It does not scan Slack. Each run validates that the projection is fresh, writes `<data-root>/generated/reports/slack-thread-summaries/latest.json` atomically, posts one message, and emits one structured `slack_thread_summary_completed` or `slack_thread_summary_failed` event.
 
 In an assembled runtime this code lives at `<runtime>/framework/services/slack-thread-summary/`. The instance supplies the schedule (LaunchAgent), a run script that resolves `SLACK_BOT_TOKEN`, and the configuration below, under `<runtime>/config/services/slack-thread-summary/`.
 

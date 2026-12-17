@@ -26,6 +26,12 @@ class ThreadStatusTest(unittest.TestCase):
         }]}, "T1")
         self.assertEqual(result["groups"][0]["label"], "On agent")
 
+    def test_waiting_is_a_group(self):
+        data = {"sessions": [{"channelId": "C1", "threadId": "4", "outboundStatus": "waiting", "title": "Parked"}]}
+        snapshot = thread_status.snapshot_from_sessions(data)
+        result = thread_status.render_groups(snapshot, "T1")
+        self.assertEqual([(group["status"], group["label"]) for group in result["groups"]], [("waiting", "Waiting")])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,8 +13,11 @@ import Testing
         {"channel":"gamma","appUrl":"slack://channel?id=G"},
         {"channel":"gamma","title":"Bad url type","appUrl":42}
       ]},
-      {"status":"waiting","label":"Waiting on you","threads":[
+      {"status":"act","label":"On you","threads":[
         {"channel":"delta","title":"Question","appUrl":"slack://channel?id=D"}
+      ]},
+      {"status":"waiting","label":"Waiting","threads":[
+        {"channel":"delta","title":"Parked","appUrl":"slack://channel?id=D2"}
       ]},
       {"status":"scheduled","label":"Scheduled","threads":[
         {"channel":"alpha","title":"Later","appUrl":"slack://channel?id=A2"}
@@ -29,8 +32,9 @@ import Testing
 
     @Test func decodesGroupsAndCounts() throws {
         let snapshot = try ThreadSnapshot.decode(Data(Self.feed.utf8))
-        #expect(snapshot.groups.map(\.status) == ["active", "waiting", "scheduled", "closed"])
-        #expect(snapshot.count == 7)
+        #expect(snapshot.groups.map(\.status) == ["active", "act", "waiting", "scheduled", "closed"])
+        #expect(snapshot.count == 8)
+        // Parked groups (waiting, scheduled) and closed are not active.
         #expect(snapshot.activeCount == 4)
 
         let active = snapshot.groups[0]
@@ -64,7 +68,7 @@ import Testing
             await seen.add(request)
             return (Data(Self.feed.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
-        #expect(try await client.fetch().count == 7)
+        #expect(try await client.fetch().count == 8)
         #expect(await seen.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer token")
 
         let failing = ThreadClient(endpoint: URL(string: "https://threads.example.com/threads")!) { request in

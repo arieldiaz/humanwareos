@@ -8,7 +8,7 @@ import {slackRoute} from "../openclaw/plugins/run-signature/slack-route.mjs";
 export async function queueRootStatus([dataRoot, channel, rootTs, status, agent], dependencies) {
   const route = slackRoute({channel, threadId: rootTs});
   if (!dataRoot || !route || !(status in STATUS) || !agent)
-    throw new Error("usage: slack-root-status.mjs <data-root> <channel-id> <root-ts> <working|act|scheduled|closed|unknown> <agent>");
+    throw new Error("usage: slack-root-status.mjs <data-root> <channel-id> <root-ts> <working|act|scheduled|waiting|closed|unknown> <agent>");
   await queueThreadStatus(dataRoot, {route, status, requestedBy: agent, id: `slack:${route.channel}:${route.threadId}:root:${status}`}, dependencies);
   return `Queued root status for ${route.channel} ${route.threadId}: ${status}.`;
 }

@@ -482,6 +482,30 @@ test('a run that ends with a wake pending for its thread leaves the root schedul
   assert.deepEqual((await f.queued()).filter((_, index) => index % 2).map(command => command.status), ['🗓️ Scheduled', '✋ Act', '🗓️ Scheduled']);
 });
 
+// The job shapes OpenClaw's scheduler lists: a time schedule (at, every, cron), a trigger script on a time schedule,
+// or a watcher (stream, event, on-exit) that has no next run.
+test('job shape decides the resting status: a condition gates the wake, a time only schedules it', async (t) => {
+  const f = await statusHost(t);
+  const at = Date.now() + 60_000, target = {sessionTarget: `session:${params.sessionKey}`};
+  const cases = [
+    [[wake(at, {...target, schedule: {kind: 'every', everyMs: 60_000}})], '🗓️ Scheduled'],
+    [[wake(at, {...target, schedule: {kind: 'cron', expr: '0 9 * * *'}})], '🗓️ Scheduled'],
+    [[wake(at, {...target, schedule: {kind: 'cron', expr: '* * * * *'}, trigger: {script: 'check.sh'}})], '🚧 Waiting'],
+    [[wake(undefined, {...target, schedule: {kind: 'stream', command: ['tail']}})], '🚧 Waiting'],
+    [[wake(undefined, {...target, schedule: {kind: 'event'}})], '🚧 Waiting'],
+    [[wake(at, {...target, schedule: {kind: 'at', at: 'later'}}), wake(undefined, {...target, schedule: {kind: 'stream', command: ['tail']}})], '🚧 Waiting'],
+    [[], '✋ Act'],
+    [[{...wake(undefined, {...target, schedule: {kind: 'stream', command: ['tail']}}), enabled: false}], '✋ Act'],
+    [[wake(Date.now() - 1_000, {...target, schedule: {kind: 'every', everyMs: 60_000}})], '✋ Act'],
+    [[wake(undefined, {sessionTarget: 'isolated', schedule: {kind: 'stream', command: ['tail']}})], '✋ Act'],
+  ];
+  for (const [index, [jobs, expected]] of cases.entries()) {
+    await f.cron(jobs);
+    await f.run(`r${index}`);
+    assert.equal((await f.queued()).at(-1).status, expected, JSON.stringify(jobs));
+  }
+});
+
 test('a scheduler that cannot be read is journaled and the thread returns to the human', async (t) => {
   const f = await statusHost(t);
   await f.hooks.get('cron_reconciled')({reason: 'reload'}, {getCron: () => ({list: async () => { throw new Error('store locked'); }})});
@@ -538,7 +562,7 @@ test('startup returns every interrupted run to the human, except a thread alread
   assert.deepEqual((await f.queued()).map(command => [command.channelId, command.status]), [['C123', '🔄 Working'], ['C999', '✋ Act']]);
 });
 
-test('a wake added or removed moves a root between act and scheduled only through a conditional command', async (t) => {
+test('a wake added or removed moves a root among act, scheduled and waiting only through a conditional command', async (t) => {
   const f = await statusHost(t);
   const changed = (action, jobs) => f.cron(jobs).then(() => f.hooks.get('cron_changed')({action, jobId: 'j1', agentId: 'max', job: wake(Date.now() + 60_000)}, {}));
   await changed('added', [wake(Date.now() + 60_000)]);
@@ -548,7 +572,10 @@ test('a wake added or removed moves a root between act and scheduled only throug
   await changed('added', [wake(Date.now() + 60_000)]);
   // No instance needs to know a run is live: the projector drops a conditional command on a working root.
   assert.deepEqual((await f.queued()).map(({status, when}) => [status, when]),
-    [['🗓️ Scheduled', '✋ Act'], ['✋ Act', '🗓️ Scheduled'], ['🔄 Working', undefined], ['🗓️ Scheduled', '✋ Act']]);
+    [['🗓️ Scheduled', ['✋ Act', '🚧 Waiting']], ['✋ Act', ['🗓️ Scheduled', '🚧 Waiting']], ['🔄 Working', undefined], ['🗓️ Scheduled', ['✋ Act', '🚧 Waiting']]]);
+  const gated = wake(undefined, {sessionTarget: `session:${params.sessionKey}`, schedule: {kind: 'stream', command: ['tail']}});
+  await f.cron([gated]).then(() => f.hooks.get('cron_changed')({action: 'updated', jobId: 'j1', agentId: 'max', job: gated}, {}));
+  assert.deepEqual((await f.queued()).at(-1), {...(await f.queued()).at(-1), status: '🚧 Waiting', when: ['✋ Act', '🗓️ Scheduled']});
   assert.equal(wakeRoute({sessionTarget: 'isolated'}), undefined);
   assert.deepEqual(wakeRoute({sessionKey: params.sessionKey}), route);
 });

@@ -25,12 +25,13 @@ class SessionConsoleTest(unittest.TestCase):
             {"id": "new-completed", "status": "completed"},
             {"id": "older-open", "status": "needs_you"},
             {"id": "scheduled", "status": "idle", "workflow": {"state": "scheduled"}},
+            {"id": "waiting", "status": "idle", "workflow": {"state": "waiting"}},
             {"id": "stale-error", "status": "error"},
             {"id": "old-completed", "status": "completed"},
         ]
         self.assertEqual(
             [item["id"] for item in MODULE.bounded_sessions(sessions, limit=1)],
-            ["older-open", "scheduled"],
+            ["older-open", "scheduled", "waiting"],
         )
 
     def test_builds_redacted_append_only_ledger_and_shared_session(self):
@@ -104,6 +105,11 @@ class SessionConsoleTest(unittest.TestCase):
             MODULE.classify({"runStatuses": ["done"], "updatedAt": "2026-08-01T00:00:00Z"}, workflow, datetime.now(timezone.utc)),
             "needs_you",
         )
+
+    def test_waiting_status_set_event_maps_to_the_waiting_state(self):
+        events = [{"kind": "status.set", "ts": "2026-08-24T15:00:00Z", "details": {"threadId": "123.45", "status": "waiting"}}]
+        workflow = MODULE.workflow_states(events)["123.45"]
+        self.assertEqual((workflow["state"], workflow["emoji"], workflow["outbound"]), ("waiting", "construction", "waiting"))
 
     def test_legacy_reaction_does_not_create_outbound_status(self):
         events = [{
