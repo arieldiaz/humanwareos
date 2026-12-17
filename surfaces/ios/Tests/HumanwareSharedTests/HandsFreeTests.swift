@@ -65,6 +65,36 @@ func cueTonesAreShortValidWavFilesThatRiseFallOrStayLow(tone: CueTone) throws {
     #expect(decoded == report)
 }
 
+/// The first reports from a phone could not say whether the app was in front,
+/// whether this start launched it, what else was playing, or which session
+/// was asked for; a refused start is read from exactly those.
+@Test func reportSaysWhereTheAppWasWhatElsePlayedAndWhichSessionWasAskedFor() throws {
+    let start = HandsFreeReport.Conditions(inputs: [], outputs: ["Speaker \"Speaker\""], protectedDataAvailable: true,
+                                           liveActivitiesEnabled: true, app: "background", otherAudio: true)
+    var report = HandsFreeReport(startedAt: Date(timeIntervalSince1970: 1_797_529_045), os: "Version 27.2.1 (Build 24B156)",
+                                 app: "ios/0.2.10 (20261217)", atStart: start)
+    report.processAge = 0.31
+    report.session = "mixes with other audio"
+    report.faults = [.init(step: "Starting the recorder",
+                           error: NSError(domain: NSOSStatusErrorDomain, code: 560_557_684,
+                                          userInfo: [NSLocalizedDescriptionKey: "Session activation failed"]))]
+    var now = start
+    now.app = "inactive"
+    now.otherAudio = false
+    let text = report.text(now: now)
+    #expect(text.contains("  error: NSOSStatusErrorDomain 560557684: Session activation failed"))
+    #expect(text.contains("App process age at start: 0.3 s"))
+    #expect(text.contains("Audio session: mixes with other audio"))
+    #expect(text.contains("At start, app: background") && text.contains("At start, other audio playing: yes"))
+    #expect(text.contains("At report, app: inactive") && text.contains("At report, other audio playing: no"))
+    #expect(try JSONDecoder().decode(HandsFreeReport.self, from: JSONEncoder().encode(report)) == report)
+    // A report an earlier build left for the next launch has none of these, and still reads.
+    let earlier = Data(#"{"startedAt":0,"os":"o","app":"a","faults":[],"atStart":{"inputs":[],"outputs":[],"protectedDataAvailable":true,"liveActivitiesEnabled":true}}"#.utf8)
+    let old = try JSONDecoder().decode(HandsFreeReport.self, from: earlier)
+    #expect(old.session == nil && old.atStart.app == nil)
+    #expect(!old.text(now: nil).contains("Audio session") && !old.text(now: nil).contains("app:"))
+}
+
 @Test func siriHearsOneSentence() {
     #expect(HandsFreeReport.sentence("Recording didn't start: The operation couldn’t be completed. (OSStatus error 561017449.)")
             == "Recording didn't start: The operation couldn’t be completed.")

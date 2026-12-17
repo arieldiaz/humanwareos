@@ -23,6 +23,11 @@ import Observation
 /// whatever rate and channel count the microphone delivers. A headset
 /// connecting or disconnecting mid-recording is a microphone change, so it
 /// ends the recording as interrupted rather than switching microphones.
+///
+/// A recording started while the app is not in front (the recording intent)
+/// uses a session that mixes with other audio. iOS refuses a session that
+/// would silence other apps from the background (`cannotInterruptOthers`,
+/// 560557684), which is what every such start got on a phone.
 @MainActor @Observable
 public final class VoiceRecorder {
     public enum Failure: Error, Equatable, LocalizedError {
@@ -84,25 +89,28 @@ public final class VoiceRecorder {
     /// Saved seconds so far, read from the file.
     public var savedDuration: TimeInterval { file?.duration ?? 0 }
 
-    public func start(_ identity: CaptureIdentity) async throws {
+    /// `mixing` is for a start while the app is not in front: the session
+    /// plays alongside other apps' audio, lowered, instead of silencing it.
+    /// Only the iPhone's session uses it.
+    public func start(_ identity: CaptureIdentity, mixing: Bool = false) async throws {
         guard current == nil, engine == nil else { return }
         startError = nil
         do {
-            try await begin(identity)
+            try await begin(identity, mixing: mixing)
         } catch {
             if startError == nil { startError = error }
             throw error
         }
     }
 
-    private func begin(_ identity: CaptureIdentity) async throws {
+    private func begin(_ identity: CaptureIdentity, mixing: Bool) async throws {
         // Storage first: before the first unlock nothing can be saved, and the
         // microphone (and its indicator) must not start for a recording that cannot be kept.
         do { try await store.checkWritable() } catch { startError = error; throw Failure.storageLocked }
         guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
         if let free = store.freeBytes(), free < RecordingStore.minimumFreeToStart { throw Failure.lowStorage }
         do {
-            setupFallback = try Self.activateSession()
+            setupFallback = try Self.activateSession(mixing: mixing)
         } catch {
             startError = error
             throw Failure.couldNotStart(error.localizedDescription)
@@ -250,17 +258,17 @@ public final class VoiceRecorder {
 
     /// Activates the audio session for recording. Returns why the headset
     /// setup was abandoned for the built-in microphones, if it was.
-    private static func activateSession() throws -> String? {
+    private static func activateSession(mixing: Bool) throws -> String? {
         #if os(iOS)
         var fallback: String?
         do {
-            if try activateHeadset() { return nil }
+            if try activateHeadset(mixing: mixing) { return nil }
         } catch {
             let error = error as NSError
             fallback = "Headset microphone setup failed (\(error.domain) \(error.code): \(error.localizedDescription)); used the built-in microphones."
             try? AVAudioSession.sharedInstance().setActive(false)
         }
-        try activateBuiltIn()
+        try activateBuiltIn(mixing: mixing)
         return fallback
         #elseif os(watchOS)
         let session = AVAudioSession.sharedInstance()
@@ -274,16 +282,20 @@ public final class VoiceRecorder {
 
     #if os(iOS)
     static let headsetPorts: [AVAudioSession.Port] = [.bluetoothHFP, .headsetMic, .bluetoothLE]
+    /// What lets a session start with the app not in front: other apps'
+    /// audio plays on, lowered while this records, instead of being silenced.
+    static let mixingOptions: AVAudioSession.CategoryOptions = [.mixWithOthers, .duckOthers]
 
     /// Records from a connected Bluetooth or wired headset: play-and-record,
     /// so Bluetooth HFP inputs are offered, with Bluetooth high-quality
     /// recording where iOS has it (it falls back to HFP when the headset
     /// cannot). Returns false, having activated nothing, when no headset
     /// microphone is connected.
-    private static func activateHeadset() throws -> Bool {
+    private static func activateHeadset(mixing: Bool) throws -> Bool {
         let session = AVAudioSession.sharedInstance()
         var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
         if #available(iOS 26.0, *) { options.insert(.bluetoothHighQualityRecording) }
+        if mixing { options.formUnion(mixingOptions) }
         try session.setCategory(.playAndRecord, mode: .default, options: options)
         guard let headset = session.availableInputs?.first(where: { headsetPorts.contains($0.portType) }) else { return false }
         try session.setPreferredInput(headset)
@@ -296,10 +308,15 @@ public final class VoiceRecorder {
         return true
     }
 
-    /// The built-in microphones, exactly as before headsets were used.
-    private static func activateBuiltIn() throws {
+    /// The built-in microphones: record-only, exactly as before headsets were
+    /// used. Record-only cannot mix, so a mixing session is play-and-record.
+    private static func activateBuiltIn(mixing: Bool) throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .default)
+        if mixing {
+            try session.setCategory(.playAndRecord, mode: .default, options: mixingOptions)
+        } else {
+            try session.setCategory(.record, mode: .default)
+        }
         try? session.setPreferredSampleRate(44_100)
         try session.setActive(true)
         preferStereo(session)

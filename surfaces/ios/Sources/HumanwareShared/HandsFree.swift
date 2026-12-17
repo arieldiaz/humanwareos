@@ -78,12 +78,19 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
         /// False while the device is locked (data protection).
         public var protectedDataAvailable: Bool
         public var liveActivitiesEnabled: Bool
+        /// Where the app was: `active` (in front), `inactive` or `background`.
+        public var app: String?
+        /// Whether another app was playing audio.
+        public var otherAudio: Bool?
 
-        public init(inputs: [String], outputs: [String], protectedDataAvailable: Bool, liveActivitiesEnabled: Bool) {
+        public init(inputs: [String], outputs: [String], protectedDataAvailable: Bool, liveActivitiesEnabled: Bool,
+                    app: String? = nil, otherAudio: Bool? = nil) {
             self.inputs = inputs
             self.outputs = outputs
             self.protectedDataAvailable = protectedDataAvailable
             self.liveActivitiesEnabled = liveActivitiesEnabled
+            self.app = app
+            self.otherAudio = otherAudio
         }
     }
 
@@ -94,6 +101,11 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
     /// The app's version and build, as in the capture's `client`.
     public var app: String
     public var atStart: Conditions
+    /// How long the app's process had run at the start: a fraction of a
+    /// second means this start launched it.
+    public var processAge: Double?
+    /// The audio session asked for: exclusive, or mixing with other audio.
+    public var session: String?
     public var faults: [Fault] = []
     /// The microphone the recorder used, and any fallback from the headset setup.
     public var microphone: String?
@@ -118,6 +130,8 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
             ["input: \(list(c.inputs))", "output: \(list(c.outputs))",
              "protected data available: \(yes(c.protectedDataAvailable))\(c.protectedDataAvailable ? "" : " (device locked)")",
              "Live Activities enabled: \(yes(c.liveActivitiesEnabled))"]
+                + (c.app.map { ["app: \($0)"] } ?? [])
+                + (c.otherAudio.map { ["other audio playing: \(yes($0))"] } ?? [])
         }
         var lines = ["Hands-free recording diagnostic"]
         for (n, fault) in faults.enumerated() {
@@ -131,6 +145,8 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
         lines.append("Started: \(startedAt.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))")
         lines.append("iOS: \(os)")
         lines.append("App: \(app)")
+        if let processAge { lines.append("App process age at start: " + String(format: "%.1f s", processAge)) }
+        if let session { lines.append("Audio session: \(session)") }
         lines += conditions(atStart).map { "At start, " + $0 }
         if let now { lines += conditions(now).map { "At report, " + $0 } }
         lines.append("Microphone: \(microphone ?? "none")")
