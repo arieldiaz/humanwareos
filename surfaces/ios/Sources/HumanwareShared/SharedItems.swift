@@ -36,7 +36,11 @@ extension SharedItems {
     /// shared text travels with them as part of that note, or alone as a typed
     /// note. Captures are spaced a millisecond apart so they keep the order
     /// shown in the share sheet and never collide on capture time.
-    public func drafts(note: String?, context: String?, capturedAt: Date = Date()) -> [CaptureDraft] {
+    ///
+    /// A mark takes the place of the context, as it does in the app, and a
+    /// marked photo is timed by when it was taken, so a meal shared in the
+    /// evening is logged when it was eaten. Unmarked, everything is timed now.
+    public func drafts(note: String?, context: String?, mark: CaptureMark? = nil, capturedAt: Date = Date()) -> [CaptureDraft] {
         let webLinks = links.filter { ["http", "https"].contains($0.scheme?.lowercased() ?? "") }
         let typed = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let shared = texts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -44,9 +48,17 @@ extension SharedItems {
         var contents: [CaptureDraft.Content] = files.map { .file($0.data, fileName: $0.fileName) } + webLinks.map { .link($0) }
         let items = !contents.isEmpty
         if !items, !words.isEmpty { contents = [.note(words)] }
+        let taken = mark == nil ? [] : takenTimes(now: capturedAt)
         return contents.enumerated().map { index, content in
-            CaptureDraft(content, note: items && !words.isEmpty ? words : nil, context: context,
-                         capturedAt: capturedAt.addingTimeInterval(Double(index) / 1000))
+            let at = (index < taken.count ? taken[index] : nil) ?? capturedAt
+            return CaptureDraft(content, note: items && !words.isEmpty ? words : nil, context: mark?.rawValue ?? context,
+                                capturedAt: at.addingTimeInterval(Double(index) / 1000))
         }
+    }
+
+    /// When each shared file was taken, in the files' order: nil for a PDF, a
+    /// screenshot, or any photo that carries no date.
+    public func takenTimes(now: Date = Date()) -> [Date?] {
+        files.map { PhotoTimestamp.takenAt($0.data, now: now) }
     }
 }

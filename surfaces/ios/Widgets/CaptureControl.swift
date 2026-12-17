@@ -11,6 +11,7 @@ struct HumanwareWidgets: WidgetBundle {
         PhotoControl()
         MealControl()
         NoteControl()
+        CaptureWidget()
         RecordingLiveActivity()
     }
 }

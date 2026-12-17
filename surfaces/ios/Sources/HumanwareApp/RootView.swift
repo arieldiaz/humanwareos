@@ -39,6 +39,10 @@ public struct RootView: View {
             tab = .capture
             action = requested
         }
+        // A tile of the Home Screen widget, at a cold launch too.
+        .onOpenURL { link in
+            if let action = CaptureAction(link: link) { center.open(action) }
+        }
         .onChange(of: phase, initial: true) { _, phase in
             // Coming forward: hand over recordings, and send now what waits, including retries in their backoff.
             guard phase == .active else { return }

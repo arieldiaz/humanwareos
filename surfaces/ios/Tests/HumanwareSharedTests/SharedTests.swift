@@ -148,6 +148,33 @@ private func photo(exif: [CFString: Any]) throws -> Data {
     #expect(PhotoTimestamp.timeZone("0800") == nil)
 }
 
+@Test func aMarkedShareTakesTheMarkAsItsContextAndTimesEachPhotoFromItself() throws {
+    let now = Date(timeIntervalSince1970: 1_800_000_000) // 2027-01-15T08:00:00Z
+    let lunchAt = try Date.ISO8601FormatStyle().parse("2027-01-14T20:31:05Z")
+    let lunch = SharedFile(data: try photo(exif: [kCGImagePropertyExifDateTimeOriginal: "2027:01:14 12:31:05", kCGImagePropertyExifOffsetTimeOriginal: "-08:00"]),
+                           fileName: "IMG_0003.jpeg")
+    let screenshot = SharedFile(data: try photo(exif: [:]), fileName: "Screenshot.jpeg")
+    let page = try #require(URL(string: "https://example.com/recipe"))
+    let items = SharedItems(links: [page], files: [lunch, screenshot])
+    #expect(items.takenTimes(now: now) == [lunchAt, nil])
+
+    let meal = items.drafts(note: "half portion", context: "works", mark: .meal, capturedAt: now)
+    #expect(meal.map(\.context) == ["meal", "meal", "meal"], "a mark replaces the selected inbox")
+    #expect(meal.map(\.capturedAt) == [lunchAt, now.addingTimeInterval(0.001), now.addingTimeInterval(0.002)],
+            "a photo with a date is filed when it was taken; anything else, now")
+    #expect(meal.map(\.note) == ["half portion", "half portion", "half portion"])
+
+    // Unmarked, a share is timed now, as before: nothing shows the owner the photo's own date.
+    let plain = items.drafts(note: nil, context: "works", capturedAt: now)
+    #expect(plain.map(\.context) == ["works", "works", "works"])
+    #expect(plain.map(\.capturedAt) == [now, now.addingTimeInterval(0.001), now.addingTimeInterval(0.002)])
+
+    // Shared text alone can be a meal or a journal entry too.
+    let typed = SharedItems(texts: ["Two eggs and toast"]).drafts(note: nil, context: nil, mark: .journal, capturedAt: now)
+    #expect(typed.map(\.content) == [.note("Two eggs and toast")])
+    #expect(typed.map(\.context) == ["journal"])
+}
+
 @Test func marksAreTheContextNamesCaptureIntakeKnows() {
     #expect(CaptureMark.allCases.map(\.rawValue) == ["meal", "journal"])
     for mark in CaptureMark.allCases {
