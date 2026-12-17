@@ -175,7 +175,9 @@ services() {
 #   restart  everything else, and everything this cannot prove
 # The live settings are the ones proven on an isolated gateway: a new load path for the same
 # plugin replaces that plugin, an exec secrets provider's command is read on each use, and the
-# media retention window is read by each hourly sweep. Every
+# media retention window is read by each hourly sweep. Model routing (a provider's model list, the
+# model catalog and allowlist, and an agent's model selection) is applied by the gateway's model
+# runtime without replacing the process. Every
 # other changed key restarts under approval, because hybrid reload restarts the gateway by itself
 # for a key it cannot apply hot.
 deploy_path() {
@@ -201,7 +203,11 @@ deploy_path() {
     | def applies_live: (.[0:3] == ["plugins", "load", "paths"] and length == 4 and ($loaded[.[3]] | plugin) == ($wanted[.[3]] | plugin))
       or (.[0:2] == ["secrets", "providers"] and length >= 4 and (.[3] == "command" or .[3] == "trustedDirs"))
       or . == ["attachments", "ttlHours"]
-      or . == ["tools", "sessions", "allowThreadTargets"];
+      or . == ["tools", "sessions", "allowThreadTargets"]
+      or .[0:3] == ["agents", "defaults", "models"]
+      or .[0:4] == ["agents", "defaults", "modelPolicy", "allow"]
+      or (.[0:2] == ["agents", "entries"] and length >= 4 and (.[3] == "model" or .[3] == "models"))
+      or (.[0:2] == ["models", "providers"] and length >= 4 and .[3] == "models");
     ($live[0] | leaves) as $a | ($candidate[0] | leaves) as $b
     | (($a - $b) + ($b - $a)) | map(.[0]) | unique | .[]
     | [(if applies_live then "live" else "restart" end), (map(tostring) | join("."))] | @tsv' 2>/dev/null); then
