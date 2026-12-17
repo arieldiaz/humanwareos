@@ -3,12 +3,13 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-/// The Home Screen widget. Voice Note runs the recording intent, as the
-/// Capture control does, so recording starts in the app's process without
-/// opening the app and the Live Activity shows that it runs. The other three
-/// tiles are links, which open the app on the camera, the camera for a meal,
-/// or the note field. The small size is Voice Note alone, because a small
-/// widget takes one link for its whole face and no others.
+/// The Home Screen widget: the four captures, in either size. Voice Note runs
+/// the recording intent, as the Capture control does, so recording starts in
+/// the app's process without opening the app and the Live Activity shows that
+/// it runs. The other three tiles are links, which open the app on the camera,
+/// the camera for a meal, or the note field. The medium size leads with Voice
+/// Note beside the other three as rows; the small size is the same four as a
+/// two-by-two grid, each tile a symbol over one word.
 ///
 /// The widget shows nothing that changes, so it reads no shared data and its
 /// timeline is one entry that never refreshes.
@@ -42,10 +43,20 @@ private struct CaptureWidgetView: View {
 
     var body: some View {
         switch family {
-        case .systemSmall: VoiceTile()
+        case .systemSmall:
+            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                GridRow {
+                    VoiceTile(compact: true)
+                    OpenTile(action: .photo)
+                }
+                GridRow {
+                    OpenTile(action: .meal)
+                    OpenTile(action: .note)
+                }
+            }
         default:
             HStack(spacing: 8) {
-                VoiceTile()
+                VoiceTile(compact: false)
                 VStack(spacing: 8) {
                     ForEach([CaptureAction.photo, .meal, .note], id: \.self) { OpenRow(action: $0) }
                 }
@@ -54,24 +65,68 @@ private struct CaptureWidgetView: View {
     }
 }
 
+private extension CaptureAction {
+    /// One word, for a tile a quarter of the small widget.
+    var shortTitle: String {
+        switch self {
+        case .photo: "Photo"
+        case .voice: "Voice"
+        case .meal: "Meal"
+        case .note: "Note"
+        }
+    }
+}
+
+/// A tile's face: the symbol over the title, or over one word in the small widget.
+private struct TileFace: View {
+    let action: CaptureAction
+    let symbol: String
+    let compact: Bool
+
+    var body: some View {
+        VStack(spacing: compact ? 4 : 6) {
+            Image(systemName: symbol).font(.system(size: compact ? 22 : 30, weight: .semibold))
+            Text(compact ? action.shortTitle : action.title)
+                .font((compact ? Font.caption : .subheadline).weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(action.title)
+    }
+}
+
 /// The one primary action: the label's own color as the fill, so it leads in
 /// light and dark alike without a color of its own.
 private struct VoiceTile: View {
+    let compact: Bool
+
     var body: some View {
         Button(intent: StartCaptureIntent()) {
-            VStack(spacing: 6) {
-                Image(systemName: "mic.fill").font(.system(size: 30, weight: .semibold))
-                Text(CaptureAction.voice.title).font(.subheadline.weight(.semibold))
-            }
-            .foregroundStyle(.background)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.primary).widgetAccentable())
+            TileFace(action: .voice, symbol: "mic.fill", compact: compact)
+                .foregroundStyle(.background)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.primary).widgetAccentable())
         }
         .buttonStyle(.plain)
         .accessibilityHint("Starts recording without opening the app")
     }
 }
 
+/// One of the three that open the app, as a tile of the small widget.
+private struct OpenTile: View {
+    let action: CaptureAction
+
+    var body: some View {
+        Link(destination: action.link) {
+            TileFace(action: action, symbol: action.symbol, compact: true)
+                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .foregroundStyle(.primary)
+    }
+}
+
+/// One of the three that open the app, as a row of the medium widget.
 private struct OpenRow: View {
     let action: CaptureAction
 
