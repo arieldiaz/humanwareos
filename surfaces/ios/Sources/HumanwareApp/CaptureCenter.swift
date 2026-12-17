@@ -62,6 +62,8 @@ public final class CaptureCenter {
     /// A hands-free recording a previous process did not finish, reported once recovered.
     @ObservationIgnored private var orphan: HandsFreeReport?
     @ObservationIgnored private var starting = false
+    /// When this process's one `CaptureCenter` was made: at launch.
+    @ObservationIgnored private let launchedAt = Date()
 
     public init(environment: CaptureEnvironment, watchInbox: WatchInbox? = nil) {
         self.environment = environment
@@ -129,15 +131,19 @@ public final class CaptureCenter {
         starting = true
         defer { starting = false }
         let identity = environment.newRecording(context: context)
+        // The recording intent runs with the app not in front, where iOS
+        // refuses a session that would silence other audio; that start mixes.
+        let mixing = handsFree && !Self.isInFront
         var report = handsFree ? newReport() : nil
         report?.recording = identity.sequenceKey
+        report?.session = mixing ? "mixes with other audio" : "exclusive"
         do {
             try activity.start(startedAt: Date())
         } catch {
             report?.faults.append(.init(step: "Starting the Live Activity (recording went on without it)", error: error))
         }
         do {
-            try await recorder.start(identity)
+            try await recorder.start(identity, mixing: mixing)
         } catch {
             activity.end()
             if var report {
@@ -218,8 +224,19 @@ public final class CaptureCenter {
     // MARK: - Hands-free diagnostics
 
     private func newReport() -> HandsFreeReport {
-        HandsFreeReport(startedAt: Date(), os: ProcessInfo.processInfo.operatingSystemVersionString,
-                        app: environment.configuration.clientLabel, atStart: Self.conditions())
+        let now = Date()
+        var report = HandsFreeReport(startedAt: now, os: ProcessInfo.processInfo.operatingSystemVersionString,
+                                     app: environment.configuration.clientLabel, atStart: Self.conditions())
+        report.processAge = now.timeIntervalSince(launchedAt)
+        return report
+    }
+
+    private static var isInFront: Bool {
+        #if os(iOS)
+        UIApplication.shared.applicationState == .active
+        #else
+        true
+        #endif
     }
 
     /// Queues the report as one text note marked `diagnostic`, then sends.
@@ -266,11 +283,18 @@ public final class CaptureCenter {
 
     private static func conditions() -> HandsFreeReport.Conditions {
         #if os(iOS)
-        let route = AVAudioSession.sharedInstance().currentRoute
+        let session = AVAudioSession.sharedInstance(), route = session.currentRoute
         func ports(_ list: [AVAudioSessionPortDescription]) -> [String] { list.map { "\($0.portType.rawValue) \"\($0.portName)\"" } }
+        let app = switch UIApplication.shared.applicationState {
+        case .active: "active"
+        case .inactive: "inactive"
+        case .background: "background"
+        @unknown default: "unknown"
+        }
         return .init(inputs: ports(route.inputs), outputs: ports(route.outputs),
                      protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable,
-                     liveActivitiesEnabled: RecordingActivity.areEnabled)
+                     liveActivitiesEnabled: RecordingActivity.areEnabled,
+                     app: app, otherAudio: session.isOtherAudioPlaying)
         #else
         return .init(inputs: [], outputs: [], protectedDataAvailable: true, liveActivitiesEnabled: false)
         #endif
