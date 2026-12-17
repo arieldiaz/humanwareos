@@ -30,6 +30,10 @@ const quoted = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
 const marked = (context) => context != null && Object.hasOwn(MARKS, context);
 const capitalized = (word) => word[0].toUpperCase() + word.slice(1);
 
+// Diagnostic notes from one device collect in one thread per local day.
+const DIAGNOSTIC = 'diagnostic';
+const localDay = (iso, timeZone = 'UTC') => new Intl.DateTimeFormat('en-CA', {timeZone, year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date(iso));
+
 // Container type is read from the bytes, never from the client's file name.
 export function audioType(bytes) {
   const ascii = (start, end) => bytes.subarray(start, end).toString('latin1');
@@ -222,8 +226,9 @@ export function trivialTranscript(transcript, minWords = 4) {
 }
 
 // The root is only the title; Slack shows the time, and the first reply carries the details.
+// A diagnostic root is the day's one thread for the device, so its title says so.
 export function rootText(row) {
-  return escapeMrkdwn(row.summary);
+  return escapeMrkdwn(row.context === DIAGNOSTIC ? `Diagnostics · ${row.summary}` : row.summary);
 }
 
 // The first title: the owner's words when there are any, else what the item is.
@@ -341,6 +346,17 @@ export class Store {
         capture.note ?? null, capture.url ?? null, capture.fileName ?? null, capture.context ?? null, capture.client ?? null, capture.tokenId ?? null).changes === 1;
   }
   get(id) { return this.db.prepare('SELECT * FROM voice_captures WHERE id=?').get(id); }
+  // The other diagnostics of the same device captured on the same local day, newest first, each with
+  // its thread (null before it has a root), state, and whether it was received before this row. A local
+  // day is at most 25 hours, so the SQL window only narrows the rows and the day itself is compared in
+  // the instance's time zone.
+  diagnosticPeers(row, timeZone) {
+    const day = localDay(row.captured_at, timeZone), edge = Date.parse(row.captured_at), window = 36 * 3600_000;
+    return this.db.prepare(`SELECT channel_id, root_ts, state, captured_at, rowid < (SELECT rowid FROM voice_captures WHERE id=?) AS earlier FROM voice_captures
+      WHERE context=? AND device_name=? AND device_model=? AND id!=? AND captured_at BETWEEN ? AND ? ORDER BY rowid DESC`)
+      .all(row.id, DIAGNOSTIC, row.device_name, row.device_model, row.id, new Date(edge - window).toISOString(), new Date(edge + window).toISOString())
+      .filter(other => localDay(other.captured_at, timeZone) === day);
+  }
   update(id, fields) {
     const keys = Object.keys(fields);
     this.db.prepare(`UPDATE voice_captures SET ${keys.map(k => `${k}=?`).join(', ')}, updated_at=? WHERE id=?`)
@@ -443,11 +459,23 @@ export class VoiceIntake {
         row = this.store.get(id);
       }
       if (row.state === 'transcribed') {
-        const root = await timed('rootMs', () => this.slack.post({captureId: id, part: 'root', since: row.received_at, text: rootText(row)}));
-        this.store.update(id, {state: 'rooted', channel_id: root.channelId, root_ts: root.ts});
-        row = this.store.get(id);
-        this.log({at: this.now().toISOString(), event: 'capture_rooted', captureId: id, ...timing, sinceReceivedMs: Date.now() - Date.parse(row.received_at)});
-        if (!trivialTranscript(row.transcript)) this.retitle(row);
+        // A diagnostic joins its device's thread for the day: no root is posted and the root's title stays the first note's.
+        // The worker is serial and roots a row before starting the next, so two first diagnostics cannot both find no root.
+        // If an earlier one has none yet because its post failed and will retry, this one waits for it rather than open a second root.
+        const peers = row.context === DIAGNOSTIC ? this.store.diagnosticPeers(row, this.config.timeZone) : [];
+        const joined = peers.find(peer => peer.root_ts);
+        if (!joined && peers.some(peer => peer.earlier && peer.state !== 'held')) return;
+        if (joined) {
+          this.store.update(id, {state: 'rooted', channel_id: joined.channel_id, root_ts: joined.root_ts});
+          row = this.store.get(id);
+          this.log({at: this.now().toISOString(), event: 'capture_joined', captureId: id, sinceReceivedMs: Date.now() - Date.parse(row.received_at)});
+        } else {
+          const root = await timed('rootMs', () => this.slack.post({captureId: id, part: 'root', since: row.received_at, text: rootText(row)}));
+          this.store.update(id, {state: 'rooted', channel_id: root.channelId, root_ts: root.ts});
+          row = this.store.get(id);
+          this.log({at: this.now().toISOString(), event: 'capture_rooted', captureId: id, ...timing, sinceReceivedMs: Date.now() - Date.parse(row.received_at)});
+          if (!trivialTranscript(row.transcript)) this.retitle(row);
+        }
       }
       if (row.state === 'rooted') {
         const reply = await this.slack.post({captureId: id, part: 'transcript', since: row.received_at, threadTs: row.root_ts, text: transcriptText(row, this.originalUrl(row))});
