@@ -28,13 +28,20 @@ final class WatchCredentialLink: NSObject, WCSessionDelegate, Sendable {
     /// Sends the credential this iPhone holds now, unless the Watch already
     /// has it. Nothing is sent while the Keychain cannot be read (before the
     /// first unlock); the next activation tries again.
-    func sync() {
+    ///
+    /// `again` sends it even so: a Watch app installed afresh holds no
+    /// context, while this side still remembers the one it sent, and the
+    /// system does not promise to deliver a context equal to the last. The
+    /// added time makes it a new one; the Watch reads only the credential.
+    func sync(again: Bool = false) {
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled,
               let update = try? WatchCredentialUpdate(current: credentials),
-              WatchCredentialUpdate(applicationContext: session.applicationContext) != update else { return }
-        try? session.updateApplicationContext(update.applicationContext)
+              again || WatchCredentialUpdate(applicationContext: session.applicationContext) != update else { return }
+        var context = update.applicationContext
+        if again { context["humanware.sentAt"] = Date() }
+        try? session.updateApplicationContext(context)
     }
 
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: (any Error)?) {
@@ -42,7 +49,7 @@ final class WatchCredentialLink: NSObject, WCSessionDelegate, Sendable {
     }
 
     /// The Watch app was installed, or the owner paired another Watch.
-    func sessionWatchStateDidChange(_ session: WCSession) { sync() }
+    func sessionWatchStateDidChange(_ session: WCSession) { sync(again: true) }
 
     func sessionDidBecomeInactive(_ session: WCSession) {}
 
