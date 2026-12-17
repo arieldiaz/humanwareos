@@ -12,7 +12,11 @@
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CONFIG="${1:?usage: build-testflight.sh <instance xcconfig> [icon source PNG]}"
-ICON_SOURCE="${2:-$HERE/../macos/HumanwareOS/AppIcon-source.png}"
+# The instance's icon is AppIcon-source.png beside its config, so every build of
+# an instance carries its icon without being told; without one, the framework's.
+DEFAULT_ICON="$(dirname "$CONFIG")/AppIcon-source.png"
+[ -f "$DEFAULT_ICON" ] || DEFAULT_ICON="$HERE/../macos/HumanwareOS/AppIcon-source.png"
+ICON_SOURCE="${2:-$DEFAULT_ICON}"
 : "${APP_STORE_CONNECT_KEY_ID:?missing}" "${APP_STORE_CONNECT_ISSUER_ID:?missing}" "${APP_STORE_CONNECT_KEY_P8:?missing}"
 
 WORK="$(mktemp -d)"

@@ -118,7 +118,7 @@ With an API key, Xcode's automatic signing created the certificates and profiles
 4. Create the App Store Connect app record for `<bundle id>`, platform iOS. The Watch app needs none.
 5. Create an internal TestFlight group with access to all builds and add the testers.
 
-Apple's registry refuses any App ID ending in `.watchkitapp.complication`, which is why the complication's identifier ends in `.widgets`. The app icons are not in source control; the build script generates the iPhone and Watch icons from the instance's source image, so a simulator build shows the missing-icon warnings.
+Apple's registry refuses any App ID ending in `.watchkitapp.complication`, which is why the complication's identifier ends in `.widgets`. The app icons are not in source control; the build script generates the iPhone and Watch icons from the instance's source image (`AppIcon-source.png` beside the instance's config unless a path is given as the second argument, else the framework's), so a simulator build shows the missing-icon warnings.
 
 ## Device checklist
 
