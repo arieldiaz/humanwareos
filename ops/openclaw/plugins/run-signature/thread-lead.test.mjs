@@ -2,6 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {registerThreadLead} from './thread-lead.mjs';
 
+// The host runs before_dispatch for every inbound message with exactly this event and context (dispatch-from-config
+// chooseDispatchRoute): no threadId and no accountId on the event; the thread root rides in the session key.
+function hostCall(hooks, {accountId, channel = 'slack', conversationId = 'channel:C123', root = '1790050400.000001', messageId = root, senderId = 'UOWNER', content = '', body, ...rest}) {
+  const sessionKey = root ? `agent:${accountId}:slack:channel:${conversationId.replace(/^channel:/, '').toLowerCase()}:thread:${root}` : `agent:${accountId}:main`;
+  const base = {messageId, sessionKey, senderId, replyToId: rest.replyToId};
+  return hooks.get('before_dispatch')(
+    {...base, content, body: body ?? content, channel, isGroup: true, timestamp: 1, ...rest},
+    {...base, channelId: channel, accountId, conversationId},
+  );
+}
+
 function claim(overrides = {}) {
   const hooks = new Map();
   registerThreadLead({pluginConfig: {defaultSlackAccount: 'liv'}, on: (name, fn) => hooks.set(name, fn)}, {
@@ -9,8 +20,8 @@ function claim(overrides = {}) {
     botUserIds: async () => new Map([['liv', 'ULIV'], ['max', 'UMAX']]),
     ...overrides,
   });
-  const inbound = hooks.get('inbound_claim');
-  return (event, ctx = {}) => inbound({channel: 'slack', conversationId: 'channel:C123', threadId: '1790050400.000001', senderId: 'UOWNER', ...event}, ctx);
+  assert.deepEqual([...hooks.keys()], ['before_dispatch']);
+  return event => hostCall(hooks, event);
 }
 
 test('the default answers an unaddressed thread and the other identity stays quiet', async () => {
@@ -66,5 +77,30 @@ test('other channels, guest channels and unknown routes are left to the host', a
   const inbound = claim();
   assert.equal(await inbound({channel: 'discord', accountId: 'max'}), undefined);
   assert.equal(await inbound({conversationId: 'channel:CGUEST', accountId: 'max'}), undefined);
-  assert.equal(await inbound({threadId: undefined, messageId: 'not-a-ts', accountId: 'max'}), undefined);
+  assert.equal(await inbound({root: null, messageId: 'not-a-ts', accountId: 'max'}), undefined);
+});
+
+test('the thread comes from the session key, so a reply naming nobody follows the lead', async () => {
+  const inbound = claim();
+  await inbound({accountId: 'max', root: '1790050400.000009', content: '<@UMAX> take this thread'});
+  assert.equal(await inbound({accountId: 'max', root: '1790050400.000009', messageId: '1790050500.000001', content: 'and then?'}), undefined);
+  assert.deepEqual(await inbound({accountId: 'liv', root: '1790050400.000009', messageId: '1790050500.000001', content: 'and then?'}), {handled: true});
+  assert.equal(await inbound({accountId: 'liv', root: '1790050400.000007', messageId: '1790050500.000002', content: 'another thread'}), undefined);
+});
+
+test('without a thread session key the reply target names the thread', async () => {
+  const hooks = new Map();
+  registerThreadLead({pluginConfig: {defaultSlackAccount: 'liv'}, on: (name, fn) => hooks.set(name, fn)}, {isExcludedChannel: () => false, botUserIds: async () => new Map([['liv', 'ULIV'], ['max', 'UMAX']])});
+  const call = (accountId, content) => hooks.get('before_dispatch')(
+    {messageId: '1790050600.000001', senderId: 'UOWNER', replyToId: '1790050400.000003', content, body: content, channel: 'slack', isGroup: true},
+    {accountId, channelId: 'slack', conversationId: 'channel:C123', sessionKey: `agent:${accountId}:main`});
+  await call('max', '<@UMAX> yours');
+  assert.equal(await call('max', 'next'), undefined);
+  assert.deepEqual(await call('liv', 'next'), {handled: true});
+});
+
+test('the host only calls inbound_claim for plugin-bound conversations, so the lead must not depend on it', () => {
+  const hooks = new Map();
+  registerThreadLead({on: (name, fn) => hooks.set(name, fn)}, {isExcludedChannel: () => false, botUserIds: async () => new Map()});
+  assert.equal(hooks.has('inbound_claim'), false);
 });
