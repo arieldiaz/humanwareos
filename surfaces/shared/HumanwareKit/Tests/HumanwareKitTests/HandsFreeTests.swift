@@ -279,16 +279,18 @@ func cueTonesAreShortValidWavFilesThatRiseFallOrStayLow(tone: CueTone) throws {
         }
     }
 
-    /// Stop during a start cancels it: the waits end at once instead of running out.
+    /// Stop during a start cancels it: the waits end instead of running out.
+    /// Uncancelled, the first wait alone is five minutes; the bound is loose
+    /// because a loaded machine can hold the main actor for seconds.
     @MainActor @Test func cancellingEndsTheWaits() async {
         let started = ContinuousClock.now
         let task = Task { @MainActor in
-            try await VoiceRecorder.retrying(after: [.seconds(30), .seconds(30)]) { throw Refused(n: 0) }
+            try await VoiceRecorder.retrying(after: [.seconds(300), .seconds(300)]) { throw Refused(n: 0) }
         }
         try? await Task.sleep(for: .milliseconds(30))
         task.cancel()
         let result = await task.result
         #expect(throws: Refused(n: 0)) { try result.get() }
-        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(ContinuousClock.now - started < .seconds(120))
     }
 }

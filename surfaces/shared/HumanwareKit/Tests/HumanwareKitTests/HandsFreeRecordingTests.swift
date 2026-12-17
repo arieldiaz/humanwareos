@@ -204,7 +204,7 @@ struct MicrophoneFeed {
     /// interruption (the route changing under Siri) ends nothing meanwhile.
     @MainActor @Test func stopThatFollowsAnInterruptionSavesTheRecordingAsStopped() async throws {
         let f = RecordingFixture(); defer { f.cleanup() }
-        let (recorder, engine, ended) = try await recording(f, grace: .seconds(30))
+        let (recorder, engine, ended) = try await recording(f, grace: .seconds(600))
         await recorder.interrupted("A call or another app took the microphone, so recording stopped.", detail: "AVAudioSessionInterruptionNotification")
         #expect(recorder.isRecording && ended().isEmpty)
         engine.engine.stop()
@@ -244,7 +244,7 @@ struct MicrophoneFeed {
 
         // A new start does not wait for a Stop that is not coming: the held recording ends first.
         let h = RecordingFixture(); defer { h.cleanup() }
-        let (held, _, heldEnded) = try await recording(h, grace: .seconds(30))
+        let (held, _, heldEnded) = try await recording(h, grace: .seconds(600))
         await held.endWait()
         #expect(held.isRecording && !held.isWaitingForStop)
         await held.interrupted(reason, detail: "AVAudioSessionInterruptionNotification")
