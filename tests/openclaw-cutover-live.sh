@@ -45,7 +45,7 @@ classify() { "$CUTOVER" path "$1" "$2" "${3:-$1/config/openclaw/openclaw.json}" 
 OLD=$(build old code1)
 SAME=$(build same code1)
 PLUGIN=$(build plugin code2)
-KEY=$(build key code1 '.agents.entries.liv.model = "c/d"')
+KEY=$(build key code1 '.agents.entries.liv.workspace = "/elsewhere"')
 EMPTIED=$(build emptied code1 '.plugins.allow = []')
 PATCHED=$(build patched code1); printf '{"buildId":"patched","patchSet":"bbbb"}\n' > "$PATCHED/manifest.json"
 PACKAGES=$(build packages code1); "$JQ" '.openclaw.plugins += ["@openclaw/other@1"]' "$INSTANCE/humanware.instance.json" > "$PACKAGES/config/instance.json"
@@ -62,10 +62,19 @@ classify "$OLD" "$RETAIN" | grep -Fqx 'config key attachments.ttlHours changes'
 THREADS=$(build threads code1 '.tools.sessions.allowThreadTargets = true')
 [ "$(classify "$OLD" "$THREADS" | head -1)" = reload ]
 classify "$OLD" "$THREADS" | grep -Fqx 'config key tools.sessions.allowThreadTargets changes'
+# Model routing is live: a provider's model list, the catalog and allowlist, and an agent's selection.
+MODELS=$(build models code1 '.models.providers.openai.models = [{id: "m2"}] | .agents.defaults.models["openai/m2"].agentRuntime.id = "codex" | .agents.defaults.modelPolicy.allow = ["openai/m2"] | .agents.entries.liv.model = {primary: "openai/m2", fallbacks: ["a/b"]} | .agents.entries.liv.models["openai/m2"].agentRuntime.id = "codex"')
+[ "$(classify "$OLD" "$MODELS" | head -1)" = reload ]
+for key in models.providers.openai.models.0.id agents.defaults.models.openai/m2.agentRuntime.id agents.defaults.modelPolicy.allow.0 agents.entries.liv.model.primary agents.entries.liv.model.fallbacks.0 agents.entries.liv.models.openai/m2.agentRuntime.id; do
+  classify "$OLD" "$MODELS" | grep -Fqx "config key $key changes"
+done
+# The rest of a provider or an agent is not: its endpoint, or its workspace.
+ENDPOINT=$(build endpoint code1 '.models.providers.openai.baseUrl = "https://example.invalid"')
+[ "$(classify "$OLD" "$ENDPOINT" | head -1)" = restart ]
 VISIBLE=$(build visible code1 '.tools.sessions.visibility = "self"')
 [ "$(classify "$OLD" "$VISIBLE" | head -1)" = restart ]
 [ "$(classify "$OLD" "$KEY" | head -1)" = restart ]
-classify "$OLD" "$KEY" | grep -Fqx 'config key agents.entries.liv.model changes'
+classify "$OLD" "$KEY" | grep -Fqx 'config key agents.entries.liv.workspace changes'
 # A value emptied or removed is a change even though no scalar remains at that key.
 classify "$OLD" "$EMPTIED" | grep -Fqx 'config key plugins.allow changes'
 classify "$OLD" "$PATCHED" | grep -Fqx 'the OpenClaw patch set changed'
@@ -290,8 +299,8 @@ ln -sfn "$OLD" "$RUNTIME_ROOT/current"
 # Anything else needs a restart, and a restart needs an approval that allows one: without it the
 # deploy is refused before the gateway is drained or anything changes, and says why.
 if deploy "$KEY"; then echo "a restart-only change deployed without a restart" >&2; exit 1; fi
-grep -Fqx 'config key agents.entries.liv.model changes' "$REPORT/path"
-grep -q 'needs a gateway restart (config key agents.entries.liv.model changes) and its approval does not allow one' "$TEST_ROOT/err"
+grep -Fqx 'config key agents.entries.liv.workspace changes' "$REPORT/path"
+grep -q 'needs a gateway restart (config key agents.entries.liv.workspace changes) and its approval does not allow one' "$TEST_ROOT/err"
 untouched_gateway
 [ "$(readlink "$RUNTIME_ROOT/current")" = "$OLD" ]
 [ -f "$CONTROL/restart-approvals/pending/run$RUN.json" ]
