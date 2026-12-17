@@ -18,7 +18,7 @@ INSTANCE="$TEST_ROOT/instance"
 PACKAGE="$TEST_ROOT/package"
 GATEWAY="$TEST_ROOT/gateway"
 LIVE="$HOME/.openclaw/openclaw.json"
-export HOME GATEWAY LIVE
+export HOME GATEWAY LIVE JQ
 mkdir -p "$HOME/.openclaw" "$RUNTIME_ROOT/runtime" "$CONTROL/restart-approvals/pending" "$FRAMEWORK/.git" "$FRAMEWORK/scripts" "$INSTANCE/.git" "$PACKAGE" "$GATEWAY"
 cp "$ROOT/scripts/runtime-restart-guard.sh" "$FRAMEWORK/scripts/"
 : > "$FRAMEWORK/scripts/materialize-openclaw-workspaces.mjs"
@@ -59,6 +59,11 @@ classify "$OLD" "$PLUGIN" | grep -Fqx 'config key secrets.providers.p.command ch
 RETAIN=$(build retain code1 '.attachments.ttlHours = 168')
 [ "$(classify "$OLD" "$RETAIN" | head -1)" = reload ]
 classify "$OLD" "$RETAIN" | grep -Fqx 'config key attachments.ttlHours changes'
+THREADS=$(build threads code1 '.tools.sessions.allowThreadTargets = true')
+[ "$(classify "$OLD" "$THREADS" | head -1)" = reload ]
+classify "$OLD" "$THREADS" | grep -Fqx 'config key tools.sessions.allowThreadTargets changes'
+VISIBLE=$(build visible code1 '.tools.sessions.visibility = "self"')
+[ "$(classify "$OLD" "$VISIBLE" | head -1)" = restart ]
 [ "$(classify "$OLD" "$KEY" | head -1)" = restart ]
 classify "$OLD" "$KEY" | grep -Fqx 'config key agents.entries.liv.model changes'
 # A value emptied or removed is a change even though no scalar remains at that key.
@@ -88,7 +93,8 @@ printf 'not json\n' > "$TEST_ROOT/broken.json"
 # The fake gateway. Its config revision is the live file's checksum; it applies a revision at
 # once unless $GATEWAY/hold exists. Its readiness reports the plugin phase in $GATEWAY/phase,
 # and `draining` there is one `reloading` answer to an unapplied config followed by quiet, as a
-# timed-out drain looks.
+# timed-out drain looks. With $GATEWAY/defers as well it never reports a phase but logs, once per
+# unapplied revision, that it deferred the reload, as a gateway busy with in-flight work does.
 # Every call is logged, so a test can prove the gateway was never stopped, suspended or restarted.
 cat > "$TEST_ROOT/openclaw" <<'FAKE'
 #!/bin/sh
@@ -99,7 +105,18 @@ case "$1 $2" in
     [ ! -f "$GATEWAY/down" ] || exit 1
     printf '{"service":{"loaded":true,"runtime":{"pid":%s}},"port":{"port":18789,"status":"busy"},"rpc":{"ok":true}}\n' "$(cat "$GATEWAY/pid")" ;;
   "gateway call")
+    case "$*" in
+      *logs.tail*)
+        size=$(wc -l < "$GATEWAY/log" | tr -d ' ')
+        cursor=$(echo "$*" | sed -n 's/.*"cursor":\([0-9]*\).*/\1/p')
+        printf '{"cursor":%s,"lines":%s}\n' "$size" "$(tail -n +$((${cursor:-$size} + 1)) "$GATEWAY/log" | "$JQ" -R . | "$JQ" -s -c .)"
+        exit ;;
+    esac
     [ -f "$GATEWAY/hold" ] || revision > "$GATEWAY/applied"
+    if [ -f "$GATEWAY/defers" ] && [ "$(revision)" != "$(cat "$GATEWAY/applied")" ] && [ "$(cat "$GATEWAY/deferred" 2>/dev/null)" != "$(revision)" ]; then
+      echo "config reload deferred: waiting for retained work; retrying automatically after admitted work and cleanup settle" >> "$GATEWAY/log"
+      revision > "$GATEWAY/deferred"
+    fi
     printf '{"configRevisionHash":"%s","appliedConfigHash":"%s"}\n' "$(revision)" "$(cat "$GATEWAY/applied")" ;;
   "gateway restart") rm -f "$GATEWAY/phase"; echo '{"ok":true}' ;;
   *) echo "unexpected gateway command: $*" >&2; exit 1 ;;
@@ -129,6 +146,7 @@ chmod +x "$TEST_ROOT/openclaw" "$TEST_ROOT/node" "$TEST_ROOT/curl"
 GATEWAY_PID=$!
 trap 'kill "$GATEWAY_PID" 2>/dev/null || true; wait "$GATEWAY_PID" 2>/dev/null || true; /bin/rm -rf "$TEST_ROOT"' EXIT
 echo "$GATEWAY_PID" > "$GATEWAY/pid"
+: > "$GATEWAY/log"
 
 # deploy BUILD: activate BUILD over whatever is current, with a fresh single-use approval.
 RUN=0
@@ -199,6 +217,21 @@ rm "$GATEWAY/hold"
 deploy "$OLD"
 "$JQ" -e '.plugins == "applied"' "$REPORT/result.json" >/dev/null
 
+# A gateway busy with in-flight work defers the replacement at once: it never reports a plugin
+# phase, but it says so in its log, keeps the old plugins, and applies the new ones when the work
+# finishes. That is pending too, not a refusal, and the new config stays for it to apply.
+touch "$GATEWAY/hold" "$GATEWAY/defers"
+deploy "$PLUGIN"
+cmp -s "$LIVE" "$PLUGIN/config/openclaw/openclaw.json"
+untouched_gateway
+grep -q '^Plugin replacement is pending' "$TEST_ROOT/out"
+"$JQ" -e '.path == "reload" and .plugins == "pending" and .gateway == "same"' "$REPORT/result.json" >/dev/null
+grep -q 'config reload deferred' "$GATEWAY/log"
+rm "$GATEWAY/hold" "$GATEWAY/defers"
+"$TEST_ROOT/openclaw" gateway call config.get --json >/dev/null
+deploy "$OLD"
+"$JQ" -e '.plugins == "applied"' "$REPORT/result.json" >/dev/null
+
 # A gateway that keeps the old plugins without ever draining has refused the new ones: that is a
 # failed deploy, not a pending one. The previous config, build and workspaces come back, and
 # because the gateway follows the restored config it is not restarted.
@@ -210,6 +243,8 @@ refused() {
   grep -q 'previous build, config and workspaces were restored' "$TEST_ROOT/err"
   [ ! -e "$REPORT/result.json" ]
 }
+# An earlier deferral in its log, from before this deploy wrote the config, does not excuse it.
+grep -q 'config reload deferred' "$GATEWAY/log"
 touch "$GATEWAY/hold"
 refused
 untouched_gateway
