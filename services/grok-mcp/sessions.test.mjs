@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -102,5 +102,9 @@ test("the command prints JSON and refuses a bad time", async () => {
   const script = new URL("./pending.mjs", import.meta.url).pathname;
   const { stdout } = await run("node", [script, "--data-root", root, "--since", "2026-10-19T09:00:00Z", "--quiet-seconds", "60"]);
   assert.equal(JSON.parse(stdout).pending.length, 1);
+  const current = join(await mkdtemp(join(tmpdir(), "connect-current-")), "current");
+  await symlink(new URL(".", import.meta.url).pathname, current);
+  const linked = await run("node", [join(current, "pending.mjs"), "--data-root", root]);
+  assert.equal(JSON.parse(linked.stdout).pending.length, 1, "runs when started through a symlinked directory");
   await assert.rejects(run("node", [script, "--data-root", root, "--since", "yesterday"]), (error) => error.code === 2 && /ISO-8601/.test(error.stderr));
 });
