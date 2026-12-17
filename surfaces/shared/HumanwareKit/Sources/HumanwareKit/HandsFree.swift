@@ -42,11 +42,25 @@ public enum CueTone: String, CaseIterable, Sendable {
     }
 }
 
+/// One try at the audio session during a start: how long after the start was
+/// asked for, which setup, and the audio system's error if it refused.
+public struct SessionTry: Codable, Sendable, Equatable {
+    public var after: Double
+    public var setup: String
+    public var error: String?
+
+    public init(after: Double, setup: String, error: (any Error)? = nil) {
+        self.after = after
+        self.setup = setup
+        self.error = error.map { "\(($0 as NSError).domain) \(($0 as NSError).code)" }
+    }
+}
+
 /// What a hands-free recording (on the iPhone started by Siri, Shortcuts, the
 /// Action button or a control; on the Watch by Siri, the Action button or the
-/// complication) leaves behind when something goes wrong: one plain-text note
-/// queued as a capture marked `diagnostic`, so the failure names itself in the
-/// inbox. It holds no audio, no transcript and no place. It is kept while the
+/// complication) leaves behind when something goes wrong, or when it started
+/// only after the audio session was refused: one plain-text note queued as a
+/// capture marked `diagnostic`, so the failure names itself in the inbox. It holds no audio, no transcript and no place. It is kept while the
 /// recording runs (`keep`), so a process that the system ends mid-recording
 /// is reported at the next launch.
 public struct HandsFreeReport: Codable, Sendable, Equatable {
@@ -121,6 +135,21 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
     public var endDetail: String?
     public var savedSeconds: Double?
     public var interruption: String?
+    /// What ran the start, as far as the system says.
+    public var startedBy: String?
+    /// Every try at the audio session, timed from when the start was asked for.
+    public var sessionTries: [SessionTry]?
+    /// Seconds after the start was asked for at which the intent returned
+    /// with no recording yet; the tries after that ran without it.
+    public var returnedWithout: Double?
+    /// Whether the failure tone was heard, for a start that failed.
+    public var failureTone: String?
+
+    /// The start got a session only after the audio system had refused one.
+    public var startedAfterRefusal: Bool {
+        guard let tries = sessionTries, tries.last?.error == nil else { return false }
+        return tries.contains { $0.error != nil }
+    }
 
     public init(startedAt: Date, platform: String = "iOS", os: String, app: String, atStart: Conditions) {
         self.startedAt = startedAt
@@ -154,16 +183,26 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
                 lines.append("  detail: \(message)")
             }
         }
+        if faults.isEmpty, startedAfterRefusal { lines.append("Nothing failed: recording started after the audio session was refused first") }
         lines.append("Started: \(startedAt.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))")
+        if let startedBy { lines.append("Started by: \(startedBy)") }
         lines.append("\(platform ?? "iOS"): \(os)")
         lines.append("App: \(app)")
         if let processAge { lines.append("App process age at start: " + String(format: "%.1f s", processAge)) }
         if let session { lines.append("Audio session: \(session)") }
+        if let sessionTries, !sessionTries.isEmpty {
+            lines.append("Audio session tries, in seconds after the start was asked for:")
+            lines += sessionTries.map { String(format: "  +%.2f s ", $0.after) + "\($0.setup): \($0.error ?? "activated")" }
+            if let returnedWithout {
+                lines.append(String(format: "  the intent returned at +%.2f s with no recording yet; later tries ran after it", returnedWithout))
+            }
+        }
         lines += conditions(atStart).map { "At start, " + $0 }
         if let whileRecording { lines += conditions(whileRecording).map { "While recording, " + $0 } }
         if let now { lines += conditions(now).map { "At report, " + $0 } }
         lines.append("Microphone: \(microphone ?? "none")")
         if let setupFallback { lines.append("Microphone setup: \(setupFallback)") }
+        if let failureTone { lines.append("Failure tone: \(failureTone)") }
         if let endDetail { lines.append("Audio system: \(endDetail)") }
         lines.append("Recording saved: " + (savedSeconds.map { String(format: "%.1f s", $0) } ?? "none"))
         if let interruption { lines.append("Ended interrupted: \(interruption)") }
@@ -200,13 +239,14 @@ extension HandsFreeReport {
         }
     }
 
-    /// The report to send once its recording has ended, or nil when nothing went wrong.
+    /// The report to send once its recording has ended, or nil when nothing
+    /// went wrong and the start got its audio session at the first try.
     public func ended(_ manifest: RecordingManifest, endDetail: String?) -> HandsFreeReport? {
         var report = self
         if manifest.state != .saved {
             report.faults.append(.init(step: "Recording ended interrupted", message: manifest.interruption))
         }
-        guard !report.faults.isEmpty else { return nil }
+        guard !report.faults.isEmpty || report.startedAfterRefusal else { return nil }
         report.savedSeconds = manifest.duration
         report.interruption = manifest.interruption
         report.endDetail = endDetail

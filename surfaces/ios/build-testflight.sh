@@ -40,6 +40,8 @@ set -- -allowProvisioningUpdates -authenticationKeyPath "$WORK/AuthKey.p8" \
 xcodebuild archive -project Humanware.xcodeproj -scheme Humanware -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$WORK/Humanware.xcarchive" \
   CURRENT_PROJECT_VERSION="$BUILD" "$@"
+# Nothing is uploaded if the start or the stop could no longer run on a locked iPhone.
+"$HERE/check-intent-metadata.py" "$WORK/Humanware.xcarchive/Products/Applications/Humanware.app"
 xcodebuild -exportArchive -archivePath "$WORK/Humanware.xcarchive" \
   -exportOptionsPlist Config/ExportOptions.plist -exportPath "$WORK/export" "$@"
 echo "Uploaded build $BUILD"

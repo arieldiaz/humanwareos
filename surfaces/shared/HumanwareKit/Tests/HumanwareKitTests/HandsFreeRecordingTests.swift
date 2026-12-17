@@ -178,6 +178,81 @@ struct MicrophoneFeed {
         #expect(ended.count == 1)
     }
 
+    /// A recorder running on an engine that needs no microphone, with a second of speech saved.
+    @MainActor private func recording(_ f: RecordingFixture, grace: Duration) async throws
+        -> (VoiceRecorder, OfflineEngine, () -> [RecordingManifest]) {
+        let recorder = VoiceRecorder(store: f.store)
+        recorder.stopGrace = grace
+        final class Ended { var all: [RecordingManifest] = [] }
+        let ended = Ended()
+        recorder.onEnd = { ended.all.append($0) }
+        let identity = CaptureIdentity(capturedAt: baseDate, device: testDevice, client: "c", context: nil)
+        let file = try await f.store.begin(identity, sampleRate: 16_000, channels: 1)
+        try await f.store.markRecording(identity.id)
+        var feed = MicrophoneFeed(rate: 16_000, channels: 1)
+        for _ in 0..<8 { file.append(feed.next(.speech, count: 2000)) }
+        let engine = try OfflineEngine()
+        try engine.engine.start()
+        recorder.run(identity, engine: engine.engine, file: file, input: nil, silence: nil)
+        return (recorder, engine, { ended.all })
+    }
+
+    /// Asking Siri to stop interrupts the recording first, because Siri takes
+    /// the microphone to listen: on a phone with 0.2.13 that ended a recording
+    /// as interrupted before the stop could arrive. A recording that waits
+    /// for Stop is saved as stopped when Stop comes, and what follows the
+    /// interruption (the route changing under Siri) ends nothing meanwhile.
+    @MainActor @Test func stopThatFollowsAnInterruptionSavesTheRecordingAsStopped() async throws {
+        let f = RecordingFixture(); defer { f.cleanup() }
+        let (recorder, engine, ended) = try await recording(f, grace: .seconds(600))
+        await recorder.interrupted("A call or another app took the microphone, so recording stopped.", detail: "AVAudioSessionInterruptionNotification")
+        #expect(recorder.isRecording && ended().isEmpty)
+        engine.engine.stop()
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine.engine)
+        // Longer than the watchdog's second, which must not end it for a stopped engine either.
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(recorder.isRecording && ended().isEmpty)
+
+        let saved = try #require(await recorder.stop())
+        #expect(saved.state == .saved && saved.interruption == nil && saved.duration == 1)
+        #expect(ended() == [saved] && !recorder.isRecording)
+        let detail = try #require(recorder.endDetail)
+        #expect(detail.hasPrefix("AVAudioSessionInterruptionNotification; Stop came ") && detail.hasSuffix("s later, so it was saved as stopped"))
+    }
+
+    /// With no Stop, the wait ends the recording as interrupted, once, as an
+    /// interruption always has; and with no wait set (the Watch) it ends at once.
+    @MainActor @Test func anInterruptionWithNoStopEndsTheRecordingInterrupted() async throws {
+        let f = RecordingFixture(); defer { f.cleanup() }
+        let reason = "A call or another app took the microphone, so recording stopped."
+        let (recorder, _, ended) = try await recording(f, grace: .milliseconds(150))
+        await recorder.interrupted(reason, detail: "AVAudioSessionInterruptionNotification")
+        await recorder.interrupted(reason, detail: "again")
+        #expect(recorder.isRecording)
+        for _ in 0..<300 where ended().isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let saved = try #require(ended().first)
+        #expect(ended().count == 1 && !recorder.isRecording)
+        #expect(saved.state == .interrupted && saved.interruption == reason && saved.duration == 1)
+        #expect(recorder.endDetail?.hasPrefix("AVAudioSessionInterruptionNotification; no Stop came in the ") == true)
+        #expect(await recorder.stop() == nil)
+
+        let g = RecordingFixture(); defer { g.cleanup() }
+        let (watch, _, watchEnded) = try await recording(g, grace: .zero)
+        await watch.interrupted(reason, detail: "AVAudioSessionInterruptionNotification")
+        #expect(!watch.isRecording && watchEnded().first?.state == .interrupted)
+        #expect(watch.endDetail == "AVAudioSessionInterruptionNotification")
+
+        // A new start does not wait for a Stop that is not coming: the held recording ends first.
+        let h = RecordingFixture(); defer { h.cleanup() }
+        let (held, _, heldEnded) = try await recording(h, grace: .seconds(600))
+        await held.endWait()
+        #expect(held.isRecording && !held.isWaitingForStop)
+        await held.interrupted(reason, detail: "AVAudioSessionInterruptionNotification")
+        #expect(held.isWaitingForStop)
+        await held.endWait()
+        #expect(!held.isRecording && !held.isWaitingForStop && heldEnded().first?.interruption == reason)
+    }
+
     /// A minute with no speech ends the recording as a normal Stop.
     @MainActor @Test func aMinuteOfSilenceStopsAndSaves() async throws {
         let f = RecordingFixture(); defer { f.cleanup() }
