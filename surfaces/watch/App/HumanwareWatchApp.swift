@@ -13,15 +13,20 @@ struct HumanwareWatchApp: App {
                     if url == RecordLink.url { center.recordRequested() }
                 }
                 .onChange(of: phase, initial: true) { _, phase in
-                    // Coming forward: start a requested recording, recover, hand over, and send what the phone has not acknowledged.
+                    // Coming forward: start a requested recording, recover, and send now.
                     guard phase == .active else { return }
                     center.startRequestedRecording()
-                    center.handOver()
+                    center.handOver(now: true)
                 }
         }
-        // The phone sent receipts ("On iPhone", "Sent") while the app was not
-        // running: watchOS launches it in the background, and the task lasts
-        // until every one is applied, without the app being opened.
+        // Uploads finished while the app was suspended or not running: watchOS
+        // launches it in the background, the session created at launch
+        // delivers each result, and the task lasts until they are recorded.
+        .backgroundTask(.urlSession) { identifier in
+            await WatchCaptureCenter.shared.finishBackgroundEvents(identifier)
+        }
+        // The iPhone sent its credential, or removed it, while the app was not
+        // running: the task lasts until it is stored.
         .backgroundTask(.watchConnectivity) {
             await WatchCaptureCenter.shared.settle()
         }

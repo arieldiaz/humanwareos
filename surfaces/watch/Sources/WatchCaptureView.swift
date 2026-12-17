@@ -1,8 +1,9 @@
 import HumanwareKit
 import SwiftUI
 
-/// The one screen: a large record/stop button with the elapsed time, and the
-/// recordings on this Watch with where each one is.
+/// The one screen: a large record/stop button with the elapsed time, what
+/// stops sending if anything does, and the recordings on this Watch with
+/// where each one is, in the iPhone's words.
 struct WatchCaptureView: View {
     @Bindable var center: WatchCaptureCenter
     @State private var player = WatchPlayer()
@@ -35,6 +36,11 @@ struct WatchCaptureView: View {
                 .frame(maxWidth: .infinity)
                 .listRowBackground(Color.clear)
             }
+            if let notice = center.notice {
+                Section {
+                    Text(notice).font(.footnote).foregroundStyle(.orange)
+                }
+            }
             if !center.rows.isEmpty {
                 Section("Recordings") {
                     ForEach(center.rows) { row in
@@ -60,13 +66,25 @@ struct WatchCaptureView: View {
 }
 
 struct RecordingRowView: View {
-    let row: WatchCaptureCenter.Row
+    let row: RecordingRow
     let playing: Bool
+
+    private var capturedAt: Date? {
+        try? Date(row.capturedAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+    }
+
+    private var color: Color {
+        switch row.state {
+        case .sent: .green
+        case .problem, .refused: .orange
+        case .saved, .waiting: .secondary
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                if let date = row.capturedAt { Text(date, format: .dateTime.month(.abbreviated).day().hour().minute()) }
+                if let date = capturedAt { Text(date, format: .dateTime.month(.abbreviated).day().hour().minute()) }
                 Spacer()
                 if playing { Image(systemName: "speaker.wave.2.fill") }
             }
@@ -74,9 +92,8 @@ struct RecordingRowView: View {
             if let duration = row.duration {
                 Text(Duration.seconds(duration), format: .time(pattern: .minuteSecond)).monospacedDigit()
             }
-            Text(row.status.label).font(.caption2).foregroundStyle(row.status == .sent ? .green : .secondary)
-            if let interruption = row.interruption { Text(interruption).font(.caption2).foregroundStyle(.orange) }
-            if let problem = row.problem { Text(problem).font(.caption2).foregroundStyle(.red) }
+            Text(row.state.label).font(.caption2).foregroundStyle(color)
+            if let interruption = row.interruption { Text("Interrupted: \(interruption)").font(.caption2).foregroundStyle(.orange) }
         }
     }
 }

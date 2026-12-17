@@ -9,11 +9,10 @@ struct AppProcess {
     let queue: CaptureQueue
     let delivery: CaptureDelivery
 
-    init(_ dir: TempDir, _ uploads: FakeUploads, session: String = "app", reported: Reports? = nil,
+    init(_ dir: TempDir, _ uploads: FakeUploads, session: String = "app",
          credentials: any CaptureCredentialProvider = StaticCredentials(testHeaders)) {
         queue = makeQueue(dir, credentials: credentials)
-        delivery = CaptureDelivery(queue: queue, session: uploads.session(session),
-                                   afterDelivery: { await reported?.add() })
+        delivery = CaptureDelivery(queue: queue, session: uploads.session(session))
     }
 
     /// What launch does: create the session (its stored events arrive), then reconcile and send.
@@ -23,11 +22,6 @@ struct AppProcess {
         await uploads.attach(session) { await delivery.handle($0) }
         return await delivery.start()
     }
-}
-
-actor Reports {
-    private(set) var count = 0
-    func add() { count += 1 }
 }
 
 @Suite(.serialized) struct BackgroundDeliveryTests {
@@ -120,8 +114,7 @@ actor Reports {
     func theServiceAnswerIsReadAsInTheForeground(_ reply: FakeUploads.Reply, _ expected: String) async throws {
         let dir = TempDir(); defer { dir.cleanup() }
         let uploads = FakeUploads([reply])
-        let reports = Reports()
-        let app = AppProcess(dir, uploads, reported: reports)
+        let app = AppProcess(dir, uploads)
         try await app.queue.enqueue(dictation("a"))
         await app.launch(uploads)
         await uploads.finish(1)
@@ -130,7 +123,6 @@ actor Reports {
         switch expected {
         case "delivered":
             #expect(record.state == .delivered(at: baseDate, captureId: "cap-1"))
-            #expect(await reports.count == 1)
         case "refused":
             #expect(record.state == .rejected(reason: "tooLarge", message: "Too big"))
             #expect(uploads.open().isEmpty)
@@ -142,7 +134,6 @@ actor Reports {
             #expect(record.state == .pending && record.attempts == 1 && record.lastError != nil)
             #expect(uploads.open().first?.notBefore == baseDate.addingTimeInterval(2))
         }
-        if expected != "delivered" { #expect(await reports.count == 0) }
         #expect(dir.bodies().count == (expected == "retrying" ? 1 : 0))
     }
 

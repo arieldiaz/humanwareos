@@ -19,19 +19,21 @@ struct HumanwareIOSApp: App {
 }
 
 /// Everything that lives as long as the app process: capture, the upload
-/// session and the Watch receiver. Built at launch, before any screen, and
-/// also when iOS launches the app in the background for a recording intent,
-/// a finished upload or a Watch transfer, which may never show a screen.
+/// session and the link that gives the Watch this iPhone's credential. Built
+/// at launch, before any screen, and also when iOS launches the app in the
+/// background for a recording intent or a finished upload, which may never
+/// show a screen.
 @MainActor
 struct AppRuntime {
     let center: CaptureCenter
-    let watch: WatchReceiver
+    let watch: WatchCredentialLink
 
     init() throws {
         let environment = try CaptureEnvironment(configuration: .current(),
                                                  device: CaptureDevice(name: UIDevice.current.name, model: UIDevice.current.model))
-        watch = WatchReceiver(environment: environment)
-        center = CaptureCenter(environment: environment, watchInbox: watch.inbox)
+        let watch = WatchCredentialLink(credentials: environment.credentials)
+        self.watch = watch
+        center = CaptureCenter(environment: environment, credentialChanged: { watch.sync() })
         CaptureIntentTarget.current = center
         watch.activate()
     }
