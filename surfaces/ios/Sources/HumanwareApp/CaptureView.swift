@@ -299,15 +299,7 @@ extension RecordingRow {
     }
 
     var detail: String {
-        let state = switch self.state {
-        case .saved: "Saved on this device · preparing to send"
-        case .problem(let message): "Saved on this device · not sent yet: \(message)"
-        case .waiting(let error?): "Saved on this device · waiting to send (\(error))"
-        case .waiting(nil): "Saved on this device · waiting to send"
-        case .refused(let message): "Not sent: \(message)"
-        case .sent: "Sent · kept here for 30 days"
-        }
-        return interruption.map { "Interrupted: \($0) " + state } ?? state
+        interruption.map { "Interrupted: \($0) " + state.label } ?? state.label
     }
 
     var isWarning: Bool {

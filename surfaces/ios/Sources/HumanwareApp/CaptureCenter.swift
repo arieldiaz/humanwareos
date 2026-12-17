@@ -11,12 +11,12 @@ import UIKit
 /// The app's capture: the recorder, recordings still on this side of the
 /// queue, what is waiting, refused or sent, and whether this device can send
 /// at all. One exists per app process, created at launch whether the app
-/// opens on screen or in the background (an intent, a finished upload, a
-/// Watch transfer), so a recording started from the Lock Screen is the one the
-/// Capture screen shows. Every capture is saved on the device first and
-/// delivered from there by the background upload session, which carries on
-/// while the app is suspended. Recordings from the Watch arrive through
-/// `watchInbox` and join the same queue.
+/// opens on screen or in the background (an intent, a finished upload), so a
+/// recording started from the Lock Screen is the one the Capture screen
+/// shows. Every capture is saved on the device first and delivered from there
+/// by the background upload session, which carries on while the app is
+/// suspended. The Watch sends its own recordings; the phone gives it this
+/// device's credential (`credentialChanged`).
 @MainActor @Observable
 public final class CaptureCenter {
     public enum Status: Equatable {
@@ -45,7 +45,8 @@ public final class CaptureCenter {
 
     public let environment: CaptureEnvironment
     public let recorder: VoiceRecorder
-    @ObservationIgnored private let watchInbox: WatchInbox?
+    /// Called after enrolling or unenrolling, so the paired Watch gets the change.
+    @ObservationIgnored private let credentialChanged: @MainActor () -> Void
     @ObservationIgnored private var uploads: BackgroundUploadSession!
     @ObservationIgnored private var delivery: CaptureDelivery!
     /// Other processes' sessions (the share extension's) the system woke this app for.
@@ -54,7 +55,6 @@ public final class CaptureCenter {
     @ObservationIgnored private var handingOver = false
     @ObservationIgnored private var handOverAgain = false
     @ObservationIgnored private let monitor = NWPathMonitor()
-    @ObservationIgnored private var arrivals: (any NSObjectProtocol)?
     @ObservationIgnored private let activity = RecordingActivity()
     @ObservationIgnored private let tones = Tones()
     /// The hands-free recording in progress, and what has gone wrong with it so far.
@@ -65,14 +65,13 @@ public final class CaptureCenter {
     /// When this process's one `CaptureCenter` was made: at launch.
     @ObservationIgnored private let launchedAt = Date()
 
-    public init(environment: CaptureEnvironment, watchInbox: WatchInbox? = nil) {
+    public init(environment: CaptureEnvironment, credentialChanged: @escaping @MainActor () -> Void = {}) {
         self.environment = environment
-        self.watchInbox = watchInbox
+        self.credentialChanged = credentialChanged
         recorder = VoiceRecorder(store: environment.recordings)
         recorder.stopsAfterSilence = true
         enrolledDevice = (try? environment.credentials.load())?.device
-        (uploads, delivery) = environment.delivery(.app, afterDelivery: { await watchInbox?.reportDeliveries() },
-                                                   onChange: { [weak self] in await self?.delivered($0) })
+        (uploads, delivery) = environment.delivery(.app, onChange: { [weak self] in await self?.delivered($0) })
         recorder.onEnd = { [weak self] manifest in self?.recordingEnded(manifest) }
         activity.onLost = { [weak self] state in
             self?.fault(HandsFreeReport.Fault(step: "The Live Activity ended while recording (state \(state)); recording continued"))
@@ -83,9 +82,6 @@ public final class CaptureCenter {
             Task { @MainActor in self?.send() }
         }
         monitor.start(queue: .global(qos: .utility))
-        arrivals = NotificationCenter.default.addObserver(forName: .watchRecordingArrived, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handOverRecordings() }
-        }
         // A Live Activity left by a process that died while recording: that
         // recording is recovered below, as interrupted.
         activity.endAll()
@@ -322,11 +318,10 @@ public final class CaptureCenter {
         }
     }
 
-    /// Encodes and hands finished recordings to the queue, adopts what arrived
-    /// from the Watch, then sends. Run at launch (including a background
-    /// launch), after a recording ends, on each background wake for uploads,
-    /// and when the app comes forward: an encode cut short by suspension or a
-    /// kill starts again from the saved audio.
+    /// Encodes and hands finished recordings to the queue, then sends. Run at
+    /// launch (including a background launch), after a recording ends, on
+    /// each background wake for uploads, and when the app comes forward: an
+    /// encode cut short by suspension or a kill starts again from the saved audio.
     public func handOverRecordings(now: Bool = false) {
         if handingOver { handOverAgain = true; return }
         handingOver = true
@@ -335,7 +330,6 @@ public final class CaptureCenter {
             repeat {
                 handOverAgain = false
                 await environment.reconcileRecordings()
-                await watchInbox?.process()
             } while handOverAgain
             handingOver = false
             await reportOrphan()
@@ -396,8 +390,7 @@ public final class CaptureCenter {
         }
         guard let uploader = environment.uploader(forSession: identifier) else { done(); return }
         if adopted[identifier] == nil {
-            let opened = environment.delivery(uploader, afterDelivery: { [watchInbox] in await watchInbox?.reportDeliveries() },
-                                              onChange: { [weak self] in await self?.delivered($0) })
+            let opened = environment.delivery(uploader, onChange: { [weak self] in await self?.delivered($0) })
             adopted[identifier] = opened
             Task { await opened.1.start() }
         }
@@ -443,23 +436,8 @@ public final class CaptureCenter {
     /// The list on the Capture screen, newest first: saved, waiting, refused,
     /// and sent within the backup window.
     public var recordingRows: [RecordingRow] {
-        let local = recordings.map { manifest in
-            RecordingRow(source: .recording(manifest.id), capturedAt: manifest.identity.capturedAt,
-                         duration: manifest.duration, interruption: manifest.interruption, microphone: manifest.input?.label,
-                         state: manifest.problem.map { .problem($0) } ?? .saved,
-                         audio: environment.recordings.playableURL(manifest))
-        }
-        let queued = (pending + rejected + delivered).filter { $0.kind == .audio }.map { item in
-            let state: RecordingRow.State = switch item.state {
-            case .pending: .waiting(item.lastError)
-            case .rejected(let reason, let message): .refused(message ?? reason)
-            case .delivered: .sent
-            }
-            return RecordingRow(source: .queued(item.id), capturedAt: item.capturedAt, duration: item.recording?.duration,
-                                interruption: item.recording?.interruption, microphone: item.recording?.microphone, state: state,
-                                audio: environment.queue.payloadURL(item))
-        }
-        return (local + queued).sorted { $0.capturedAt > $1.capturedAt }
+        RecordingRow.list(recordings: recordings, playable: environment.recordings.playableURL,
+                          queued: pending + rejected + delivered, payload: environment.queue.payloadURL)
     }
 
     /// Captures other than recordings that the service refused.
@@ -472,12 +450,14 @@ public final class CaptureCenter {
         try environment.credentials.save(DeviceCredential(payload))
         enrolledDevice = payload.device
         status = .idle
+        credentialChanged()
         send(now: true)
     }
 
     /// Removes the credential from this device. Revoking it at the edge is the owner's separate step.
     public func unenroll() throws {
         try environment.credentials.remove()
+        credentialChanged()
         enrolledDevice = nil
         status = .needsEnrollment
     }
@@ -486,48 +466,6 @@ public final class CaptureCenter {
 /// The intents and the Home Screen quick actions reach the app through this.
 extension CaptureCenter: CaptureControlling {
     public func open(_ action: CaptureAction) { requested = action }
-}
-
-extension Notification.Name {
-    /// Posted when a recording from the Watch was staged on this phone.
-    public static let watchRecordingArrived = Notification.Name("HumanwareWatchRecordingArrived")
-}
-
-/// One recording in the Capture screen's list.
-public struct RecordingRow: Identifiable, Equatable {
-    public enum Source: Equatable, Hashable {
-        case recording(UUID)
-        case queued(UUID)
-    }
-
-    public enum State: Equatable {
-        /// Saved on this device, being prepared for the queue.
-        case saved
-        /// Could not be prepared or handed over yet; retried.
-        case problem(String)
-        case waiting(String?)
-        case refused(String)
-        case sent
-    }
-
-    public let source: Source
-    public let capturedAt: String
-    public let duration: TimeInterval?
-    public let interruption: String?
-    /// The microphone's name, such as "AirPods Pro", when known.
-    public let microphone: String?
-    public let state: State
-    public let audio: URL?
-
-    public var id: Source { source }
-    /// Not yet confirmed by the service: deleting it would lose it.
-    public var isUndelivered: Bool { state != .sent }
-    public var canRetry: Bool {
-        switch state {
-        case .problem, .waiting, .refused: true
-        case .saved, .sent: false
-        }
-    }
 }
 
 /// Asks iOS for time to finish preparing a recording after the app leaves the

@@ -86,9 +86,8 @@ public struct AudioInput: Codable, Sendable, Equatable {
 /// The persistent recordings directory: one manifest (`<key>.json`), the audio
 /// as it was captured (`<key>.caf`, see `RecordingFile`), and, once stopped,
 /// the media that is sent (`<key>.m4a`). A recording leaves this directory
-/// only by being handed to its custodian (the capture queue on the phone, the
-/// outbox to the phone on the Watch), which then owns the same file, or by
-/// the owner deleting it.
+/// only by being handed to its custodian (the device's capture queue), which
+/// then owns the same file, or by the owner deleting it.
 public actor RecordingStore {
     public typealias FreeSpace = @Sendable () -> Int64?
 
@@ -387,8 +386,8 @@ public enum RecordingStoreError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
-/// Takes finished recordings from a `RecordingStore`: on the phone the capture
-/// queue, on the Watch the outbox to the phone.
+/// Takes finished recordings from a `RecordingStore`: the capture queue, on
+/// the iPhone, the Watch and the Mac.
 public protocol RecordingCustodian: Sendable {
     /// Whether this recording was already taken; the store then removes its leftovers.
     func holds(sequenceKey: String) async -> Bool

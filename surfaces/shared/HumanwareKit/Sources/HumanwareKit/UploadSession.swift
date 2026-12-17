@@ -52,7 +52,7 @@ public protocol UploadSession: Sendable {
 /// `application(_:handleEventsForBackgroundURLSession:completionHandler:)` is
 /// called only after every completion delivered before it has been recorded.
 ///
-/// Compiled for iOS and macOS; never run against the service on a device.
+/// Compiled for iOS, watchOS and macOS; never run against the service on a device.
 public final class BackgroundUploadSession: NSObject, UploadSession, URLSessionDataDelegate, @unchecked Sendable {
     public typealias Handler = @Sendable (UploadCompletion) async -> Void
 
@@ -171,24 +171,20 @@ public final class BackgroundUploadSession: NSObject, UploadSession, URLSessionD
     }
 }
 
-/// Delivery for one process: its upload session, the shared queue, and what
-/// follows a confirmed capture (on the phone, telling the Watch "Sent").
+/// Delivery for one process: its upload session and the shared queue.
 /// Completions are recorded in whatever process the system delivers them to,
 /// and each frees a slot that the next item takes at once, so the queue keeps
 /// moving while the app is in the background.
 public actor CaptureDelivery {
     public let queue: CaptureQueue
     public let session: any UploadSession
-    private let afterDelivery: @Sendable () async -> Void
     private let onChange: @Sendable (DispatchResult) async -> Void
     private var reconciled: Task<Void, Never>?
 
     public init(queue: CaptureQueue, session: any UploadSession,
-                afterDelivery: @escaping @Sendable () async -> Void = {},
                 onChange: @escaping @Sendable (DispatchResult) async -> Void = { _ in }) {
         self.queue = queue
         self.session = session
-        self.afterDelivery = afterDelivery
         self.onChange = onChange
     }
 
@@ -212,10 +208,9 @@ public actor CaptureDelivery {
         return result
     }
 
-    /// Records one finished upload; delivered captures are reported; the freed slot is filled.
+    /// Records one finished upload; the freed slot is filled.
     public func handle(_ completion: UploadCompletion) async {
-        let outcome = await queue.complete(completion, session: session)
-        if case .delivered? = outcome { await afterDelivery() }
+        await queue.complete(completion, session: session)
         await onChange(await queue.dispatch(session, now: false))
     }
 
