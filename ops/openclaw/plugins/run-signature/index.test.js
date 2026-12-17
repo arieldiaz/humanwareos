@@ -31,8 +31,8 @@ test("registers transport hooks without semantic collaboration hooks", () => {
       hooks.push(name);
     },
   });
-  assert.equal(hooks.includes("before_dispatch"), false);
-  assert.equal(hooks.includes("inbound_claim"), true);
+  assert.equal(hooks.includes("before_dispatch"), true);
+  assert.equal(hooks.includes("inbound_claim"), false);
   assert.equal(hooks.includes("before_prompt_build"), false);
   assert.equal(hooks.includes("before_tool_call"), true);
   assert.equal(hooks.includes("reply_payload_sending"), false);
