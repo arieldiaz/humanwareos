@@ -200,7 +200,8 @@ deploy_path() {
     ($live[0].plugins.load.paths // []) as $loaded | ($candidate[0].plugins.load.paths // []) as $wanted
     | def applies_live: (.[0:3] == ["plugins", "load", "paths"] and length == 4 and ($loaded[.[3]] | plugin) == ($wanted[.[3]] | plugin))
       or (.[0:2] == ["secrets", "providers"] and length >= 4 and (.[3] == "command" or .[3] == "trustedDirs"))
-      or . == ["attachments", "ttlHours"];
+      or . == ["attachments", "ttlHours"]
+      or . == ["tools", "sessions", "allowThreadTargets"];
     ($live[0] | leaves) as $a | ($candidate[0] | leaves) as $b
     | (($a - $b) + ($b - $a)) | map(.[0]) | unique | .[]
     | [(if applies_live then "live" else "restart" end), (map(tostring) | join("."))] | @tsv' 2>/dev/null); then
@@ -241,19 +242,31 @@ gateway_state() {
   printf '%s|%s\n' "${hashes:-|}" "$(gateway_phase "$port")"
 }
 
+# Where the gateway's log ends now: the cursor gateway_deferred reads from. Empty when unreadable.
+gateway_log_cursor() { "$OPENCLAW_BIN" gateway call logs.tail --params '{"limit":1}' --json 2>/dev/null | $JQ -r '.cursor // empty' 2>/dev/null || :; }
+# Whether the gateway logged, since CURSOR, that it deferred the plugin replacement. Busy with
+# in-flight work, it keeps the previous plugins at once and applies the change itself when that
+# work finishes, without ever reporting a plugin phase: only its log tells that from a refusal,
+# which it logs as `config reload failed`.
+gateway_deferred() {
+  case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
+  "$OPENCLAW_BIN" gateway call logs.tail --params "{\"cursor\":$1,\"limit\":5000,\"maxBytes\":1000000}" --json 2>/dev/null |
+    $JQ -e '[.lines[]? | select(contains("config reload deferred"))] | length > 0' >/dev/null 2>&1
+}
+
 # Wait for the running gateway to take up a written config: its saved revision must leave (`not`)
 # or return to (`is`) REVISION. Prints one of:
 #   applied      it runs the written config
-#   pending      in-flight runs outlasted its 60-second drain; it keeps the previous plugins and
-#                applies the change by itself the moment those runs finish
-#   refused      it neither applied the config nor drained for it: it kept the previous plugins
+#   pending      in-flight work outlasted its wait; it keeps the previous plugins and applies the
+#                change by itself the moment that work finishes
+#   refused      it neither applied the config nor deferred it: it kept the previous plugins
 #   failed       it reports a plugin it could neither replace nor restore
 #   unreachable  it never answered
-# A draining gateway reports `reloading` for the whole drain, so one that is quiet and unapplied
-# after LIVE_REFUSAL_SECONDS without ever reporting it has refused the change. DRAINING=1 says it
-# was already waiting on in-flight runs, when it does not drain again and cannot refuse.
+# A gateway that is quiet and unapplied after LIVE_REFUSAL_SECONDS has refused the change unless it
+# reported a plugin phase (`reloading`) or logged a deferral since LOG_CURSOR. DRAINING=1 says it
+# was already waiting on in-flight work, when it does not wait again and cannot refuse.
 gateway_settle() {
-  local port=$1 relation=$2 revision=$3 drained=${4:-0} waited=0 step=${LIVE_SETTLE_INTERVAL:-3} current applied phase answered=0 moved
+  local port=$1 relation=$2 revision=$3 drained=${4:-0} cursor=${5:-} waited=0 step=${LIVE_SETTLE_INTERVAL:-3} current applied phase answered=0 moved
   while :; do
     IFS='|' read -r current applied phase <<< "$(gateway_state "$port")"
     if [ "$phase" = failed ]; then echo failed; return; fi
@@ -267,7 +280,9 @@ gateway_settle() {
     if [ "$moved" -eq 1 ] && [ "$current" = "$applied" ] && [ -z "$phase" ]; then echo applied; return; fi
     if [ "$waited" -ge "${LIVE_REFUSAL_SECONDS:-30}" ]; then
       [ "$answered" -eq 1 ] || { echo unreachable; return; }
-      if [ -z "$phase" ] && [ "$drained" -eq 0 ]; then echo refused; return; fi
+      if [ -z "$phase" ] && [ "$drained" -eq 0 ]; then
+        if gateway_deferred "$cursor"; then drained=1; else echo refused; return; fi
+      fi
     fi
     [ "$waited" -lt "${LIVE_SETTLE_SECONDS:-90}" ] || { echo pending; return; }
     sleep "$step"
@@ -527,7 +542,7 @@ activate() {
 # a gateway that then reports a plugin it could not restore, or does not answer, is restarted on
 # the previous build.
 activate_live() {
-  local deploy revision="" applied="" phase="" draining=0 outcome=untouched gateway attempt
+  local deploy revision="" applied="" phase="" draining=0 log_cursor outcome=untouched gateway attempt
   deploy=$(head -1 "$report/path")
   gateway_identity "$port" > "$report/gateway-before.json" || { echo "Deploy refused: the gateway process could not be identified. Nothing was changed." >&2; exit 1; }
   if [ "$deploy" = reload ]; then
@@ -588,9 +603,10 @@ activate_live() {
   mv -h -f "$runtime_root/.current-$$" "$current"
   runtime_switched=1
   if [ "$deploy" = reload ]; then
+    log_cursor=$(gateway_log_cursor)
     write_config "$candidate_config"
     config_replaced=1
-    outcome=$(gateway_settle "$port" not "$revision" "$draining")
+    outcome=$(gateway_settle "$port" not "$revision" "$draining" "$log_cursor")
     case "$outcome" in
       failed) echo "The gateway could not replace a plugin from the new build: $("$CURL" -s -m 5 "http://127.0.0.1:$port/readyz" | $JQ -c .pluginReload)" >&2; exit 1 ;;
       refused) echo "The gateway did not take up the new build's plugins and kept the previous ones; its log says why." >&2; exit 1 ;;
