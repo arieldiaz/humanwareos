@@ -40,7 +40,12 @@ build() {
 # `set -e` ignores a failure inside an AND list or behind `!`, so every assertion here is its own command.
 refute() { if "$@"; then echo "openclaw cutover live: unexpectedly true: $*" >&2; exit 1; fi; }
 : > "$TEST_ROOT/no-migrations"
-classify() { "$CUTOVER" path "$1" "$2" "${3:-$1/config/openclaw/openclaw.json}" "${4:-$PACKAGE}" 2026.11.2 "${5:-$TEST_ROOT/no-migrations}"; }
+# The answer reaches its reader in one write: a reader that stops at its first match (grep -q, head -1)
+# would otherwise close the pipe under the classifier's later lines and fail the pipeline.
+classify() {
+  "$CUTOVER" path "$1" "$2" "${3:-$1/config/openclaw/openclaw.json}" "${4:-$PACKAGE}" 2026.11.2 "${5:-$TEST_ROOT/no-migrations}" > "$TEST_ROOT/classified"
+  cat "$TEST_ROOT/classified"
+}
 
 OLD=$(build old code1)
 SAME=$(build same code1)
