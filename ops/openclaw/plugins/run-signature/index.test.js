@@ -328,7 +328,7 @@ test('agent reaction calls cannot add, remove, or clear lifecycle tiles', () => 
   const hooks = new Map();
   runSignaturePlugin.register({config: {}, on: (name, fn) => hooks.set(name, fn)});
   const guard = hooks.get('before_tool_call');
-  for (const emoji of ['calendar', ':hand:', '✅', ''])
+  for (const emoji of ['calendar', ':hand:', '✅', 'construction', ':construction:', '🚧', ''])
     assert.equal(guard({toolName: 'message', params: {action: 'react', emoji}}, {}).block, true);
   assert.equal(guard({toolName: 'message', params: {action: 'react', emoji: 'thumbsup'}}, {}), undefined);
 });

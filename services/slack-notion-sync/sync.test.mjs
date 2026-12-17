@@ -15,6 +15,7 @@ import {
   isMainModule,
   isSlackMessageRoot,
   notionProperties,
+  notionSelectOptionWriter,
   rootFingerprint,
   sessionStats,
   slackPermalink,
@@ -330,6 +331,67 @@ test("only the newest lifecycle command for a root is applied, and every older o
   const latest = latestStatusCommands([command("a", "1.0", "🔄 Working"), command("b", "2.0", "🔄 Working"), command("c", "1.0", "✋ Act")]);
   assert.deepEqual(latest.map(({threadKey, command, ids}) => [threadKey, command.status, ids]),
     [["C1:2.0", "🔄 Working", ["b"]], ["C1:1.0", "✋ Act", ["a", "c"]]]);
+});
+
+test("construction is the Waiting status for a human, a bot, and the Notion row", async () => {
+  const human = new Set(["UH"]), bots = new Set(["UB"]);
+  const root = (...reactions) => ({reactions: reactions.map(([name, ...users]) => ({name, users}))});
+  const status = (r) => effectiveStatusForThread("C1:1.0", r, {}, {}, human, bots);
+  assert.equal(status(root(["construction", "UH"])), "🚧 Waiting", "one human");
+  assert.equal(status(root(["construction", "UH"], ["raised_hand", "UH"])), null, "many humans");
+  assert.equal(status(root()), null, "no holder");
+  assert.equal(status(root(["construction", "UB"])), "🚧 Waiting", "one bot");
+  assert.equal(status(root(["construction", "UB"], ["calendar", "UB"])), null, "many bots");
+  assert.equal(status(root(["raised_hand", "UB"], ["construction", "UB"], ["hand", "UB"])), null, "hand is raised_hand, so three bot statuses are two");
+  assert.equal(status(root(["hand", "UB"])), "✋ Act", "hand is still normalized");
+  assert.equal(status(root(["construction", "UB"], ["white_check_mark", "UH"])), "✅ Closed", "a human wins over a bot");
+  const row = buildRowFromRoot({channelId: "C1", channelName: "work", slackLink: "l", root: {ts: "1.0", text: "x"}}, null, "2026-10-15T12:00:00Z", undefined, "🚧 Waiting");
+  assert.deepEqual(notionProperties(row).Status, {select: {name: "🚧 Waiting"}});
+  const calls = [];
+  const callNotion = async (endpoint, options = {}) => {
+    calls.push([endpoint, options.method ?? "GET", options.body]);
+    return {properties: {Status: {select: {options: [{name: "✋ Act", color: "red"}]}}}};
+  };
+  const ensure = await notionSelectOptionWriter("Status", callNotion);
+  await ensure("✋ Act");
+  assert.equal(calls.length, 1, "an existing option is not written");
+  await ensure("🚧 Waiting");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][1], "PATCH");
+  assert.deepEqual(calls[1][2], {properties: {Status: {select: {options: [{name: "✋ Act", color: "red"}, {name: "🚧 Waiting", color: "default"}]}}}});
+});
+
+test("a conditional command names one status or a list, and a journaled single string still applies", () => {
+  const command = (id, status, when) => ({id, channelId: "C1", messageTs: "1.0", status, ...(when === undefined ? {} : {when})});
+  const reduce = (...commands) => latestStatusCommands(commands).map(({command, ids}) => [command.status, command.when, ids]);
+  const others = ["✋ Act", "🗓️ Scheduled"];
+  assert.deepEqual(reduce(command("end", "🚧 Waiting"), command("unwait", "✋ Act", "🚧 Waiting")), [["✋ Act", undefined, ["end", "unwait"]]]);
+  assert.deepEqual(reduce(command("end", "🗓️ Scheduled"), command("wait", "🚧 Waiting", others)), [["🚧 Waiting", undefined, ["end", "wait"]]]);
+  assert.deepEqual(reduce(command("start", "🔄 Working"), command("wait", "🚧 Waiting", others)), [["🔄 Working", undefined, ["start", "wait"]]], "a working root drops it");
+  const human = new Set(["UH"]), bots = new Set(["UB"]);
+  const root = (...reactions) => ({reactions: reactions.map(([name, user]) => ({name, users: [user]}))});
+  const wait = {status: "🚧 Waiting", when: ["✋ Act", "🗓️ Scheduled"]};
+  assert.equal(statusCommandApplies(wait, root(["raised_hand", "UB"]), human, bots), true);
+  assert.equal(statusCommandApplies(wait, root(["calendar", "UB"]), human, bots), true);
+  assert.equal(statusCommandApplies(wait, root(["construction", "UB"]), human, bots), false);
+  assert.equal(statusCommandApplies(wait, root(["arrows_counterclockwise", "UB"]), human, bots), false);
+  assert.equal(statusCommandApplies(wait, root(), human, bots), false);
+  assert.equal(statusCommandApplies(wait, root(["raised_hand", "UB"], ["white_check_mark", "UH"]), human, bots), false, "a human status blocks it");
+  assert.equal(statusCommandApplies({status: "✋ Act", when: "🚧 Waiting"}, root(["construction", "UB"]), human, bots), true, "a legacy single string");
+  assert.equal(statusCommandApplies({status: "✋ Act", when: "🚧 Waiting"}, root(["calendar", "UB"]), human, bots), false);
+});
+
+test("a human Waiting blocks bot commands", () => {
+  const human = new Set(["UH"]), bots = new Set(["UB"]);
+  const blocked = {reactions: [{name: "construction", users: ["UH"]}, {name: "raised_hand", users: ["UB"]}]};
+  assert.equal(statusCommandApplies({status: "🗓️ Scheduled"}, blocked, human, bots), false);
+  assert.equal(statusCommandApplies({status: "✋ Act", when: ["🚧 Waiting"]}, blocked, human, bots), false);
+});
+
+test("a hold survives the Act, Scheduled and Waiting commands queued behind it", () => {
+  const command = (id, status, extra = {}) => JSON.stringify({id, channelId: "C1", messageTs: "1.0", status, observedAt: "2026-12-17T16:00:00Z", ...extra});
+  const text = [command("hand", "🚧 Waiting", {hold: true}), command("end", "✋ Act"), command("wake", "🗓️ Scheduled"), command("gate", "🚧 Waiting")].join("\n") + "\n";
+  assert.deepEqual(pendingStatusCommands(text, {}, new Date("2026-12-17T17:00:00Z")).map(({id}) => id), ["hand"]);
 });
 
 test("a conditional command queued behind a pending one does not discard it", () => {

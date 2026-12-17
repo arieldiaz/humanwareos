@@ -53,7 +53,7 @@ def bounded_sessions(sessions: list[dict], limit: int = MAX_SESSIONS) -> list[di
     actionable = [
         item for item in sessions
         if item["status"] in {"active", "needs_you"}
-        or (item.get("workflow") or {}).get("state") == "scheduled"
+        or (item.get("workflow") or {}).get("state") in {"scheduled", "waiting"}
     ]
     history = [item for item in sessions if item not in actionable]
     return actionable + history[:max(0, limit - len(actionable))]
@@ -596,6 +596,7 @@ OUTBOUND_LIFECYCLE = {
     "act": ("needs_you", "raised_hand"),
     "working": ("active", "arrows_counterclockwise"),
     "scheduled": ("scheduled", "calendar"),
+    "waiting": ("waiting", "construction"),
     "closed": ("completed", "white_check_mark"),
 }
 

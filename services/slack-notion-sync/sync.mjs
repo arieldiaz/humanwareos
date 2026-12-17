@@ -45,9 +45,10 @@ const STATUS_BY_REACTION = {
   raised_hand: "✋ Act",
   hand: "✋ Act",
   calendar: "🗓️ Scheduled",
+  construction: "🚧 Waiting",
   white_check_mark: "✅ Closed",
 };
-const RESTING_STATUSES = new Set([STATUS_BY_REACTION.raised_hand, STATUS_BY_REACTION.calendar]);
+const RESTING_STATUSES = new Set([STATUS_BY_REACTION.raised_hand, STATUS_BY_REACTION.calendar, STATUS_BY_REACTION.construction]);
 const NON_MESSAGE_ROOT_SUBTYPES = new Set([
   "channel_archive",
   "channel_convert_to_public",
@@ -510,7 +511,9 @@ export function pendingStatusCommands(text, state, now = new Date()) {
 
 // Run lifecycle queues a command per transition. Only the newest one for a root is worth a Slack write. A
 // conditional command behind a pending one is judged against the status that one leaves, not against a root
-// it has not reached yet: it replaces the pending command when it names that status and is dropped otherwise.
+// it has not reached yet: it replaces the pending command when `when` names that status and is dropped otherwise.
+// `when` is a status or a list of them; commands journaled before the list carry one string.
+const whenNames = (when, status) => [when].flat().includes(status);
 export function latestStatusCommands(commands) {
   const byThread = new Map();
   for (const command of commands) {
@@ -518,7 +521,7 @@ export function latestStatusCommands(commands) {
     const pending = byThread.get(threadKey);
     const {when, ...unconditional} = command;
     const next = !pending || when === undefined ? command
-      : pending.command.status !== when ? pending.command
+      : !whenNames(when, pending.command.status) ? pending.command
       : pending.command.when === undefined ? unconditional : {...unconditional, when: pending.command.when};
     byThread.delete(threadKey);
     byThread.set(threadKey, {threadKey, command: next, ids: [...(pending?.ids ?? []), command.id]});
@@ -526,11 +529,11 @@ export function latestStatusCommands(commands) {
   return [...byThread.values()];
 }
 
-// A command with `when` applies only while the managed bots hold exactly that status, so a write that lost a
-// race with a newer status changes nothing.
+// A command with `when` applies only while the managed bots hold exactly one of the statuses it names, so a write
+// that lost a race with a newer status changes nothing.
 export function statusCommandApplies(command, root, humanActorIds, managedBotIds) {
   if (statusesFromRoot(root, humanActorIds).length) return false;
-  return command.when === undefined || effectiveStatusForThread("", root, {}, {}, humanActorIds, managedBotIds) === command.when;
+  return command.when === undefined || whenNames(command.when, effectiveStatusForThread("", root, {}, {}, humanActorIds, managedBotIds));
 }
 
 function readText(filePath, fallback = "") {
@@ -595,8 +598,8 @@ async function existingNotionRow(threadKey) {
   return page.results?.[0] ? existingRowFromPage(page.results[0]) : null;
 }
 
-async function notionSelectOptionWriter(propertyName) {
-  const source = await notion(`data_sources/${NOTION_DATA_SOURCE_ID}`);
+export async function notionSelectOptionWriter(propertyName, callNotion = notion) {
+  const source = await callNotion(`data_sources/${NOTION_DATA_SOURCE_ID}`);
   const property = source.properties?.[propertyName];
   if (!property?.select) throw new Error(`Notion ${propertyName} property must be a select`);
   const options = (property.select.options || []).map((option) => ({
@@ -607,7 +610,7 @@ async function notionSelectOptionWriter(propertyName) {
   return async (name) => {
     if (!name || names.has(name)) return;
     options.push({ name, color: "default" });
-    await notion(`data_sources/${NOTION_DATA_SOURCE_ID}`, {
+    await callNotion(`data_sources/${NOTION_DATA_SOURCE_ID}`, {
       method: "PATCH",
       body: { properties: { [propertyName]: { select: { options } } } },
     });

@@ -306,6 +306,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
         case "working": symbol = "arrow.triangle.2.circlepath"
         case "act": symbol = "hand.raised"
         case "scheduled": symbol = "calendar"
+        case "waiting": symbol = "hourglass"
         default: symbol = "exclamationmark.triangle"
         }
         return NSImage(systemSymbolName: symbol, accessibilityDescription: label)

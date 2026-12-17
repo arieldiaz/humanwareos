@@ -26,6 +26,11 @@ test("normalizes only canonical reactions from configured human actors", () => {
   assert.equal(normalizeHumanStatusEvent({...payload, event: {...payload.event, item: {type: "file"}}}, new Set(["UOWNER"])), undefined);
 });
 
+test("accepts a human construction reaction as canonical", () => {
+  const event = normalizeHumanStatusEvent({...payload, event: {...payload.event, reaction: "construction"}}, new Set(["UOWNER"]));
+  assert.equal(event.reaction, "construction");
+});
+
 test("the bridge claims accepted events and appends structured JSON", async () => {
   const writes = [];
   const cleanup = installHumanStatusEventBridge({

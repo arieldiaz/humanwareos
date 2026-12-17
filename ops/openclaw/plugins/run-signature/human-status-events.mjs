@@ -9,6 +9,7 @@ const CANONICAL_REACTIONS = new Set([
   "raised_hand",
   "hand",
   "calendar",
+  "construction",
   "white_check_mark",
 ]);
 
