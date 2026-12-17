@@ -17,7 +17,6 @@ const MUSE_KEY = "test-muse-door-key-with-at-least-thirty-two-characters";
 
 function doorRoots(id) {
   return {
-    turnRoot: `evidence/sessions/raw/${id}`,
     workRoot: `working/integrations/${id}`,
     memoryProposalRoot: `evidence/memory/proposals/${id}`,
     artifactStageRoot: `working/integrations/${id}/artifacts`,
@@ -189,6 +188,51 @@ test("reads only configured context and makes write tools idempotent", async (t)
   assert.match(conflict.content[0].text, /different input/);
 });
 
+test("one conversation is one session folder holding the whole exchange", async (t) => {
+  const { root, server, url } = await fixture();
+  t.after(() => server.close());
+  const client = await connected(url);
+  t.after(() => client.close());
+  const conversationId = "conversation-1";
+  const folderName = `grok-${createHash("sha256").update(conversationId).digest("hex").slice(0, 16)}`;
+  const turn = (n) => ({ operationId: `turn-${n}`, conversationId, userText: `Question ${n}`, assistantText: `Answer ${n}`, occurredAt: `2026-10-19T14:0${n}:00Z` });
+  const work = { operationId: "work-1", conversationId, title: "The plan", content: "Steps.", createdAt: "2026-10-19T14:05:00Z" };
+
+  const first = await client.callTool({ name: "record_turn", arguments: turn(1) });
+  await client.callTool({ name: "record_turn", arguments: turn(2) });
+  const saved = await client.callTool({ name: "save_work", arguments: work });
+  const folder = first.structuredContent.session;
+  assert.match(folder, new RegExp(`^data:evidence/sessions/\\d{4}/\\d{2}/${folderName}$`));
+  assert.equal(saved.structuredContent.session, folder);
+  assert.ok(first.structuredContent.location.startsWith(`${folder}/turns/`));
+
+  const read = (name) => readFile(join(root, folder.slice(5), name), "utf8");
+  const session = JSON.parse(await read("session.json"));
+  assert.deepEqual({ ...session, startedAt: undefined, updatedAt: undefined }, { schema: "humanware.connect-session.v1", id: `grok:${folderName.slice(5)}`, origin: "connect", source: "grok", conversationId, startedAt: undefined, updatedAt: undefined });
+  assert.ok(Date.parse(session.updatedAt) >= Date.parse(session.startedAt));
+  const lines = (await read("transcript.jsonl")).trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(lines.map((line) => [line.role, line.text ?? line.toolResults[0].text, line.source, line.seq, line.ts]), [
+    ["user", "Question 1", "grok", 0, "2026-10-19T14:01:00Z"],
+    ["assistant", "Answer 1", "grok", 1, "2026-10-19T14:01:00Z"],
+    ["user", "Question 2", "grok", 2, "2026-10-19T14:02:00Z"],
+    ["assistant", "Answer 2", "grok", 3, "2026-10-19T14:02:00Z"],
+    ["toolResult", `The plan: ${saved.structuredContent.location}`, "grok", 4, "2026-10-19T14:05:00Z"],
+  ]);
+  assert.ok(lines.every((line) => line.sessionId === session.id));
+  assert.equal(lines[4].toolResults[0].name, "save_work");
+
+  // A replay answers from the operation's own file and adds no line.
+  const replayed = await client.callTool({ name: "record_turn", arguments: turn(1) });
+  const savedAgain = await client.callTool({ name: "save_work", arguments: work });
+  assert.deepEqual([replayed.structuredContent.replay, savedAgain.structuredContent.replay], [true, true]);
+  assert.equal((await read("transcript.jsonl")).trim().split("\n").length, 5);
+  assert.deepEqual(JSON.parse(await read("session.json")), session);
+
+  // Another conversation is another folder.
+  const other = await client.callTool({ name: "record_turn", arguments: { ...turn(1), operationId: "turn-9", conversationId: "conversation-2" } });
+  assert.notEqual(other.structuredContent.session, folder);
+});
+
 test("proposals do not mutate current memory and staged artifacts escape supplied HTML", async (t) => {
   const { root, server, url } = await fixture();
   t.after(() => server.close());
@@ -243,7 +287,7 @@ test("each door reads its own list and writes under its own name", async (t) => 
   assert.equal(refused.isError, true);
 
   const turn = await client.callTool({ name: "record_turn", arguments: { operationId: "turn-1", conversationId: "c-1", userText: "Hello.", assistantText: "Recorded." } });
-  assert.match(turn.structuredContent.location, /^data:evidence\/sessions\/raw\/muse\//);
+  assert.match(turn.structuredContent.location, /^data:evidence\/sessions\/\d{4}\/\d{2}\/muse-[0-9a-f]{16}\/turns\//);
   assert.equal(JSON.parse(await readFile(join(root, turn.structuredContent.location.slice(5)), "utf8")).source, "muse");
 
   const proposal = await client.callTool({ name: "propose_memory", arguments: { operationId: "memory-1", conversationId: "c-1", subject: "A fact", facts: ["It is so."] } });

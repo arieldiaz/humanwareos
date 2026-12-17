@@ -59,6 +59,27 @@ class JournalTest(unittest.TestCase):
         self.assertEqual([(item["id"], item["kind"], item["mark"], item["text"]) for item in bundle["captures"]],
                          [("capture:p1", "photo", "meal", "half of this"), ("capture:p2", "photo", "journal", "")])
 
+    def test_an_app_conversation_is_gathered_by_its_session_origin_and_names_its_app(self):
+        base = self.root / "evidence" / "sessions" / "2026" / "11"
+        for name, record in (("muse-aaaa", {"origin": "connect", "source": "muse"}), ("grok-bbbb", {"origin": "connect", "source": "grok"}),
+                             ("other-cccc", {"origin": "elsewhere", "source": "other"}), ("broken-dddd", None)):
+            folder = base / name
+            folder.mkdir()
+            if record:
+                (folder / "session.json").write_text(json.dumps(record))
+            lines = [{"ts": "2026-11-27T16:00:00Z", "role": "user", "text": f"question for {name}", "source": name},
+                     {"ts": "2026-11-27T16:00:00Z", "role": "assistant", "text": f"answer from {name}", "source": name},
+                     {"ts": "2026-11-27T16:01:00Z", "role": "toolResult", "toolResults": [{"name": "save_work", "text": "Plan: data:x"}]}]
+            (folder / "transcript.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+        bundle = journal.gather("2026-11-27", self.root, ZONE)
+        found = {item["id"]: item for item in bundle["conversations"]}
+        self.assertEqual(sorted(found), ["session:grok-bbbb", "session:muse-aaaa", "session:slack-C1-100.1"])
+        self.assertEqual(found["session:muse-aaaa"]["app"], "muse")
+        self.assertEqual([(turn["who"], turn["text"]) for turn in found["session:muse-aaaa"]["turns"]],
+                         [("owner", "question for muse-aaaa"), ("muse", "answer from muse-aaaa")])
+        self.assertNotIn("app", found["session:slack-C1-100.1"])
+        self.assertIn("session:muse-aaaa", journal.sources(bundle))
+
     def test_a_meal_photo_and_its_log_entry_count_as_one_meal(self):
         meals = self.root / "meals.json"
         meals.write_text(json.dumps({"day": "2026-11-27", "count": 1, "totals": {"kcal": 640},

@@ -1,11 +1,11 @@
 # Connect: the MCP bridge for outside apps
 
-Authenticated, stateless Streamable HTTP MCP bridge from an outside assistant app (Grok, Muse) into the HumanwareOS data plane. The framework owns the protocol and storage mechanics; an instance supplies the listen address, public HTTPS origin, launchd services, tunnel, secret references, and a list of clients. Each client is one door: its own mount path, context allowlist, data-root-relative destinations, and credentials. Every record a door writes carries that client's id as its source.
+Authenticated, stateless Streamable HTTP MCP bridge from an outside assistant app (Grok, Muse) into the HumanwareOS data plane. The framework owns the protocol and storage mechanics; an instance supplies the listen address, public HTTPS origin, launchd services, tunnel, secret references, and a list of clients. Each client is one door: its own mount path, context allowlist, data-root-relative destinations (`workRoot`, `memoryProposalRoot`, `artifactStageRoot`), and credentials. Every record a door writes carries that client's id as its source.
 
 The bridge exposes five tools to every door:
 
 - `get_context` reads only configured Tier 2 projections and returns bounded content.
-- `record_turn` appends one immutable raw exchange.
+- `record_turn` appends one exchange, the owner's words and the app's reply, to the conversation's session record.
 - `save_work` creates an idempotent Markdown work item.
 - `propose_memory` appends a proposal for later curation and never edits current memory.
 - `stage_artifact` creates an inert, escaped-text artifact candidate and never promotes or publishes it.
@@ -14,7 +14,23 @@ A door whose config has `healthLog: {"source": "<label>"}` also gets one more to
 
 - `log_health_event` appends one event (`domain`, `type`, `occurredAt`, `payload`, optional `privacy` and `note`) to the [health event log](../../ops/health/README.md). It is write-only: the answer is the entry's `id` and a `status` of `created`, `exists` or `revised`, and no tool, resource or path lets a door read events, day totals or the index. The bridge stamps `source` from the config and uses `operationId` as the entry's `externalId`, so a retry is a no-op that names the existing entry. A caller corrects an entry it logged by sending the corrected event with `supersedes` set to the returned id (`revise --source` refuses any other source's entry as missing; repeating a correction restates the same values). The only writer is `ops/health/health.py`, run with the data root and the process's `HUMANWARE_TIME_ZONE`; its one-line refusals come back as tool errors.
 
-Every write requires a caller-supplied `operationId`. Retrying the same input is a replay; reusing an operation ID with different input fails. Returned locations are logical `data:` references rather than host paths.
+## Conversations are sessions
+
+Every write names a `conversationId`, and every write for one conversation lands in one session folder, `evidence/sessions/<yyyy>/<mm>/<client id>-<first 16 hex of sha256(conversationId)>/`, filed under the UTC month of the conversation's first write and found by name in any later month. It follows the [session records](ops/session-records/README.md) layout, so the daily journal and the root agent read it like any other session:
+
+- `session.json`: `schema`, `id` (`<client id>:<hash>`), `origin: "connect"`, `source` (the client id, which names the app), `conversationId`, `startedAt`, and `updatedAt`, the last write's time, replaced atomically on each new write.
+- `transcript.jsonl`: append-only, in session records' normalized line shape. `record_turn` appends a `user` and an `assistant` line; `save_work`, `propose_memory` and `stage_artifact` each append one `toolResult` line naming the tool, the title or subject, and the returned `data:` location, so the file tells the whole conversation.
+- `turns/<key>.json`: the write-once record of each `record_turn`. Work, proposals and staged artifacts keep their own files under the door's roots.
+
+`pending.mjs` lists the conversations the root agent has not read yet. It is plain code and read-only:
+
+```text
+node pending.mjs --data-root <dir> [--since <ISO time>] [--quiet-seconds <n>]
+```
+
+It prints `{"pending": [{session, source, startedAt, updatedAt, lines}], "newest": <updatedAt or null>}` for the connect sessions whose `updatedAt` is after `--since` and at least `--quiet-seconds` old. A caller passes `newest` as the next `--since`.
+
+Every write requires a caller-supplied `operationId`. Retrying the same input is a replay, which adds no transcript line unless a crash left the operation's file without its line, and then adds it once; reusing an operation ID with different input fails. Returned locations are logical `data:` references rather than host paths.
 
 The service binds only to loopback. Put a named HTTPS tunnel in front of it and expose only the configured MCP mounts, OAuth endpoints, and standards-based OAuth metadata.
 
