@@ -7,7 +7,11 @@ import WatchKit
 /// The Watch's capture: it records into its own container with no phone, no
 /// network and no location, then sends each recording itself, through its
 /// own capture queue and background upload session (`WatchDelivery`), with
-/// the credential its iPhone gave it.
+/// the credential its iPhone gave it. It records from connected AirPods when
+/// watchOS routes them, stops after a minute without speech, plays the
+/// iPhone's tones into headphones, and a recording started hands-free (Siri,
+/// the Action button, the complication) that goes wrong sends the iPhone's
+/// diagnostic note.
 @MainActor @Observable
 final class WatchCaptureCenter {
     /// One per app process: the app's screen, the record intent and the
@@ -37,6 +41,13 @@ final class WatchCaptureCenter {
     @ObservationIgnored private var recordPending = false
     /// Credential updates from the phone applied so far, compared with those the link received.
     @ObservationIgnored private var applied = 0
+    @ObservationIgnored private let tones = Tones()
+    /// The hands-free recording in progress, and what has gone wrong with it so far.
+    @ObservationIgnored private var handsFree: HandsFreeReport?
+    /// A hands-free recording a previous process did not finish, reported once recovered.
+    @ObservationIgnored private var orphan: HandsFreeReport?
+    /// When this process's one center was made: at launch.
+    @ObservationIgnored private let launchedAt = Date()
 
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -60,13 +71,15 @@ final class WatchCaptureCenter {
         self.uploads = uploads
         self.delivery = delivery
         recorder = VoiceRecorder(store: recordings)
+        recorder.stopsAfterSilence = true
+        orphan = HandsFreeReport.takeKept()
         if let delivery {
             // Created at launch, before anything else, so the system reports uploads that finished while the app was not running.
             uploads.activate { await delivery.handle($0) }
         } else {
             notice = "This build has no capture address, so recordings stay on this Watch."
         }
-        recorder.onEnd = { [weak self] _ in self?.handOver() }
+        recorder.onEnd = { [weak self] manifest in self?.recordingEnded(manifest) }
         let updates = link.updates
         Task { [weak self, delivery] in
             for await update in updates {
@@ -91,38 +104,147 @@ final class WatchCaptureCenter {
 
     // MARK: Recording
 
-    /// Start or Stop. The identity (this Watch, this build, now) is fixed here.
+    /// Start or Stop, from the app's button.
     func toggle() async {
         if recorder.isRecording {
             await recorder.stop()
             return
         }
-        guard !starting else { return }
-        starting = true
-        defer { starting = false }
-        do {
-            try await recorder.start(CaptureIdentity(capturedAt: Date(), device: device, client: client, context: nil))
-            problem = nil
-            await refresh()
-        } catch {
-            problem = (error as? LocalizedError)?.errorDescription ?? "Recording could not start."
-        }
+        await start(handsFree: false)
     }
 
-    /// The complication was tapped or the intent ran. The microphone starts
-    /// only with the app on screen, so a request that arrives before then waits for it.
+    /// The complication was tapped or the record intent ran (Siri, the Action
+    /// button, Shortcuts). The microphone starts only with the app on screen,
+    /// so a request that arrives before then waits for it: the scene coming
+    /// forward starts it, and so does watchOS reporting the app active within
+    /// five seconds, whichever is first.
     func recordRequested() {
         guard !recorder.isRecording else { return }
         recordPending = true
-        startRequestedRecording()
+        Task {
+            for _ in 0..<50 where recordPending {
+                if WKApplication.shared().applicationState == .active { startRequestedRecording(); return }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
     }
 
-    /// Starts a requested recording if the app is on screen.
+    /// The app is on screen: starts the requested recording, if one waits.
     func startRequestedRecording() {
-        guard recordPending, WKApplication.shared().applicationState == .active else { return }
+        guard recordPending else { return }
         recordPending = false
-        guard !recorder.isRecording else { return }
-        Task { await toggle() }
+        Task { await start(handsFree: true) }
+    }
+
+    /// The stop intent ran: stops and saves, and drops a start still waiting for the screen.
+    func stopRequested() async {
+        recordPending = false
+        await recorder.stop()
+    }
+
+    /// The identity (this Watch, this build, now) is fixed here. A hands-free
+    /// start keeps a report: one that fails, records from the Watch although a
+    /// headset was there, or ends interrupted sends it as a diagnostic note.
+    private func start(handsFree: Bool) async {
+        guard !recorder.isRecording, !starting else { return }
+        starting = true
+        defer { starting = false }
+        let identity = CaptureIdentity(capturedAt: Date(), device: device, client: client, context: nil)
+        var report = handsFree ? newReport() : nil
+        report?.recording = identity.sequenceKey
+        do {
+            try await recorder.start(identity)
+        } catch {
+            problem = (error as? LocalizedError)?.errorDescription ?? "Recording could not start."
+            if var report {
+                report.failedToStart(recorder.startError ?? error, setupFallback: recorder.setupFallback)
+                send(report)
+                playTone(.failed)
+            }
+            return
+        }
+        problem = nil
+        if var report {
+            report.started(input: recorder.input, setupFallback: recorder.setupFallback, route: Self.conditions())
+            self.handsFree = report
+            HandsFreeReport.keep(report)
+        }
+        tones.playStarted(recorder, id: identity.id, canRelease: canReleaseTones)
+        await refresh()
+    }
+
+    private func recordingEnded(_ manifest: RecordingManifest) {
+        if let report = handsFree {
+            handsFree = nil
+            HandsFreeReport.keep(nil)
+            if let report = report.ended(manifest, endDetail: recorder.endDetail) { send(report) }
+        }
+        playTone(manifest.state == .saved ? .saved : .failed)
+        handOver()
+    }
+
+    // MARK: Hands-free diagnostics
+
+    private func newReport() -> HandsFreeReport {
+        let now = Date()
+        var report = HandsFreeReport(startedAt: now, platform: "watchOS", os: ProcessInfo.processInfo.operatingSystemVersionString,
+                                     app: client, atStart: Self.conditions())
+        report.processAge = now.timeIntervalSince(launchedAt)
+        return report
+    }
+
+    private static func conditions() -> HandsFreeReport.Conditions {
+        let app = switch WKApplication.shared().applicationState {
+        case .active: "active"
+        case .inactive: "inactive"
+        case .background: "background"
+        @unknown default: "unknown"
+        }
+        return .now(app: app)
+    }
+
+    /// Queues the report as one text note marked `diagnostic`, like any
+    /// capture, and sends it. Where it cannot be queued, the Watch says so.
+    private func send(_ report: HandsFreeReport) {
+        let text = report.text(now: Self.conditions())
+        let step = report.faults.last?.step ?? "unknown step"
+        guard let delivery else {
+            say("A hands-free recording failed (\(step)), and this build cannot send its diagnostic.")
+            return
+        }
+        Task {
+            do {
+                _ = try await delivery.queue.enqueue(CaptureDraft(.note(text), context: "diagnostic"))
+                handOver()
+            } catch {
+                say("A hands-free recording failed (\(step)), and its diagnostic could not be saved: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// The previous process ended during a hands-free recording: report it
+    /// once, with what was recovered. Runs after recovery.
+    private func reportOrphan() async {
+        guard let report = orphan else { return }
+        orphan = nil
+        send(await report.orphaned(queue: delivery?.queue, recordings: recordings))
+    }
+
+    /// A line on the Watch, added to whatever it already says.
+    private func say(_ line: String) {
+        problem = [problem, line].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    private func playTone(_ tone: CueTone) {
+        tones.play(tone, recording: recorder.isRecording, canRelease: canReleaseTones)
+    }
+
+    /// The tones' playback session may close only while nothing records or starts.
+    private var canReleaseTones: @MainActor () -> Bool {
+        { [weak self] in
+            guard let self else { return true }
+            return !self.recorder.isRecording && !self.starting
+        }
     }
 
     // MARK: Delivery
@@ -146,6 +268,7 @@ final class WatchCaptureCenter {
                 await delivery?.handOver(now: now)
             } while handOverAgain
             handingOver = false
+            await reportOrphan()
             await refresh()
             activity.end()
         }

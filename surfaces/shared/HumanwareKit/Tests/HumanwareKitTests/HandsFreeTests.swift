@@ -1,7 +1,8 @@
 import AVFAudio
 import Foundation
+import SyntheticAudio
 import Testing
-@testable import HumanwareShared
+@testable import HumanwareKit
 
 /// Pitch of a tone file between two moments, from zero crossings.
 private func pitch(_ url: URL, from start: Double, to end: Double) throws -> Double {
@@ -100,4 +101,93 @@ func cueTonesAreShortValidWavFilesThatRiseFallOrStayLow(tone: CueTone) throws {
             == "Recording didn't start: The operation couldn’t be completed.")
     #expect(HandsFreeReport.sentence("Recording didn't start: No microphone is available.") == "Recording didn't start: No microphone is available.")
     #expect(HandsFreeReport.sentence("  ") == "Recording didn't start.")
+}
+
+/// The Watch: no lock state or Live Activities to report, its own name for
+/// the system, and the route once the microphone runs, which says whether
+/// the AirPods were the microphone and where the tones played.
+@Test func aWatchReportNamesWatchOSAndTheRouteWhileRecording() {
+    let start = HandsFreeReport.Conditions(inputs: [], outputs: ["BluetoothA2DPOutput \"AirPods Pro\""], app: "inactive")
+    var report = HandsFreeReport(startedAt: Date(timeIntervalSince1970: 1_797_529_045), platform: "watchOS",
+                                 os: "Version 27.2 (Build 23S300)", app: "watchos/0.2.12 (20261217)", atStart: start)
+    let watchMic = AudioInput(portType: "MicrophoneBuiltIn", name: "Microphone", sampleRate: 48_000, channels: 1)
+    let route = HandsFreeReport.Conditions(inputs: ["MicrophoneBuiltIn \"Microphone\""], outputs: ["Speaker \"Speaker\""], app: "active")
+    report.started(input: watchMic, setupFallback: "AirPods Pro connected, but no headset microphone was offered (offered: none); used the Watch's microphone.",
+                   route: route)
+    let text = report.text(now: nil)
+    #expect(text.contains("watchOS: Version 27.2 (Build 23S300)") && !text.contains("iOS:"))
+    #expect(!text.contains("protected data") && !text.contains("Live Activities"))
+    #expect(text.contains("While recording, input: MicrophoneBuiltIn \"Microphone\""))
+    #expect(text.contains("While recording, output: Speaker \"Speaker\""))
+    #expect(text.contains("Microphone: MicrophoneBuiltIn \"Microphone\", 48000 Hz, 1 channel"))
+    #expect(text.contains("Failed step 1: Recording from the headset microphone"))
+    #expect(text.contains("Microphone setup: AirPods Pro connected, but no headset microphone was offered"))
+    #expect(try! JSONDecoder().decode(HandsFreeReport.self, from: JSONEncoder().encode(report)) == report)
+}
+
+/// Sent only when something went wrong: an interruption, or a headset that was not used.
+@Test func aHandsFreeRecordingReportsOnlyWhatWentWrong() {
+    let start = HandsFreeReport.Conditions(inputs: [], outputs: [])
+    let report = HandsFreeReport(startedAt: baseDate, platform: "watchOS", os: "o", app: "a", atStart: start)
+    let identity = CaptureIdentity(capturedAt: baseDate, device: watchDevice, client: watchClient, context: nil)
+    var saved = RecordingManifest(identity: identity, state: .saved)
+    saved.duration = 74
+    var interrupted = saved
+    interrupted.state = .interrupted
+    interrupted.interruption = "The microphone stopped."
+    let airPods = AudioInput(portType: "BluetoothHFP", name: "AirPods Pro", sampleRate: 16_000, channels: 1)
+
+    var clean = report
+    clean.started(input: airPods, setupFallback: nil, route: nil)
+    #expect(clean.faults.isEmpty && clean.microphone == "BluetoothHFP \"AirPods Pro\", 16000 Hz, 1 channel")
+    #expect(clean.ended(saved, endDetail: nil) == nil)
+
+    let cut = try! #require(clean.ended(interrupted, endDetail: "AVAudioEngine stopped running"))
+    #expect(cut.faults.map(\.step) == ["Recording ended interrupted"])
+    #expect(cut.savedSeconds == 74 && cut.interruption == "The microphone stopped." && cut.endDetail == "AVAudioEngine stopped running")
+
+    var fellBack = report
+    fellBack.started(input: nil, setupFallback: "Headset microphone setup failed (x 1: y); used the Watch's microphone.", route: nil)
+    #expect(fellBack.ended(saved, endDetail: nil)?.savedSeconds == 74)
+
+    var failed = report
+    failed.recording = "key"
+    failed.failedToStart(VoiceRecorder.Failure.microphoneDenied, setupFallback: nil)
+    #expect(failed.recording == nil && failed.faults.map(\.step) == ["Starting the recorder"])
+}
+
+/// A process that ends mid-recording leaves its report; the next launch
+/// takes it once and sends it with what recovery saved.
+@Test func aKeptReportIsTakenOnceAndCompletedWithWhatRecoverySaved() async throws {
+    let defaults = try #require(UserDefaults(suiteName: "handsfree-\(UUID().uuidString)"))
+    let f = RecordingFixture(); defer { f.cleanup() }
+    let (identity, _) = try await f.record(3, tone: SyntheticTone(), stop: false)
+    var report = HandsFreeReport(startedAt: baseDate, platform: "watchOS", os: "o", app: "a",
+                                 atStart: .init(inputs: [], outputs: []))
+    report.recording = identity.sequenceKey
+    HandsFreeReport.keep(report, in: defaults)
+
+    // The next launch, a new process: recovery first, then the report.
+    let relaunched = RecordingStore(directory: f.store.directory)
+    _ = await relaunched.reconcile(into: f.queue, device: testDevice, client: "c")
+    let recovered = try #require(await f.queue.record(sequenceKey: identity.sequenceKey)?.recording)
+    let kept = try #require(HandsFreeReport.takeKept(from: defaults))
+    #expect(HandsFreeReport.takeKept(from: defaults) == nil)
+    let sent = await kept.orphaned(queue: f.queue, recordings: relaunched)
+    #expect(sent.faults.last?.step.hasPrefix("The app's process ended while recording (watchOS ended it") == true)
+    #expect(sent.savedSeconds == recovered.duration && (sent.savedSeconds ?? 0) > 0)
+    #expect(sent.interruption == recovered.interruption && sent.interruption != nil)
+
+    HandsFreeReport.keep(report, in: defaults)
+    HandsFreeReport.keep(nil, in: defaults)
+    #expect(HandsFreeReport.takeKept(from: defaults) == nil)
+}
+
+/// AirPods connected to the Watch but not offered as a microphone: the note says so, with what was offered.
+@Test func aConnectedHeadsetThatIsNotOfferedIsNamed() {
+    #expect(VoiceRecorder.headsetNotOffered(offered: ["MicrophoneBuiltIn \"Microphone\""], bluetoothOutputs: []) == nil)
+    let why = VoiceRecorder.headsetNotOffered(offered: ["MicrophoneBuiltIn \"Microphone\""],
+                                              bluetoothOutputs: ["BluetoothA2DPOutput \"AirPods Pro\""])
+    #expect(why?.hasPrefix("BluetoothA2DPOutput \"AirPods Pro\" connected, but no headset microphone was offered") == true)
+    #expect(why?.contains("(offered: MicrophoneBuiltIn \"Microphone\")") == true)
 }
