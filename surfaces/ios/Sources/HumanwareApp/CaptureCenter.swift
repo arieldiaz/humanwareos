@@ -56,6 +56,10 @@ public final class CaptureCenter {
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private let activity = RecordingActivity()
     @ObservationIgnored private let tones = Tones()
+    /// Listens for a press on the headset while a recording runs.
+    @ObservationIgnored private let headset = HeadsetPressWatch.system()
+    /// The press that is stopping the recording, for the notice.
+    @ObservationIgnored private var stoppingPress: HeadsetPress?
     /// The hands-free recording in progress, and what has gone wrong with it so far.
     @ObservationIgnored private var handsFree: HandsFreeReport?
     /// A hands-free recording a previous process did not finish, reported once recovered.
@@ -149,6 +153,8 @@ public final class CaptureCenter {
             throw error
         }
         notice = nil
+        stoppingPress = nil
+        headset.begin { [weak self] press in self?.pressed(press) }
         if let startedAt = recorder.startedAt { activity.update(startedAt: startedAt) }
         if var report {
             report.started(input: recorder.input, setupFallback: recorder.setupFallback, route: Self.conditions())
@@ -173,15 +179,26 @@ public final class CaptureCenter {
     public func stopRecording() async {
         if await recorder.stop() == nil {
             activity.end()
+            headset.end()
             notice = "Nothing was recorded."
         }
     }
 
+    /// A press on the headset stops the recording the way Stop does.
+    private func pressed(_ press: HeadsetPress) {
+        guard recorder.isRecording else { headset.end(); return }
+        stoppingPress = press
+        Task { await stopRecording() }
+    }
+
     private func recordingEnded(_ manifest: RecordingManifest) {
         activity.end()
+        headset.end()
         let interrupted = manifest.state != .saved
         notice = interrupted ? "Recording interrupted. What was recorded is saved on this device."
-            : recorder.stoppedForSilence ? "Saved on this device after a minute of silence" : "Saved on this device"
+            : recorder.stoppedForSilence ? "Saved on this device after a minute of silence"
+            : stoppingPress.map { "Saved on this device after \($0.notice)" } ?? "Saved on this device"
+        stoppingPress = nil
         if let report = handsFree {
             handsFree = nil
             HandsFreeReport.keep(nil)
