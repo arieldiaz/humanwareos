@@ -19,10 +19,6 @@
 		<key>KeychainGroup</key><string>$(AppIdentifierPrefix)$(HW_BUNDLE_ID)</string>
 		<key>Contexts</key><string>$(HW_CONTEXTS)</string>
 	</dict>
-	<key>INAlternativeAppNames</key>
-	<array>
-		<dict><key>INAlternativeAppName</key><string>Helm</string></dict>
-	</array>
 	<key>ITSAppUsesNonExemptEncryption</key><false/>
 	<key>LSApplicationQueriesSchemes</key><array><string>slack</string></array>
 	<key>LSRequiresIPhoneOS</key><true/>

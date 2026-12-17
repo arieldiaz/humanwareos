@@ -3,10 +3,9 @@ import AppIntents
 
 /// Offers the capture intents to the Action button, Spotlight and Siri. Every
 /// phrase uses the app's name token, which is the only way App Shortcuts name
-/// the app. Xcode's metadata extraction adds the `INAlternativeAppNames`
-/// alias (Helm) as a synonym of that token; Apple documents alternative names
-/// only for apps with an Intents extension, so whether Siri hears it is for
-/// the device check. App target only: an app has one
+/// the app, so the phrases follow the instance's `HW_APP_NAME`. The app declares
+/// no alternative names: Apple recognizes them only for apps with an Intents
+/// extension. App target only: an app has one
 /// shortcuts provider, so the widget extension does not compile this file.
 public struct CaptureShortcuts: AppShortcutsProvider {
     public static var appShortcuts: [AppShortcut] {

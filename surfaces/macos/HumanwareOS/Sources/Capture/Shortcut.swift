@@ -41,7 +41,7 @@ public struct RecordShortcut {
         public var text: String {
             switch self {
             case .needsModifier: "Use ⌘, ⌃ or ⌥ with the key."
-            case .inUse(let combo): "\(combo.title) is already a HumanwareOS shortcut."
+            case .inUse(let combo): "\(combo.title) is already a Helm shortcut."
             }
         }
     }

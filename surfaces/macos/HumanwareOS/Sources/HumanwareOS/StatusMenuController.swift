@@ -75,8 +75,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
         field.action = #selector(captureSubmitted)
 
         if let button = statusItem.button {
-            button.image = ButterflyIcon.image(pointSize: 19)
-            button.toolTip = "HumanwareOS — capture (⌥Space), tags (⌃⌥T)"
+            button.image = MenuBarIcon.image(pointSize: 16)
+            button.toolTip = "Helm — capture (⌥Space), tags (⌃⌥T)"
         }
         statusItem.menu = buildMenu()
         tags.onChange = { [weak self] in self?.updateStatusTitle() }
@@ -146,13 +146,13 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
-        let open = NSMenuItem(title: "Open HumanwareOS ↗", action: #selector(openDashboard), keyEquivalent: "")
+        let open = NSMenuItem(title: "Open Helm ↗", action: #selector(openDashboard), keyEquivalent: "")
         open.target = self
         menu.addItem(open)
         let updates = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         updates.target = self
         menu.addItem(updates)
-        let quit = NSMenuItem(title: "Quit HumanwareOS", action: #selector(quit), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "Quit Helm", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
     }
