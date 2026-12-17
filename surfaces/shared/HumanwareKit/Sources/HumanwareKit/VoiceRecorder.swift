@@ -17,12 +17,16 @@ import Observation
 /// On the Watch, which has one microphone, the recording is mono PCM: half the
 /// storage of stereo and nothing lost, since the sent file is upmixed to stereo.
 ///
-/// On the iPhone a Bluetooth or wired headset's microphone is used when one is
-/// connected (AirPods over Bluetooth HFP, in high quality where iOS offers
-/// it); otherwise the built-in microphones in stereo. The file is written at
-/// whatever rate and channel count the microphone delivers. A headset
-/// connecting or disconnecting mid-recording is a microphone change, so it
-/// ends the recording as interrupted rather than switching microphones.
+/// A Bluetooth or wired headset's microphone is used when the system offers
+/// one (AirPods over Bluetooth HFP; on the iPhone in high quality where iOS
+/// has it); otherwise the built-in microphones, in stereo on the iPhone. The
+/// iPhone asks for the headset as its input; watchOS has no call for that
+/// (`setPreferredInput` is unavailable there), so the Watch takes the headset
+/// only if watchOS routes it, and otherwise falls back and says why
+/// (`setupFallback`). The file is written at whatever rate and channel count
+/// the microphone delivers. A headset connecting or disconnecting
+/// mid-recording is a microphone change, so it ends the recording as
+/// interrupted rather than switching microphones.
 ///
 /// A recording started while the app is not in front (the recording intent)
 /// uses a session that mixes with other audio. iOS refuses a session that
@@ -259,53 +263,92 @@ public final class VoiceRecorder {
     /// Activates the audio session for recording. Returns why the headset
     /// setup was abandoned for the built-in microphones, if it was.
     private static func activateSession(mixing: Bool) throws -> String? {
-        #if os(iOS)
+        #if os(iOS) || os(watchOS)
         var fallback: String?
         do {
-            if try activateHeadset(mixing: mixing) { return nil }
+            switch try activateHeadset(mixing: mixing) {
+            case .active: return nil
+            case .absent(let why): fallback = why
+            }
         } catch {
             let error = error as NSError
-            fallback = "Headset microphone setup failed (\(error.domain) \(error.code): \(error.localizedDescription)); used the built-in microphones."
+            fallback = "Headset microphone setup failed (\(error.domain) \(error.code): \(error.localizedDescription)); used the \(builtIn)."
             try? AVAudioSession.sharedInstance().setActive(false)
         }
         try activateBuiltIn(mixing: mixing)
         return fallback
-        #elseif os(watchOS)
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .default)
-        try session.setActive(true)
-        return nil
         #else
         return nil
         #endif
     }
 
     #if os(iOS)
+    nonisolated static let builtIn = "built-in microphones"
+    #else
+    nonisolated static let builtIn = "Watch's microphone"
+    #endif
+
+    /// Why a connected Bluetooth headset is not the microphone when the audio
+    /// system offered no headset input; nil when no Bluetooth headset is
+    /// connected either. Only for the diagnostic.
+    nonisolated static func headsetNotOffered(offered: [String], bluetoothOutputs: [String]) -> String? {
+        guard !bluetoothOutputs.isEmpty else { return nil }
+        let inputs = offered.isEmpty ? "none" : offered.joined(separator: ", ")
+        return "\(bluetoothOutputs.joined(separator: ", ")) connected, but no headset microphone was offered (offered: \(inputs)); used the \(builtIn)."
+    }
+
+    #if os(iOS) || os(watchOS)
     static let headsetPorts: [AVAudioSession.Port] = [.bluetoothHFP, .headsetMic, .bluetoothLE]
+    static let bluetoothOutputs: [AVAudioSession.Port] = [.bluetoothHFP, .bluetoothA2DP, .bluetoothLE]
     /// What lets a session start with the app not in front: other apps'
     /// audio plays on, lowered while this records, instead of being silenced.
     static let mixingOptions: AVAudioSession.CategoryOptions = [.mixWithOthers, .duckOthers]
 
+    private enum HeadsetSetup {
+        case active
+        /// Nothing was activated: no headset microphone is offered, with why if a headset seems to be there.
+        case absent(String?)
+    }
+
     /// Records from a connected Bluetooth or wired headset: play-and-record,
-    /// so Bluetooth HFP inputs are offered, with Bluetooth high-quality
-    /// recording where iOS has it (it falls back to HFP when the headset
-    /// cannot). Returns false, having activated nothing, when no headset
-    /// microphone is connected.
-    private static func activateHeadset(mixing: Bool) throws -> Bool {
+    /// so Bluetooth HFP inputs are offered (watchOS from 11), with Bluetooth
+    /// high-quality recording where iOS has it (it falls back to HFP when the
+    /// headset cannot). The iPhone asks for the headset as its input; watchOS
+    /// cannot be asked, so there the route decides. Throws when the headset is
+    /// offered but not routed as the input.
+    private static func activateHeadset(mixing: Bool) throws -> HeadsetSetup {
         let session = AVAudioSession.sharedInstance()
+        #if os(iOS)
         var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
         if #available(iOS 26.0, *) { options.insert(.bluetoothHighQualityRecording) }
+        #else
+        guard #available(watchOS 11.0, *) else { return .absent(nil) }
+        var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
+        #endif
         if mixing { options.formUnion(mixingOptions) }
         try session.setCategory(.playAndRecord, mode: .default, options: options)
-        guard let headset = session.availableInputs?.first(where: { headsetPorts.contains($0.portType) }) else { return false }
+        let offered = session.availableInputs ?? []
+        guard let headset = offered.first(where: { headsetPorts.contains($0.portType) }) else {
+            #if os(watchOS)
+            let bluetooth = session.currentRoute.outputs.filter { bluetoothOutputs.contains($0.portType) }.map(\.diagnostic)
+            return .absent(headsetNotOffered(offered: offered.map(\.diagnostic), bluetoothOutputs: bluetooth))
+            #else
+            return .absent(nil)
+            #endif
+        }
+        #if os(iOS)
         try session.setPreferredInput(headset)
+        #endif
         // Apple suggests this with high-quality recording, so a ringtone does not interrupt it.
         try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
         try session.setActive(true)
         guard session.currentRoute.inputs.contains(where: { $0.uid == headset.uid }) else {
-            throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "iOS did not route \(headset.portName) as the input"])
+            let routed = session.currentRoute.inputs.map(\.diagnostic).joined(separator: ", ")
+            throw CocoaError(.featureUnsupported, userInfo: [
+                NSLocalizedDescriptionKey: "the system did not route \(headset.diagnostic) as the input (routed: \(routed.isEmpty ? "none" : routed))",
+            ])
         }
-        return true
+        return .active
     }
 
     /// The built-in microphones: record-only, exactly as before headsets were
@@ -317,9 +360,13 @@ public final class VoiceRecorder {
         } else {
             try session.setCategory(.record, mode: .default)
         }
+        #if os(iOS)
         try? session.setPreferredSampleRate(44_100)
+        #endif
         try session.setActive(true)
+        #if os(iOS)
         preferStereo(session)
+        #endif
     }
     #endif
 
@@ -348,8 +395,6 @@ public final class VoiceRecorder {
     private static func deactivateSession() {
         #if os(iOS) || os(watchOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        #endif
-        #if os(iOS)
         try? AVAudioSession.sharedInstance().setPrefersNoInterruptionsFromSystemAlerts(false)
         #endif
     }

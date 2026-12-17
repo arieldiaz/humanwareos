@@ -1,3 +1,4 @@
+import AVFAudio
 import Foundation
 
 /// The three sounds that tell the owner what a recording did without looking:
@@ -41,12 +42,13 @@ public enum CueTone: String, CaseIterable, Sendable {
     }
 }
 
-/// What a hands-free recording (started by Siri, Shortcuts, the Action button
-/// or a control) leaves behind when something goes wrong: one plain-text note
+/// What a hands-free recording (on the iPhone started by Siri, Shortcuts, the
+/// Action button or a control; on the Watch by Siri, the Action button or the
+/// complication) leaves behind when something goes wrong: one plain-text note
 /// queued as a capture marked `diagnostic`, so the failure names itself in the
 /// inbox. It holds no audio, no transcript and no place. It is kept while the
-/// recording runs, so a process that iOS ends mid-recording is reported at
-/// the next launch.
+/// recording runs (`keep`), so a process that the system ends mid-recording
+/// is reported at the next launch.
 public struct HandsFreeReport: Codable, Sendable, Equatable {
     public struct Fault: Codable, Sendable, Equatable {
         public var step: String
@@ -70,20 +72,21 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
         }
     }
 
-    /// The conditions at one moment: the start, or when the fault was seen.
+    /// The conditions at one moment: the start, while recording, or when the fault was seen.
     public struct Conditions: Codable, Sendable, Equatable {
         /// Port type and name of each input and output, such as `BluetoothHFP "AirPods Pro"`.
         public var inputs: [String]
         public var outputs: [String]
-        /// False while the device is locked (data protection).
-        public var protectedDataAvailable: Bool
-        public var liveActivitiesEnabled: Bool
+        /// False while the device is locked (data protection); nil where the system does not say (the Watch).
+        public var protectedDataAvailable: Bool?
+        /// Nil on the Watch, which has no Live Activities.
+        public var liveActivitiesEnabled: Bool?
         /// Where the app was: `active` (in front), `inactive` or `background`.
         public var app: String?
         /// Whether another app was playing audio.
         public var otherAudio: Bool?
 
-        public init(inputs: [String], outputs: [String], protectedDataAvailable: Bool, liveActivitiesEnabled: Bool,
+        public init(inputs: [String], outputs: [String], protectedDataAvailable: Bool? = nil, liveActivitiesEnabled: Bool? = nil,
                     app: String? = nil, otherAudio: Bool? = nil) {
             self.inputs = inputs
             self.outputs = outputs
@@ -97,10 +100,14 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
     public var startedAt: Date
     /// The recording's sequence key, when one was created.
     public var recording: String?
+    /// `iOS` or `watchOS`; nil in a report an earlier build kept, which was the iPhone's.
+    public var platform: String?
     public var os: String
     /// The app's version and build, as in the capture's `client`.
     public var app: String
     public var atStart: Conditions
+    /// The route once the microphone runs: which input it records and where the tones play.
+    public var whileRecording: Conditions?
     /// How long the app's process had run at the start: a fraction of a
     /// second means this start launched it.
     public var processAge: Double?
@@ -115,8 +122,9 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
     public var savedSeconds: Double?
     public var interruption: String?
 
-    public init(startedAt: Date, os: String, app: String, atStart: Conditions) {
+    public init(startedAt: Date, platform: String = "iOS", os: String, app: String, atStart: Conditions) {
         self.startedAt = startedAt
+        self.platform = platform
         self.os = os
         self.app = app
         self.atStart = atStart
@@ -126,12 +134,16 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
     public func text(now: Conditions?) -> String {
         func yes(_ value: Bool) -> String { value ? "yes" : "no" }
         func list(_ ports: [String]) -> String { ports.isEmpty ? "none" : ports.joined(separator: ", ") }
+        // Appended one at a time: as one sum of optional arrays the compiler gives up type-checking it.
         func conditions(_ c: Conditions) -> [String] {
-            ["input: \(list(c.inputs))", "output: \(list(c.outputs))",
-             "protected data available: \(yes(c.protectedDataAvailable))\(c.protectedDataAvailable ? "" : " (device locked)")",
-             "Live Activities enabled: \(yes(c.liveActivitiesEnabled))"]
-                + (c.app.map { ["app: \($0)"] } ?? [])
-                + (c.otherAudio.map { ["other audio playing: \(yes($0))"] } ?? [])
+            var lines: [String] = ["input: \(list(c.inputs))", "output: \(list(c.outputs))"]
+            if let available = c.protectedDataAvailable {
+                lines.append("protected data available: \(yes(available))" + (available ? "" : " (device locked)"))
+            }
+            if let enabled = c.liveActivitiesEnabled { lines.append("Live Activities enabled: \(yes(enabled))") }
+            if let app = c.app { lines.append("app: \(app)") }
+            if let playing = c.otherAudio { lines.append("other audio playing: \(yes(playing))") }
+            return lines
         }
         var lines = ["Hands-free recording diagnostic"]
         for (n, fault) in faults.enumerated() {
@@ -143,11 +155,12 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
             }
         }
         lines.append("Started: \(startedAt.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))")
-        lines.append("iOS: \(os)")
+        lines.append("\(platform ?? "iOS"): \(os)")
         lines.append("App: \(app)")
         if let processAge { lines.append("App process age at start: " + String(format: "%.1f s", processAge)) }
         if let session { lines.append("Audio session: \(session)") }
         lines += conditions(atStart).map { "At start, " + $0 }
+        if let whileRecording { lines += conditions(whileRecording).map { "While recording, " + $0 } }
         if let now { lines += conditions(now).map { "At report, " + $0 } }
         lines.append("Microphone: \(microphone ?? "none")")
         if let setupFallback { lines.append("Microphone setup: \(setupFallback)") }
@@ -166,3 +179,96 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
         return text.isEmpty ? "Recording didn't start." : text + "."
     }
 }
+
+// The steps of one hands-free recording, the same on the iPhone and the Watch.
+extension HandsFreeReport {
+    /// The recorder could not start: the note is sent at once.
+    public mutating func failedToStart(_ error: any Error, setupFallback: String?) {
+        faults.append(.init(step: "Starting the recorder", error: error))
+        self.setupFallback = setupFallback
+        recording = nil
+    }
+
+    /// The recorder runs. A headset that was there but not used is a fault:
+    /// the recording goes on from the built-in microphone, and the note says why.
+    public mutating func started(input: AudioInput?, setupFallback: String?, route: Conditions?) {
+        microphone = input?.diagnostic
+        whileRecording = route
+        self.setupFallback = setupFallback
+        if setupFallback != nil {
+            faults.append(.init(step: "Recording from the headset microphone (the built-in microphone was used; see Microphone setup)"))
+        }
+    }
+
+    /// The report to send once its recording has ended, or nil when nothing went wrong.
+    public func ended(_ manifest: RecordingManifest, endDetail: String?) -> HandsFreeReport? {
+        var report = self
+        if manifest.state != .saved {
+            report.faults.append(.init(step: "Recording ended interrupted", message: manifest.interruption))
+        }
+        guard !report.faults.isEmpty else { return nil }
+        report.savedSeconds = manifest.duration
+        report.interruption = manifest.interruption
+        report.endDetail = endDetail
+        return report
+    }
+
+    /// A report kept by a process that ended mid-recording, completed with
+    /// what recovery saved. Run after recovery at the next launch.
+    public func orphaned(queue: CaptureQueue?, recordings: RecordingStore) async -> HandsFreeReport {
+        var report = self
+        report.faults.append(.init(step: "The app's process ended while recording (\(platform ?? "iOS") ended it or it crashed); recovered at the next launch"))
+        if let key = report.recording {
+            if let item = await queue?.record(sequenceKey: key) {
+                report.savedSeconds = item.recording?.duration
+                report.interruption = item.recording?.interruption
+            } else if let manifest = await recordings.list().first(where: { $0.identity.sequenceKey == key }) {
+                report.savedSeconds = manifest.duration
+                report.interruption = manifest.interruption
+            }
+        }
+        return report
+    }
+
+    static let keptKey = "HandsFreeRecordingInProgress"
+
+    /// Keeps the running recording's report in the app's defaults, or removes it (nil).
+    public static func keep(_ report: HandsFreeReport?, in defaults: UserDefaults = .standard) {
+        if let report, let data = try? JSONEncoder().encode(report) {
+            defaults.set(data, forKey: keptKey)
+        } else {
+            defaults.removeObject(forKey: keptKey)
+        }
+    }
+
+    /// Reads and removes the kept report, so it is reported at most once.
+    public static func takeKept(from defaults: UserDefaults = .standard) -> HandsFreeReport? {
+        defer { defaults.removeObject(forKey: keptKey) }
+        return defaults.data(forKey: keptKey).flatMap { try? JSONDecoder().decode(HandsFreeReport.self, from: $0) }
+    }
+}
+
+extension AudioInput {
+    /// For a diagnostic: `BluetoothHFP "AirPods Pro", 16000 Hz, 1 channel`.
+    public var diagnostic: String {
+        "\(portType ?? "?") \"\(name ?? "?")\", \(Int(sampleRate)) Hz, \(channels) channel\(channels == 1 ? "" : "s")"
+    }
+}
+
+#if os(iOS) || os(watchOS)
+extension AVAudioSessionPortDescription {
+    /// For a diagnostic: `BluetoothHFP "AirPods Pro"`.
+    public var diagnostic: String { "\(portType.rawValue) \"\(portName)\"" }
+}
+
+extension HandsFreeReport.Conditions {
+    /// The audio route and other audio now, with what only the caller's platform knows.
+    @MainActor
+    public static func now(app: String, protectedDataAvailable: Bool? = nil, liveActivitiesEnabled: Bool? = nil) -> Self {
+        let session = AVAudioSession.sharedInstance(), route = session.currentRoute
+        return .init(inputs: route.inputs.map(\.diagnostic), outputs: route.outputs.map(\.diagnostic),
+                     protectedDataAvailable: protectedDataAvailable, liveActivitiesEnabled: liveActivitiesEnabled,
+                     app: app, otherAudio: session.isOtherAudioPlaying)
+    }
+}
+#endif

@@ -92,6 +92,7 @@ struct RecordingRowView: View {
             if let duration = row.duration {
                 Text(Duration.seconds(duration), format: .time(pattern: .minuteSecond)).monospacedDigit()
             }
+            if let microphone = row.microphone { Text(microphone).font(.caption2).foregroundStyle(.secondary) }
             Text(row.state.label).font(.caption2).foregroundStyle(color)
             if let interruption = row.interruption { Text("Interrupted: \(interruption)").font(.caption2).foregroundStyle(.orange) }
         }
