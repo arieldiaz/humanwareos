@@ -93,6 +93,13 @@ public struct CaptureIntentError: Error, CustomLocalizedStringResourceConvertibl
 public struct StartCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
     public static let title: LocalizedStringResource = "Start Capture"
     public static let description = IntentDescription("Records a voice note for your inbox. Stop it from the Lock Screen or the app.")
+    /// Stated, not left to the default, which is the same value: the build's
+    /// intent metadata records whether an intent states its policy
+    /// (`isAuthPolExplicit`), and a start from a pocket must never wait for an
+    /// unlock. Nothing else here may ask for one either: no foreground mode,
+    /// and it never opens the app. `check-intent-metadata.py` fails a build
+    /// where any of that changes.
+    public static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     public init() {}
 
@@ -113,6 +120,9 @@ public struct StartCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
 public struct StopCaptureIntent: LiveActivityIntent {
     public static let title: LocalizedStringResource = "Stop Capture"
     public static let description = IntentDescription("Stops the voice note and saves it on this device, then sends it.")
+    /// Stated for the same reason as the start's: "Stop … log" comes from the
+    /// same pocket.
+    public static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     public init() {}
 
