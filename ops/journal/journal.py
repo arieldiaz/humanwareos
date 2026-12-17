@@ -81,6 +81,15 @@ def voice_captures(database, start, end, zone):
     return spoken, other
 
 
+def connect_app(folder):
+    """The outside app that held a conversation an app wrote into the data plane, or None for any other session."""
+    try:
+        record = json.loads((folder / "session.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return record.get("source") if isinstance(record, dict) and record.get("origin") == "connect" else None
+
+
 def conversations(data_root, start, end, zone):
     """Owner turns and delivered replies from that day, per conversation, from the session records."""
     local = zoneinfo.ZoneInfo(zone)
@@ -88,9 +97,10 @@ def conversations(data_root, start, end, zone):
     months |= {((year, month - 1) if month > 1 else (year - 1, 12)) for year, month in set(months)}  # a long thread is filed under its start month
     found = []
     for year, month in sorted(months):
-        for folder in sorted((pathlib.Path(data_root) / "evidence" / "sessions" / f"{year:04d}" / f"{month:02d}").glob("slack-*")):
+        for folder in sorted((pathlib.Path(data_root) / "evidence" / "sessions" / f"{year:04d}" / f"{month:02d}").glob("*")):
+            app = connect_app(folder)
             transcript = folder / "transcript.jsonl"
-            if not transcript.exists():
+            if not (folder.name.startswith("slack-") or app) or not transcript.exists():
                 continue
             turns, pending_reply, heard = [], None, set()
             for line in transcript.read_text(errors="replace").splitlines():
@@ -117,11 +127,11 @@ def conversations(data_root, start, end, zone):
                         turns.append({"who": "owner", "at": stamp, "text": body, "clipped": clipped})
                 elif text not in SILENT:  # keep only the last thing said before the owner next spoke
                     body, clipped = clip(text)
-                    pending_reply = {"who": message.get("agent") or "agent", "at": stamp, "text": body, "clipped": clipped}
+                    pending_reply = {"who": message.get("agent") or app or "agent", "at": stamp, "text": body, "clipped": clipped}
             if pending_reply:
                 turns.append(pending_reply)
             if any(turn["who"] == "owner" for turn in turns):
-                found.append({"id": f"session:{folder.name}", "record": str(folder.relative_to(data_root)), "turns": turns})
+                found.append({"id": f"session:{folder.name}", "record": str(folder.relative_to(data_root)), **({"app": app} if app else {}), "turns": turns})
     return found
 
 
