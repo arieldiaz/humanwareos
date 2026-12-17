@@ -1,6 +1,6 @@
 # HumanwareOS menu bar app
 
-A menu bar accessory for capture, tags, automatic time tracking and the open-thread list. Build it with `build-app.sh` (`debug` or `release`; ad-hoc signed unless the release helper supplies a Developer ID identity), test it with `surfaces/shared/swift-test.sh surfaces/macos/HumanwareOS`.
+A menu bar accessory for capture, tags, automatic time tracking and the open-thread list. Build it with `build-app.sh` (`debug` or `release`, then an optional icon source PNG with the macOS icon shape, a rounded square on a transparent 1,024-pixel canvas, which replaces the `AppIcon.icns` kept here; ad-hoc signed unless the release helper supplies a Developer ID identity), test it with `surfaces/shared/swift-test.sh surfaces/macos/HumanwareOS`.
 
 ## Capture
 
@@ -11,5 +11,7 @@ A menu bar accessory for capture, tags, automatic time tracking and the open-thr
 The Mac has its own Cloudflare Access service token, created by hand and named for it (`mac`). Open `/enroll/` on the private domain, enter the token's Client ID and secret, copy the code text, and paste it in Settings. The Mac build is generic, so it sends to the capture host the code names and shows that host in Settings; the code is kept in the login keychain on this Mac only. Removing it in Settings forgets it locally; revoking it is deleting the token in Cloudflare.
 
 ## Settings
+
+The app shows its name as Helm (`CFBundleDisplayName`), while the bundle stays `HumanwareOS.app` with executable `HumanwareOS` and identifier `com.humanwareos.menubar`: Sparkle installs an update over the installed copy at its existing path, so a new file name would not reach an installed Mac, and a new identifier would be a different app to the system. The menu bar glyph is the system sailboat symbol, because the app icon is opaque.
 
 Settings holds the enrollment and the Record Audio Note shortcut, unset until recorded; ⌥Space and ⌃⌥T are refused because the app uses them.

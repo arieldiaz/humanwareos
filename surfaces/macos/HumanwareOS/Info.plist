@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>HumanwareOS</string>
+	<string>Helm</string>
 	<key>CFBundleExecutable</key>
 	<string>HumanwareOS</string>
 	<key>CFBundleIconFile</key>
@@ -11,7 +11,7 @@
 	<key>CFBundleIdentifier</key>
 	<string>com.humanwareos.menubar</string>
 	<key>CFBundleName</key>
-	<string>HumanwareOS</string>
+	<string>Helm</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -28,9 +28,9 @@
 		<true/>
 	</dict>
 	<key>NSHumanReadableCopyright</key>
-	<string>HumanwareOS</string>
+	<string>Helm</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>HumanwareOS records audio only while you record an audio note.</string>
+	<string>Helm records audio only while you record an audio note.</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>

@@ -191,7 +191,7 @@ final class CaptureField: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
         do {
             try await capture.startRecording()
         } catch VoiceRecorder.Failure.microphoneDenied {
-            return showStatus("Allow HumanwareOS in System Settings › Privacy & Security › Microphone.", activate: true)
+            return showStatus("Allow Helm in System Settings › Privacy & Security › Microphone.", activate: true)
         } catch {
             return showStatus(error.localizedDescription, activate: true)
         }
@@ -293,7 +293,7 @@ final class CaptureField: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
 
     @objc private func importFile() {
         let picker = NSOpenPanel()
-        picker.title = "Import to HumanwareOS"
+        picker.title = "Import to Helm"
         picker.prompt = "Import"
         picker.allowsMultipleSelection = false
         picker.canChooseDirectories = false

@@ -28,7 +28,7 @@ final class SettingsWindow: NSWindowController {
         self.applyShortcut = applyShortcut
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 300),
                               styleMask: [.titled, .closable], backing: .buffered, defer: true)
-        window.title = "HumanwareOS Settings"
+        window.title = "Helm Settings"
         window.isReleasedWhenClosed = false
         super.init(window: window)
 

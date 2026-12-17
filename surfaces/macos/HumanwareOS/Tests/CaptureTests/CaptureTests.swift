@@ -215,7 +215,7 @@ private final class Harness {
         try shortcut.set(KeyCombo(keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(shiftKey), key: "R"))
     }
     #expect(shortcut.current == record, "a refused combination changes nothing")
-    #expect(RecordShortcut.Problem.inUse(.capture).text == "⌥Space is already a HumanwareOS shortcut.")
+    #expect(RecordShortcut.Problem.inUse(.capture).text == "⌥Space is already a Helm shortcut.")
 
     try shortcut.set(nil)
     #expect(RecordShortcut(defaults: defaults).current == nil)
