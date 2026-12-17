@@ -35,6 +35,21 @@ public enum CaptureAction: String, CaseIterable, Sendable, AppEnum {
     }
 }
 
+extension CaptureAction {
+    static let linkScheme = "humanware-capture"
+
+    /// The address a tile of the Home Screen widget opens the app with. iOS
+    /// hands a widget's link only to the widget's own app, so the scheme is
+    /// not registered and no other app can open the app this way.
+    public var link: URL { URL(string: "\(Self.linkScheme)://\(rawValue)") ?? URL(fileURLWithPath: "/") }
+
+    /// The action a widget tile's link names, or nil for any other address.
+    public init?(link: URL) {
+        guard link.scheme == Self.linkScheme, let name = link.host() else { return nil }
+        self.init(rawValue: name)
+    }
+}
+
 /// What the intents drive: the app's `CaptureCenter`, registered at launch.
 @MainActor public protocol CaptureControlling: AnyObject {
     /// Starts recording without the app on screen. Throws a one-sentence
