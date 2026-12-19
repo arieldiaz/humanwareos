@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# verify-agents: prove the per-project isolation and integration health of
+# verify-agents: prove the system/agents isolation and integration health of
 # the read-only service tokens in ~/.config/humanwareos/doppler.env.
 #
-# Per token: it must read its OWN project, and must FAIL to read every
-# other project (a Doppler service token is scoped to one project+config —
-# this failure IS the per-agent isolation guarantee, so it gets verified,
-# not assumed). Per agent: one harmless authenticated call per service
-# (Slack auth.test, Notion users/me), skipped when the key isn't set.
+# Per token: it must read its OWN project, and must FAIL to read the other
+# (a Doppler service token is scoped to one project+config — this failure IS
+# the isolation guarantee, so it gets verified, not assumed). Per agent: one
+# harmless authenticated call per service (Slack auth.test, Notion users/me)
+# with the agent's prefixed keys from the agents project, skipped when the
+# key isn't set.
 # Prints PASS/FAIL/SKIP per check. Never prints secret values.
 #
 # Run after any token or project change. It must always pass.
@@ -31,8 +32,7 @@ if [ ! -f "$MANIFEST" ] || ! command -v jq >/dev/null 2>&1; then
 fi
 
 AGENTS="$(jq -r '.agents[]' "$MANIFEST")"
-token_var() { printf 'DOPPLER_TOKEN_%s' "$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; }
-agent_projects() { local a; for a in $AGENTS; do [ "$a" = "${1:-}" ] || printf '%s-%s\n' "$PREFIX" "$a"; done; }
+key_prefix() { printf '%s_' "$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; }
 
 dtok() { grep "^$1=" "$DOPPLER_ENV_FILE" | cut -d= -f2-; }
 
@@ -64,9 +64,9 @@ check_scoping() {
 }
 
 check_slack() {
-  local agent="$1" token="$2" ok
+  local agent="$1" token="$2" key="$3" ok
   if [ -z "$token" ]; then
-    echo "SKIP  $agent slack    (no SLACK_BOT_TOKEN in this project)"
+    echo "SKIP  $agent slack    (no $key in the agents project)"
     return 0
   fi
   ok=$(curl -s https://slack.com/api/auth.test -H "Authorization: Bearer $token" | jq -r '.ok')
@@ -79,9 +79,9 @@ check_slack() {
 }
 
 check_notion() {
-  local agent="$1" token="$2" obj
+  local agent="$1" token="$2" key="$3" obj
   if [ -z "$token" ]; then
-    echo "SKIP  $agent notion   (no per-agent NOTION_TOKEN — shared token or none)"
+    echo "SKIP  $agent notion   (no $key — shared token or none)"
     return 0
   fi
   obj=$(curl -s https://api.notion.com/v1/users/me \
@@ -95,26 +95,16 @@ check_notion() {
 }
 
 verify_agent() {
-  local agent="$1" var="$2"
-  shift 2
-  local token slack_token notion_token
+  local agent="$1" token="$2" prefix slack_token notion_token
+  prefix="$(key_prefix "$agent")"
 
-  token="$(dtok "$var")"
-  if [ -z "$token" ]; then
-    echo "FAIL  $agent identity ($var not in $DOPPLER_ENV_FILE)"
-    FAILURES=$((FAILURES + 1))
-    return
-  fi
-
-  check_scoping "$agent" "$token" "$@"
-
-  slack_token="$(dp "$token" secrets get SLACK_BOT_TOKEN --plain 2>/dev/null)" || slack_token=""
-  notion_token="$(dp "$token" secrets get NOTION_TOKEN --plain 2>/dev/null)" || notion_token=""
+  slack_token="$(dp "$token" secrets get "${prefix}SLACK_BOT_TOKEN" --plain 2>/dev/null)" || slack_token=""
+  notion_token="$(dp "$token" secrets get "${prefix}NOTION_TOKEN" --plain 2>/dev/null)" || notion_token=""
   case "$slack_token" in TODO-*) slack_token="" ;; esac
   case "$notion_token" in TODO-*) notion_token="" ;; esac
 
-  check_slack "$agent" "$slack_token" || FAILURES=$((FAILURES + 1))
-  check_notion "$agent" "$notion_token" || FAILURES=$((FAILURES + 1))
+  check_slack "$agent" "$slack_token" "${prefix}SLACK_BOT_TOKEN" || FAILURES=$((FAILURES + 1))
+  check_notion "$agent" "$notion_token" "${prefix}NOTION_TOKEN" || FAILURES=$((FAILURES + 1))
 }
 
 app_token() {
@@ -124,14 +114,15 @@ app_token() {
   if [ -z "$token" ]; then
     echo "FAIL  $label identity ($var not in $DOPPLER_ENV_FILE)"
     FAILURES=$((FAILURES + 1))
-    return
+    return 1
   fi
   check_scoping "$label" "$token" "$@"
 }
 
-app_token core DOPPLER_TOKEN_CORE $(agent_projects)
-app_token agents DOPPLER_TOKEN_AGENTS $(agent_projects)
-for agent in $AGENTS; do verify_agent "$agent" "$(token_var "$agent")" $(agent_projects "$agent"); done
+app_token system DOPPLER_TOKEN_SYSTEM "$PREFIX-agents"
+if app_token agents DOPPLER_TOKEN_AGENTS "$PREFIX-system"; then
+  for agent in $AGENTS; do verify_agent "$agent" "$(dtok DOPPLER_TOKEN_AGENTS)"; done
+fi
 
 echo
 if [ "$FAILURES" -eq 0 ]; then

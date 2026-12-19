@@ -300,7 +300,7 @@ def doppler_store_user_token(user_id: str, token: str) -> str | None:
     """Persist a user token to Doppler; value goes over stdin, never argv/disk.
 
     Returns None on success, else the error text. Uses the host's personal
-    Doppler CLI login (the per-agent service tokens are read-only), so the
+    Doppler CLI login (the service tokens are read-only), so the
     subprocess env must not carry a DOPPLER_TOKEN override.
     """
     if not (DOPPLER_PROJECT and DOPPLER_CONFIG):
