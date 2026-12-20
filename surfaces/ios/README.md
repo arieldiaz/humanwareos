@@ -149,7 +149,11 @@ With an API key, Xcode's automatic signing created the certificates and profiles
 4. Create the App Store Connect app record for `<bundle id>`, platform iOS. The Watch app needs none.
 5. Create an internal TestFlight group with access to all builds and add the testers.
 
-Apple's registry refuses any App ID ending in `.watchkitapp.complication`, which is why the complication's identifier ends in `.widgets`. The app icons are not in source control; the build script generates the iPhone and Watch icons from the instance's source image (`AppIcon-source.png` beside the instance's config unless a path is given as the second argument, else the framework's), so a simulator build shows the missing-icon warnings.
+Apple's registry refuses any App ID ending in `.watchkitapp.complication`, which is why the complication's identifier ends in `.widgets`.
+
+## App icon
+
+An instance has one icon picture: `AppIcon-source.png`, an opaque square, beside its xcconfig. No app's icon is in source control; every build derives it from that file, so replacing it changes the iPhone, the Watch and the Mac app together. `install-app-icon.sh <instance xcconfig> [icon source PNG]` writes the iPhone and Watch icons and `build-testflight.sh` runs it first; the Mac app's build shapes the same file for macOS (see [the Mac app](../macos/HumanwareOS/README.md)). Both print the path they used. A build that ships (TestFlight, a Mac release) fails when there is no icon and has no default picture; the simulator build installs no icon, so it shows the missing-icon warnings.
 
 ## Device checklist
 

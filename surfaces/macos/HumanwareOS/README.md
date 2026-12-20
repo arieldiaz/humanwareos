@@ -1,6 +1,6 @@
 # HumanwareOS menu bar app
 
-A menu bar accessory for capture, tags, automatic time tracking and the open-thread list. Build it with `build-app.sh` (`debug` or `release`, then an optional icon source PNG with the macOS icon shape, a rounded square on a transparent 1,024-pixel canvas, which replaces the `AppIcon.icns` kept here; ad-hoc signed unless the release helper supplies a Developer ID identity), test it with `surfaces/shared/swift-test.sh surfaces/macos/HumanwareOS`.
+A menu bar accessory for capture, tags, automatic time tracking and the open-thread list. Build it with `build-app.sh` (`debug` or `release`, then the icon source PNG, the instance's one icon picture; `macos-icon.swift` shapes it into the macOS rounded square, and a `release` build without one fails, while a `debug` build without one uses the default `AppIcon-source.png` kept here; ad-hoc signed unless the release helper supplies a Developer ID identity; [App icon](../../ios/README.md#app-icon)). A release is `release-update.sh <version> <build> <icon source PNG>`, test it with `surfaces/shared/swift-test.sh surfaces/macos/HumanwareOS`.
 
 ## Capture
 
