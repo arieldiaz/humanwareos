@@ -321,3 +321,32 @@ final class OfflineEngine: @unchecked Sendable {
         }
     }
 }
+
+@Suite struct AbandonedStartTests {
+    /// A start tried again begins a recording for each try. One that failed
+    /// before it ran leaves nothing: no manifest, no audio, nothing for the
+    /// queue, and the same recording can begin again at the next try. `finish`
+    /// would keep audio that had been written; `abandon` does not.
+    @Test func anAbandonedTryLeavesNoRecordingBehind() async throws {
+        let f = RecordingFixture(); defer { f.cleanup() }
+        let identity = CaptureIdentity(capturedAt: baseDate, device: testDevice, client: "c", context: nil)
+        for _ in 0..<2 {
+            let file = try await f.store.begin(identity, sampleRate: 16_000, channels: 1)
+            var feed = MicrophoneFeed(rate: 16_000, channels: 1)
+            file.append(feed.next(.speech, count: 2000))
+            try await f.store.abandon(identity.id, file: file)
+            #expect(f.recordingFiles().isEmpty)
+            #expect(await f.store.list().isEmpty)
+            #expect(await f.reconcile().isEmpty)
+            #expect(try await f.queue.pending().isEmpty)
+        }
+        // The next try's recording is an ordinary one.
+        let file = try await f.store.begin(identity, sampleRate: 16_000, channels: 1)
+        try await f.store.markRecording(identity.id)
+        var feed = MicrophoneFeed(rate: 16_000, channels: 1)
+        for _ in 0..<8 { file.append(feed.next(.speech, count: 2000)) }
+        let saved = try #require(try await f.store.finish(identity.id, file: file))
+        #expect(saved.state == .saved && saved.duration == 1)
+        #expect(await f.store.list().count == 1)
+    }
+}

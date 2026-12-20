@@ -35,6 +35,8 @@ import Observation
 /// session has been refused there too (`cannotStartPlaying`, 561015905) when
 /// Siri ran the start, so that start tries again for as long as its caller
 /// allows (`retryAfter`) and keeps every try for the diagnostic (`sessionTries`).
+/// A recorder that fails on a session that did activate (`audioFailed`) is
+/// tried again the same way, with every abandoned try cleaned up completely.
 ///
 /// Asking Siri to stop interrupts the recording before the stop arrives,
 /// because Siri takes the microphone to listen. With `stopGrace` set, a
@@ -83,8 +85,16 @@ public final class VoiceRecorder {
     public private(set) var endDetail: String?
     /// Every try at the audio session in the last start, for diagnostics.
     public private(set) var sessionTries: [SessionTry] = []
-    /// Whether the last start failed because the audio session was refused.
-    public private(set) var sessionRefused = false
+    /// Whether the last start failed in the audio system, so that a later try
+    /// might get past it: the session was refused, or it activated and the
+    /// recorder could not start on it. False for a refusal that is not the
+    /// audio system's (the microphone denied, storage locked or full).
+    public private(set) var audioFailed = false
+    /// Whether a headset was offered but the system did not route it as the
+    /// input, in this start or one it continues (`skippingHeadset`). Tries after
+    /// that go straight to the built-in microphones. A session the audio
+    /// system refused does not set it.
+    public private(set) var headsetNotRouted = false
     /// How long a recording the audio system interrupted waits for Stop
     /// before it ends as interrupted. Zero, the default, does not wait.
     @ObservationIgnored public var stopGrace: Duration = .zero
@@ -116,15 +126,18 @@ public final class VoiceRecorder {
     /// `mixing` is for a start while the app is not in front: the session
     /// plays alongside other apps' audio, lowered, instead of silencing it.
     /// Only the iPhone's session uses it. `retryAfter` is how long to wait
-    /// before each further try when the audio system refuses the session;
-    /// empty, the default, is one try. `since` is when the start was asked
-    /// for, which `sessionTries` are timed from.
+    /// before each further try when the audio system refuses the session or
+    /// the recorder fails on one that activated; empty, the default, is one
+    /// try. `since` is when the start was asked for, which `sessionTries` are
+    /// timed from. `skippingHeadset` continues a start whose headset was not
+    /// routed (`headsetNotRouted`).
     public func start(_ identity: CaptureIdentity, mixing: Bool = false, retryAfter: [Duration] = [],
-                      since: Date = Date()) async throws {
+                      since: Date = Date(), skippingHeadset: Bool = false) async throws {
         guard current == nil, engine == nil else { return }
         startError = nil
         sessionTries = []
-        sessionRefused = false
+        audioFailed = false
+        headsetNotRouted = skippingHeadset
         do {
             try await begin(identity, mixing: mixing, retryAfter: retryAfter, since: since)
         } catch {
@@ -139,21 +152,44 @@ public final class VoiceRecorder {
         do { try await store.checkWritable() } catch { startError = error; throw Failure.storageLocked }
         guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
         if let free = store.freeBytes(), free < RecordingStore.minimumFreeToStart { throw Failure.lowStorage }
+        let running: Running
         do {
-            setupFallback = try await Self.retrying(after: retryAfter) {
-                try Self.activateSession(mixing: mixing) { setup, error in
-                    self.sessionTries.append(SessionTry(after: Date().timeIntervalSince(since), setup: setup, error: error))
-                }
+            running = try await Self.retrying(after: retryAfter, if: { !($0 is Final) }) {
+                try await self.attempt(identity, mixing: mixing, since: since)
             }
+        } catch let final as Final {
+            throw final.error
         } catch {
             startError = error
-            sessionRefused = true
-            throw Failure.couldNotStart(error.localizedDescription)
+            audioFailed = true
+            throw error as? Failure ?? Failure.couldNotStart(error.localizedDescription)
         }
+        run(identity, engine: running.engine, file: running.file, input: running.input, silence: running.silence)
+    }
+
+    /// An error no later try can get past: the start ends with it.
+    private struct Final: Error { let error: any Error }
+
+    private struct Running {
+        let engine: AVAudioEngine
+        let file: RecordingFile
+        let input: AudioInput
+        let silence: SilenceWatch?
+    }
+
+    /// One try: the audio session, then the recorder on it. A try that fails
+    /// leaves nothing behind: the tap is removed, the engine stopped, the
+    /// session deactivated, and the recording it began removed (`abandon`), so
+    /// no empty or interrupted recording reaches the queue for it. A
+    /// recorder failure is timed among `sessionTries` like a session try.
+    private func attempt(_ identity: CaptureIdentity, mixing: Bool, since: Date) async throws -> Running {
+        setupFallback = try activateSession(mixing: mixing, since: since)
         let engine = AVAudioEngine()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
+            sessionTries.append(SessionTry(after: Date().timeIntervalSince(since), setup: "recorder",
+                                           failure: "no usable input format (\(Int(format.sampleRate)) Hz, \(format.channelCount) channels)"))
             Self.deactivateSession()
             throw Failure.couldNotStart("No microphone is available.")
         }
@@ -166,13 +202,22 @@ public final class VoiceRecorder {
         } catch {
             startError = error
             Self.deactivateSession()
-            throw error as? RecordingStoreError == .lowStorage ? Failure.lowStorage : Failure.couldNotStart(error.localizedDescription)
+            throw Final(error: error as? RecordingStoreError == .lowStorage ? Failure.lowStorage : Failure.couldNotStart(error.localizedDescription))
         }
         let silence = stopsAfterSilence ? SilenceWatch() : nil
         Self.installTap(on: input, format: format, into: file, silence: silence)
         do {
             engine.prepare()
             try engine.start()
+        } catch {
+            sessionTries.append(SessionTry(after: Date().timeIntervalSince(since), setup: "recorder", error: error))
+            input.removeTap(onBus: 0)
+            engine.stop()
+            try? await store.abandon(identity.id, file: file)
+            Self.deactivateSession()
+            throw error
+        }
+        do {
             try await store.markRecording(identity.id)
         } catch {
             startError = error
@@ -180,9 +225,9 @@ public final class VoiceRecorder {
             engine.stop()
             _ = try? await store.finish(identity.id, file: file, interruption: "Recording could not start.")
             Self.deactivateSession()
-            throw Failure.couldNotStart(error.localizedDescription)
+            throw Final(error: Failure.couldNotStart(error.localizedDescription))
         }
-        run(identity, engine: engine, file: file, input: source, silence: silence)
+        return Running(engine: engine, file: file, input: source, silence: silence)
     }
 
     /// Everything after the engine runs and the manifest says recording:
@@ -341,49 +386,71 @@ public final class VoiceRecorder {
     }
 
     /// Runs `body` until it succeeds, waiting `waits[n]` before try `n + 2`;
-    /// throws the last error once the waits are used up or the task is cancelled.
-    static func retrying<T>(after waits: [Duration], _ body: @MainActor () throws -> T) async throws -> T {
+    /// throws the last error once the waits are used up or the task is
+    /// cancelled, or at once for an error `again` says no try can get past.
+    static func retrying<T>(after waits: [Duration], if again: (any Error) -> Bool = { _ in true },
+                            _ body: @MainActor () async throws -> T) async throws -> T {
         var waits = waits[...]
         while true {
             do {
-                return try body()
+                return try await body()
             } catch {
-                guard let wait = waits.popFirst(), (try? await Task.sleep(for: wait)) != nil else { throw error }
+                guard again(error), let wait = waits.popFirst(), (try? await Task.sleep(for: wait)) != nil else { throw error }
             }
         }
     }
 
     /// Activates the audio session for recording. Returns why the headset
-    /// setup was abandoned for the built-in microphones, if it was. `tried`
-    /// gets each setup that reached the audio system, with its error if refused.
-    private static func activateSession(mixing: Bool, tried: (String, (any Error)?) -> Void) throws -> String? {
+    /// setup was abandoned for the built-in microphones, if it was. Each setup
+    /// that reached the audio system is added to `sessionTries`, with its error
+    /// if refused and, if it activated, the input the route had right after.
+    /// A headset the system offered but did not route is not asked for again
+    /// in this start (`headsetNotRouted`).
+    private func activateSession(mixing: Bool, since: Date) throws -> String? {
         #if os(iOS) || os(watchOS)
         let kind = mixing ? "mixing" : "exclusive"
+        func tried(_ setup: String, _ error: (any Error)? = nil) {
+            sessionTries.append(SessionTry(after: Date().timeIntervalSince(since), setup: "\(setup), \(kind)", error: error,
+                                           input: error == nil ? Self.routedInput() : nil))
+        }
         var fallback: String?
-        do {
-            switch try activateHeadset(mixing: mixing) {
-            case .active:
-                tried("headset microphone, \(kind)", nil)
-                return nil
-            case .absent(let why): fallback = why
+        if headsetNotRouted {
+            fallback = "A headset microphone was offered earlier in this start and not routed; used the \(Self.builtIn)."
+        } else {
+            do {
+                switch try Self.activateHeadset(mixing: mixing) {
+                case .active:
+                    tried("headset microphone")
+                    return nil
+                case .absent(let why): fallback = why
+                }
+            } catch {
+                tried("headset microphone", error)
+                headsetNotRouted = Self.isHeadsetNotRouted(error)
+                let error = error as NSError
+                fallback = "Headset microphone setup failed (\(error.domain) \(error.code): \(error.localizedDescription)); used the \(Self.builtIn)."
+                try? AVAudioSession.sharedInstance().setActive(false)
             }
-        } catch {
-            tried("headset microphone, \(kind)", error)
-            let error = error as NSError
-            fallback = "Headset microphone setup failed (\(error.domain) \(error.code): \(error.localizedDescription)); used the \(builtIn)."
-            try? AVAudioSession.sharedInstance().setActive(false)
         }
         do {
-            try activateBuiltIn(mixing: mixing)
+            try Self.activateBuiltIn(mixing: mixing)
         } catch {
-            tried("\(builtIn), \(kind)", error)
+            tried(Self.builtIn, error)
             throw error
         }
-        tried("\(builtIn), \(kind)", nil)
+        tried(Self.builtIn)
         return fallback
         #else
         return nil
         #endif
+    }
+
+    /// Whether `error` is the headset being offered but not routed as the
+    /// input (thrown by `activateHeadset`), as opposed to an activation the
+    /// audio system refused. Only the first makes later tries skip the headset.
+    nonisolated static func isHeadsetNotRouted(_ error: any Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSCocoaErrorDomain && error.code == CocoaError.featureUnsupported.rawValue
     }
 
     #if os(iOS)
@@ -471,6 +538,14 @@ public final class VoiceRecorder {
         #if os(iOS)
         preferStereo(session)
         #endif
+    }
+    #endif
+
+    #if os(iOS) || os(watchOS)
+    /// The input the route has now, for the diagnostic: `none` when it has none.
+    private static func routedInput() -> String {
+        let inputs = AVAudioSession.sharedInstance().currentRoute.inputs.map(\.diagnostic)
+        return inputs.isEmpty ? "none" : inputs.joined(separator: ", ")
     }
     #endif
 

@@ -208,7 +208,7 @@ func cueTonesAreShortValidWavFilesThatRiseFallOrStayLow(tone: CueTone) throws {
     report.returnedWithout = 2.61
     report.failedToStart(refusal, setupFallback: nil)
     report.failureTone = "not played (playback session: NSOSStatusErrorDomain 561015905)"
-    #expect(!report.startedAfterRefusal)
+    #expect(!report.startedAfterFailedTry)
     let text = report.text(now: nil)
     #expect(text.contains("Started by: Siri, voice only"))
     #expect(text.contains("""
@@ -232,22 +232,76 @@ func cueTonesAreShortValidWavFilesThatRiseFallOrStayLow(tone: CueTone) throws {
                                   state: .saved, duration: 4)
     var report = HandsFreeReport(startedAt: baseDate, os: "o", app: "a", atStart: .init(inputs: [], outputs: []))
     report.sessionTries = [SessionTry(after: 0.02, setup: "headset microphone, mixing")]
-    #expect(!report.startedAfterRefusal && report.ended(saved, endDetail: nil) == nil)
+    #expect(!report.startedAfterFailedTry && report.ended(saved, endDetail: nil) == nil)
 
     report.sessionTries = [
         SessionTry(after: 0.02, setup: "headset microphone, mixing", error: refusal),
         SessionTry(after: 0.03, setup: "built-in microphones, mixing", error: refusal),
         SessionTry(after: 0.29, setup: "headset microphone, mixing"),
     ]
-    #expect(report.startedAfterRefusal)
+    #expect(report.startedAfterFailedTry)
     let sent = try #require(report.ended(saved, endDetail: nil))
     let text = sent.text(now: nil)
-    #expect(text.contains("Nothing failed: recording started after the audio session was refused first"))
+    #expect(text.contains("Nothing failed: recording started after an earlier try failed"))
     #expect(text.contains("  +0.29 s headset microphone, mixing: activated") && text.contains("Recording saved: 4.0 s"))
     #expect(!text.contains("Failed step"))
     // A report an earlier build kept has none of this and still reads.
     let kept = try JSONDecoder().decode(HandsFreeReport.self, from: Data(#"{"startedAt":0,"os":"o","app":"a","atStart":{"inputs":[],"outputs":[]},"faults":[]}"#.utf8))
-    #expect(kept.sessionTries == nil && !kept.startedAfterRefusal)
+    #expect(kept.sessionTries == nil && !kept.startedAfterFailedTry)
+}
+
+/// 2026-12-20, build 0.2.17, a start from the widget with the app in the
+/// background: the headset was offered and not routed, the built-in
+/// microphones activated, and the recorder failed with 'what'. The note named
+/// the failed step but not what the route held after the activation, and the
+/// recorder failure was not among the tries.
+@Test func theNoteSaysWhatInputEachActivationHadAndTimesTheRecorderFailure() throws {
+    let notRouted = CocoaError(.featureUnsupported)
+    let what = NSError(domain: "com.apple.coreaudio.avfaudio", code: 2_003_329_396)
+    var report = HandsFreeReport(startedAt: baseDate, os: "o", app: "a", atStart: .init(inputs: [], outputs: []))
+    report.sessionTries = [
+        SessionTry(after: 0.03, setup: "headset microphone, mixing", error: notRouted),
+        SessionTry(after: 0.20, setup: "built-in microphones, mixing", input: "none"),
+        SessionTry(after: 0.21, setup: "recorder", error: what),
+        SessionTry(after: 0.46, setup: "built-in microphones, mixing", input: "MicrophoneBuiltIn \"iPhone Microphone\""),
+        SessionTry(after: 0.47, setup: "recorder", failure: "no usable input format (0 Hz, 0 channels)"),
+    ]
+    let text = report.text(now: nil)
+    #expect(text.contains("""
+        Audio session tries, in seconds after the start was asked for:
+          +0.03 s headset microphone, mixing: NSCocoaErrorDomain 3328
+          +0.20 s built-in microphones, mixing: activated, input: none
+          +0.21 s recorder: com.apple.coreaudio.avfaudio 2003329396
+          +0.46 s built-in microphones, mixing: activated, input: MicrophoneBuiltIn "iPhone Microphone"
+          +0.47 s recorder: no usable input format (0 Hz, 0 channels)
+        """))
+    // A recorder failure counts as a failed try: a start that recorded after one sends its note.
+    report.sessionTries = Array(report.sessionTries!.prefix(4))
+    #expect(report.startedAfterFailedTry)
+    let saved = RecordingManifest(identity: CaptureIdentity(capturedAt: baseDate, device: testDevice, client: "c", context: nil),
+                                  state: .saved, duration: 4)
+    let sent = try #require(report.ended(saved, endDetail: nil))
+    #expect(sent.text(now: nil).contains("Nothing failed: recording started after an earlier try failed"))
+    // Tries an earlier build kept, with no input, read and print as before.
+    let old = try JSONDecoder().decode(SessionTry.self, from: Data(#"{"after":0.5,"setup":"headset microphone, mixing"}"#.utf8))
+    #expect(old.input == nil && old.result == "activated")
+    let oldReport = try JSONDecoder().decode(HandsFreeReport.self, from: Data(#"{"startedAt":0,"os":"o","app":"a","atStart":{"inputs":[],"outputs":[]},"faults":[],"sessionTries":[{"after":0.1,"setup":"s","error":"E 1"}]}"#.utf8))
+    #expect(oldReport.sessionTries == [SessionTry(after: 0.1, setup: "s", failure: "E 1")])
+    // And a report this build keeps round-trips.
+    let again = try JSONDecoder().decode(HandsFreeReport.self, from: JSONEncoder().encode(report))
+    #expect(again.sessionTries == report.sessionTries)
+}
+
+/// Only a headset the system offered and did not route (our own guard, a
+/// CocoaError) makes later tries skip it. One the audio system refused is
+/// asked for again: Siri's starts with AirPods in depend on it.
+@Test func onlyAHeadsetThatWasNotRoutedIsSkipped() {
+    #expect(VoiceRecorder.isHeadsetNotRouted(CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "the system did not route"])))
+    for code in [561_015_905, 560_557_684, 2_003_329_396] {
+        #expect(!VoiceRecorder.isHeadsetNotRouted(NSError(domain: NSOSStatusErrorDomain, code: code)))
+        #expect(!VoiceRecorder.isHeadsetNotRouted(NSError(domain: "com.apple.coreaudio.avfaudio", code: code)))
+    }
+    #expect(!VoiceRecorder.isHeadsetNotRouted(NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileNoSuchFile.rawValue)))
 }
 
 @Suite struct SessionRetryTests {
@@ -292,5 +346,39 @@ func cueTonesAreShortValidWavFilesThatRiseFallOrStayLow(tone: CueTone) throws {
         let result = await task.result
         #expect(throws: Refused(n: 0)) { try result.get() }
         #expect(ContinuousClock.now - started < .seconds(120))
+    }
+
+    /// A failure no later try can get past (storage) ends the start at once,
+    /// whatever waits are left; one the audio system causes is tried again.
+    @MainActor @Test func aFailureNoLaterTryCanGetPastIsNotRetried() async {
+        var calls = 0
+        await #expect(throws: Refused(n: 1)) {
+            try await VoiceRecorder.retrying(after: [.milliseconds(5), .milliseconds(5)], if: { _ in false }) { calls += 1; throw Refused(n: calls) }
+        }
+        #expect(calls == 1)
+        calls = 0
+        await #expect(throws: Refused(n: 3)) {
+            try await VoiceRecorder.retrying(after: [.milliseconds(5), .milliseconds(5)], if: { _ in true }) { calls += 1; throw Refused(n: calls) }
+        }
+        #expect(calls == 3)
+    }
+
+    /// A try that fails after the session activated is tried again on the
+    /// same schedule: an asynchronous try (the recorder's) that fails twice
+    /// and then runs, three tries in all, never more than the waits allow.
+    @MainActor @Test func aTryThatNeedsToAwaitIsTriedAgainOnTheSameSchedule() async throws {
+        var calls = 0
+        let value = try await VoiceRecorder.retrying(after: [.milliseconds(5), .milliseconds(5)]) {
+            calls += 1
+            try await Task.sleep(for: .milliseconds(1))
+            if calls < 3 { throw Refused(n: calls) }
+            return "running"
+        }
+        #expect(value == "running" && calls == 3)
+        calls = 0
+        await #expect(throws: Refused(n: 3)) {
+            try await VoiceRecorder.retrying(after: [.milliseconds(5), .milliseconds(5)]) { calls += 1; throw Refused(n: calls) }
+        }
+        #expect(calls == 3)
     }
 }

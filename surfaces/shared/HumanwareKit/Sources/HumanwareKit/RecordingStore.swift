@@ -200,6 +200,15 @@ public actor RecordingStore {
         return updated
     }
 
+    /// Removes a recording that began but never ran, whatever is in its file:
+    /// the manifest and audio go, and nothing reaches the queue. For a start
+    /// that is tried again; `finish` is for a recording that ran.
+    public func abandon(_ id: UUID, file: RecordingFile) throws {
+        defer { active.remove(id) }
+        try? file.close()
+        if let manifest = try manifest(id) { try remove(manifest.identity.sequenceKey) }
+    }
+
     /// Adds the place, if the recording has not been handed to the queue yet.
     public func setLocation(_ location: CaptureLocation, for id: UUID) {
         try? change(id) { $0.location = location }
