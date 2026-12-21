@@ -9,7 +9,11 @@ function threadDisplayName(name, roomReply, starter, ctx) {
   if (!roomReply || !/^slack:(?:channel:[a-z0-9]+:thread:\d+\.\d+|g-[cg][a-z0-9]+|[^:#]*#[^:\s]+)$/i.test(name)) return name;
   if (starter?.text && isSlackThreadAuthorCurrentBot({
     identity: {botUserId: ctx.botUserId, botId: ctx.botId}, author: starter,
-  })) return starter.text.trim() || undefined;
+  })) {
+    // Slack rejects semicolons in session names, including entity delimiters.
+    return starter.text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")
+      .replaceAll(";", ",").replace(/\s+/g, " ").trim() || undefined;
+  }
   return undefined; // stock falls back to the visibility-filtered ThreadLabel
 }
 

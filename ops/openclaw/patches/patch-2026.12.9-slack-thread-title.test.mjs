@@ -18,10 +18,11 @@ test("Slack thread titles ignore generated routing and room names, not custom ti
   assert.equal(fs.readFileSync(file, "utf8"), patched);
   const expr = patched.split("sessionDisplayName: (")[1].split(",\n\t\tturn:")[0];
   const prepare = Function("sessionEntry", "isRoomish", "isThreadReply", "threadStarter", "ctx", "isSlackThreadAuthorCurrentBot", "return (" + expr);
-  const title = (displayName, userId = "B", room = true, reply = true) =>
-    prepare({displayName}, room, reply, {userId, text: "Voice input"}, {botUserId: "B"}, ({identity, author}) => author.userId === identity.botUserId);
+  const title = (displayName, userId = "B", room = true, reply = true, text = "Voice input") =>
+    prepare({displayName}, room, reply, {userId, text}, {botUserId: "B"}, ({identity, author}) => author.userId === identity.botUserId);
   const key = "slack:channel:c123:thread:123.45";
   assert.equal(title(key), "Voice input");
+  assert.equal(title(key, "B", true, true, "Q &amp; A;\nnext steps"), "Q & A, next steps");
   assert.equal(title("slack:team-#inbox"), "Voice input");
   assert.equal(title("slack:g-c123"), "Voice input");
   assert.equal(title("slack: Roadmap"), "slack: Roadmap");
