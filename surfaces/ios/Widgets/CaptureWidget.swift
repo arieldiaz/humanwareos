@@ -65,18 +65,6 @@ private struct CaptureWidgetView: View {
     }
 }
 
-private extension CaptureAction {
-    /// One word, for a tile a quarter of the small widget.
-    var shortTitle: String {
-        switch self {
-        case .photo: "Photo"
-        case .voice: "Voice"
-        case .meal: "Meal"
-        case .note: "Note"
-        }
-    }
-}
-
 /// A tile's face: the symbol over the title, or over one word in the small widget.
 private struct TileFace: View {
     let action: CaptureAction

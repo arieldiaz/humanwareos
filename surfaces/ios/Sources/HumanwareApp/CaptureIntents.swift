@@ -33,6 +33,16 @@ public enum CaptureAction: String, CaseIterable, Sendable, AppEnum {
         case .note: "square.and.pencil"
         }
     }
+
+    /// One word, for a small tile: the Home Screen widget's and the home screen's.
+    public var shortTitle: String {
+        switch self {
+        case .photo: "Photo"
+        case .voice: "Voice"
+        case .meal: "Meal"
+        case .note: "Note"
+        }
+    }
 }
 
 extension CaptureAction {

@@ -27,6 +27,10 @@ public struct AppConfiguration: Sendable, Equatable {
     public let threadsURL: URL
     /// Page the Today screen shows.
     public let todayURL: URL
+    /// The dashboard feed the home screen draws, on the private domain.
+    public let dashboardURL: URL
+    /// The full dashboard page, opened in the browser from Settings.
+    public let dashboardPageURL: URL
     /// App Group shared by the app and its extensions (queue and snapshots).
     public let appGroup: String
     /// Keychain access group shared by the app and its extensions.
@@ -55,6 +59,9 @@ public struct AppConfiguration: Sendable, Equatable {
         privateOrigin = try address(host: privateHost, path: "/")
         threadsURL = try address(host: privateHost, path: (try? text("ThreadsPath")) ?? "/capture/threads")
         todayURL = try address(host: privateHost, path: (try? text("TodayPath")) ?? "/")
+        let dashboard = (try? text("DashboardPath")) ?? "/dashboard/"
+        dashboardPageURL = try address(host: privateHost, path: dashboard)
+        dashboardURL = dashboardPageURL.appendingPathComponent("data.json")
         appGroup = try text("AppGroup")
         keychainGroup = try? text("KeychainGroup")
         contexts = try Self.contexts((try? text("Contexts")) ?? "")
