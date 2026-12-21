@@ -147,6 +147,15 @@ def meal_row(entry: dict, zone: ZoneInfo) -> dict:
             "items": payload["items"], "confidence": payload.get("confidence"), "assumptions": payload.get("assumptions")}
 
 
+def explore_row(entry: dict, zone: ZoneInfo) -> dict:
+    """Standing food facts only. No notes, capture references, thread, or arbitrary payload fields."""
+    meal = meal_row(entry, zone)
+    fields = ("name", "amount", *health.NUTRIENTS)
+    return {"day": entry["day"], "source": entry["source"], "updated": entry["recordedAt"],
+            **{k: meal[k] for k in ("id", "at", "kind", "title", "confidence", "totals")},
+            "items": [{k: item[k] for k in fields if k in item} for item in meal["items"]]}
+
+
 def source_rows(entries: list[dict], root: Path) -> list[dict]:
     rows = []
     for key, label, domains, importer in SOURCES:
@@ -179,6 +188,7 @@ def build(root: Path, zone: ZoneInfo, now: datetime, targets_path: Path | None =
     return {"schemaVersion": SCHEMA_VERSION, "generatedAt": now.astimezone(zone).isoformat(timespec="seconds"),
             "timeZone": str(zone), "today": today, "trackingStart": config["trackingStart"],
             "targets": targets_for(config["targets"], today), "days": days, "weeks": weeks,
+            "mealHistory": [explore_row(e, zone) for e in entries if e["domain"] == "food"],
             "meals": meals, "timeline": timeline, "review": read_review(reviews_root, week_id(today_date)),
             "sources": source_rows(entries, root), "unreadableLines": unreadable}
 
