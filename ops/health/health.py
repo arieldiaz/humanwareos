@@ -100,11 +100,19 @@ def text(value, field: str, limit: int, required: bool = False) -> str | None:
     cleaned = " ".join(value.split())
     if len(cleaned) > limit:
         raise HealthError(f"{field} is longer than {limit} characters")
+    try:
+        cleaned.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise HealthError(f"{field} is not text that can be stored") from error
     return cleaned
 
 
 def number(value, field: str, low: float, high: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    try:
+        finite = not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+    except OverflowError:  # an integer too large to be a float
+        finite = False
+    if not finite:
         raise HealthError(f"{field} must be a number")
     if value < low or value > high:
         raise HealthError(f"{field} is out of range")
@@ -244,9 +252,12 @@ def current(events: list[dict]) -> tuple[dict[str, dict], set[tuple[str, str]]]:
 
 
 def append(root: Path, event: dict) -> None:
-    directory = log_dir(root)
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = directory / f"{event['recordedAt'][:7]}.jsonl"
+    append_line(log_dir(root) / f"{event['recordedAt'][:7]}.jsonl", event)
+
+
+def append_line(path: Path, event: dict) -> None:
+    """One event as one durable line at the end of an append-only file, mode 0600."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     # A line a crash cut short has no newline; the next event must not be joined onto it.
     torn = path.exists() and path.stat().st_size > 0 and path.read_bytes()[-1:] != b"\n"
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as handle:
