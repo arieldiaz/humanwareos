@@ -1,10 +1,11 @@
 // The private dashboard. Draws /dashboard/data.json, which ops/dashboard/dashboard.py builds from the
-// health log. Two compositions from the same data: a glance on a phone, a workbench on a wide screen.
+// health log. Two views of the same data, chosen by the tabs: iPhone (the default: today and the week as
+// calories stacked by macro, in one narrow column) and Desktop (the workbench).
 // Every sum arrives computed; this file only scales and places.
 const DATA_URL = '/dashboard/data.json';
 const REFRESH_MS = 60_000;
 const STALE_MS = 20 * 60_000;
-const phone = window.matchMedia('(max-width: 760px)');
+const view = () => (location.hash === '#desktop' ? 'desktop' : 'iphone');
 const root = document.getElementById('dashboard');
 const status = document.getElementById('status');
 let data = null;
@@ -307,13 +308,77 @@ function dayLine() {
 
 const LEGEND = 'A stack is the calories each macro supplies (4, 4 and 9 kcal a gram), protein at the bottom; the number above it is the calories as logged, which can differ a little. Dotted line: the protein target. Solid tick: what the day burned. Dashed stub: nothing logged, which is not the same as nothing eaten. Outlined bar: before tracking began.';
 
+// A calorie axis with three or four round gridlines.
+function ticksFor(top) {
+  const step = [50, 100, 250, 500, 1000, 2000].find((size) => top / size <= 4) || 2500;
+  const ticks = [];
+  for (let value = 0; value <= top; value += step) ticks.push(value);
+  return ticks;
+}
+
+// The app's chart: stacks of calories by macro on a gridded calorie axis, a dotted protein target, and a
+// solid tick at what a day burned. One day for Today, seven for the week.
+function appChart({days, today, height, labelTarget}) {
+  const stacks = days.map((day) => (day.food.count && day.food.energy ? MACROS.map(([key]) => day.food.energy[key] ?? 0) : null));
+  const heights = stacks.map((stack) => (stack ? stack.reduce((sum, value) => sum + value, 0) : null));
+  const target = days.findLast((day) => day.targetEnergy?.proteinG);
+  const top = Math.max(400, ...heights.filter((value) => value !== null), target?.targetEnergy.proteinG ?? 0,
+    ...days.map((day) => day.burn?.totalCalories ?? 0)) * 1.15;
+  const plot = el('div', {class: 'd-app-plot', style: `height:${height}px`},
+    ticksFor(top).map((tick) => el('div', {class: 'd-app-grid', style: `bottom:${pct(tick, top)}`}, el('span', {}, whole(tick)))),
+    el('div', {class: 'd-app-cols'}, days.map((day, index) => el('div', {class: `d-app-col ${day.official ? '' : 'd-app-before'}`},
+      stacks[index] ? el('div', {class: 'd-app-stack', style: `height:${pct(heights[index], top)}`},
+        stacks[index].map((value, i) => (value ? el('i', {class: `d-m-${MACROS[i][0]}`, style: `flex-grow:${value}`}) : null))) : null,
+      day.burn?.totalCalories ? el('i', {class: 'd-app-burn', style: `bottom:${pct(day.burn.totalCalories, top)}`}) : null))),
+    target ? el('div', {class: 'd-app-target', style: `bottom:${pct(target.targetEnergy.proteinG, top)}`},
+      labelTarget ? el('span', {}, `protein ${whole(target.targets.proteinG)} g`) : null) : null);
+  const axis = days.length > 1 ? el('div', {class: 'd-app-x', 'aria-hidden': 'true'}, days.map((day) =>
+    el('span', {class: day.day === today ? 'd-app-today' : ''}, `${weekdayShort(day.day).slice(0, 2)} ${dayNumber(day.day)}`))) : null;
+  const said = days.filter((day) => !day.future).map((day, i) => (stacks[i]
+    ? `${monthDay(day.day)}: ${whole(day.food.totals.kcal)} calories, ${whole(day.food.totals.proteinG)} grams protein`
+    : `${monthDay(day.day)}: nothing logged`)).join('. ');
+  return el('div', {class: 'd-app-chart', role: 'img', 'aria-label': `Calories by macro. ${said}.${target ? ` Dotted line: protein target ${whole(target.targets.proteinG)} grams.` : ''}`}, plot, axis);
+}
+
+function legendRow(swatch, name, value, detail) {
+  return el('div', {class: 'd-app-legend-row'}, el('i', {class: `d-app-swatch ${swatch}`}),
+    el('div', {}, el('span', {class: 'd-app-legend-name'}, name),
+      el('div', {}, el('b', {}, value), detail ? el('small', {}, ` ${detail}`) : null)));
+}
+
+// The iPhone view: today as one stack beside its legend, then the week, then what was eaten.
 function phoneView() {
-  const week = data.weeks.find((entry) => entry.current);
-  const days = data.days.slice(-7);
+  const today = data.days.find((day) => day.day === data.today);
+  const week = data.days.slice(-7);
+  const elapsed = week.filter((day) => !day.future);
+  const logged = elapsed.filter((day) => day.food.count);
+  const totals = today.food.totals;
+  const energy = today.food.energy || {};
+  const targetGrams = today.targets?.proteinG;
+  const left = targetGrams ? targetGrams - (totals.proteinG ?? 0) : null;
+  const burned = today.burn?.totalCalories;
+  const burnNote = sourceText('burn');
   return el('div', {class: 'd-phone'}, dayLine(),
-    el('section', {}, todayMeters()),
-    el('section', {}, el('h2', {}, `Week ${week.number}`),
-      macroBars({days, today: data.today}), weekMeters(week)),
+    el('section', {},
+      el('div', {class: 'd-app-head'}, el('h2', {}, 'Today'), el('span', {}, el('b', {}, whole(totals.kcal ?? 0)), ' kcal')),
+      el('div', {class: 'd-app-today'}, appChart({days: [today], today: data.today, height: 190}),
+        el('div', {class: 'd-app-legend'},
+          // Top of the stack first, as it is drawn.
+          MACROS.filter(([key]) => key in energy).toReversed().map(([key, label]) =>
+            legendRow(`d-m-${key}`, label, `${whole(totals[key] ?? 0)} g`, `${whole(energy[key])} kcal`)),
+          el('hr'),
+          targetGrams ? legendRow('d-app-swatch-target', 'Protein target', `${whole(targetGrams)} g`,
+            left > 0 ? `${whole(left)} g to go` : `${whole(-left)} g over`) : null,
+          legendRow('d-app-swatch-burn', 'Burned', burned ? `${whole(burned)} kcal` : 'no data'))),
+      today.food.count ? null : el('p', {class: 'd-note'}, 'Nothing logged yet today.'),
+      burned ? null : el('p', {class: 'd-note'}, `No burned line yet: ${burnNote}.`)),
+    el('section', {},
+      el('div', {class: 'd-app-head'}, el('h2', {}, 'This week'),
+        el('small', {}, `${logged.length} of ${elapsed.length} day${elapsed.length === 1 ? '' : 's'} logged`)),
+      appChart({days: week, today: data.today, height: 180, labelTarget: true}),
+      el('ul', {class: 'd-keys d-app-keys', 'aria-hidden': 'true'},
+        MACROS.slice(0, 3).map(([key, label]) => el('li', {}, el('i', {class: `d-m-${key}`}), label)),
+        el('li', {}, el('i', {class: 'd-key-target'}), 'Protein target'), el('li', {}, el('i', {class: 'd-key-burn'}), 'Burned'))),
     el('section', {}, el('h2', {}, 'Meals today'), mealList()),
     el('section', {}, el('h2', {}, 'Body'), facts()),
     priorities({full: false}),
@@ -342,7 +407,11 @@ function wideView() {
 
 function render() {
   if (!data) return;
-  root.replaceChildren(phone.matches ? phoneView() : wideView());
+  const current = view();
+  document.querySelectorAll('[data-view]').forEach((link) => {
+    if (link.dataset.view === current) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+  });
+  root.replaceChildren(current === 'desktop' ? wideView() : phoneView());
 }
 
 function report(problem) {
@@ -373,7 +442,7 @@ async function load() {
   }
 }
 
-phone.addEventListener('change', render);
+window.addEventListener('hashchange', render);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 setInterval(load, REFRESH_MS);
 load();

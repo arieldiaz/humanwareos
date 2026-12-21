@@ -2,7 +2,7 @@
 
 The private dashboard at `/dashboard/` is a static page ([`surfaces/domain/dashboard/`](../../surfaces/domain/dashboard/)) that draws one JSON file. `dashboard.py` builds that file from the [health event log](../health/README.md), with no model and no network. The log's own code does every nutrition sum; this job only arranges days and weeks. Standard library only.
 
-The page has two compositions of the same data: a glance on a phone (today's two bars, the week, the meals) and a workbench on a wide screen (the day against the clock, five weeks, every item). Both say when the data was built, mark it stale after twenty minutes, and say so when the file cannot be read.
+The page has two views of the same data, chosen by its tabs: iPhone, the default (today's calories as one stack by macro with protein at the bottom, a dotted protein target and a line at what the day burned, then the same stack for each day of the week, then the meals), and Desktop, a workbench (the day against the clock, five weeks, every item). Both say when the data was built, mark it stale after twenty minutes, and say so when the file cannot be read.
 
 ## Commands
 
