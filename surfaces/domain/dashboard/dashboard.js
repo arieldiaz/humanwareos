@@ -1,10 +1,12 @@
-// The private dashboard: one chart. The current week, a stack of calories by macro for each day with
-// protein at the bottom, so the protein segment reads against a thin red line at the protein target; and
-// under each bar, the day's numbers. Draws /dashboard/data.json, which ops/dashboard/dashboard.py builds
-// from the health log. Every sum arrives computed; this file only scales and places.
+// The private dashboard, laid out as a home screen: the day, two charts of the current week, and the
+// four primary actions. One chart is protein in grams against a thin red line at the target. The other
+// is total calories, stacked by macro with protein at the bottom, against a dotted line at what each day
+// burned, with the difference underneath. Draws /dashboard/data.json, which ops/dashboard/dashboard.py
+// builds from the health log. Every sum arrives computed; this file only scales and places.
 const DATA_URL = '/dashboard/data.json';
 const REFRESH_MS = 60_000;
 const STALE_MS = 20 * 60_000;
+const PALETTES = [['helm', 'Helm'], ['bright', 'Bright'], ['deep', 'Deep']];
 const root = document.getElementById('dashboard');
 const status = document.getElementById('status');
 let data = null;
@@ -22,9 +24,11 @@ function el(tag, attrs = {}, ...kids) {
 }
 
 const whole = (value) => Math.round(value).toLocaleString('en-US');
+const signed = (value) => `${value > 0 ? '+' : value < 0 ? '−' : ''}${whole(Math.abs(value))}`;
 const date = (day) => new Date(`${day}T12:00:00Z`);
 const weekday = (day) => date(day).toLocaleDateString('en-US', {weekday: 'short', timeZone: 'UTC'}).slice(0, 2);
 const monthDay = (day) => date(day).toLocaleDateString('en-US', {month: 'short', day: 'numeric', timeZone: 'UTC'});
+const longDay = (day) => date(day).toLocaleDateString('en-US', {weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC'});
 const pct = (value, top) => `${Math.max(0, Math.min(100, (value / top) * 100)).toFixed(2)}%`;
 function clock(stamp) {
   const hour = Number(stamp.slice(11, 13));
@@ -34,69 +38,128 @@ function clock(stamp) {
 // Bottom of the stack first.
 const MACROS = [['proteinG', 'Protein'], ['carbsG', 'Carbs'], ['fatG', 'Fat'], ['alcoholG', 'Alcohol']];
 
-// A calorie axis with four or five round gridlines.
+// An axis with four or five round gridlines.
 function ticksFor(top) {
-  const step = [100, 250, 500, 1000, 2000].find((size) => top / size <= 5) || 2500;
+  const step = [10, 25, 50, 100, 250, 500, 1000, 2000].find((size) => top / size <= 5) || 2500;
   const ticks = [];
   for (let value = 0; value <= top; value += step) ticks.push(value);
   return ticks;
 }
 
-function weekChart() {
-  const days = data.days.slice(-7);
-  const week = data.weeks.find((entry) => entry.current);
-  // A day's stack: the calories each macro supplies. No food log, or a feed older than the page, is no stack.
-  const stacks = days.map((day) => (day.food.count && day.food.energy ? MACROS.map(([key]) => day.food.energy[key] ?? 0) : null));
-  const heights = stacks.map((stack) => (stack ? stack.reduce((sum, value) => sum + value, 0) : null));
-  const target = days.findLast((day) => day.targetEnergy?.proteinG);
-  const firstTarget = days.findIndex((day) => day.targetEnergy?.proteinG);
-  const burns = days.map((day) => day.burn?.totalCalories ?? null);
-  const top = Math.max(800, ...heights.filter((value) => value !== null), target?.targetEnergy.proteinG ?? 0,
-    ...burns.filter((value) => value !== null)) * 1.12;
-  const shown = MACROS.filter((_, index) => index < 3 || stacks.some((stack) => stack && stack[index] > 0));
+const isToday = (day) => (day.day === data.today ? 'd-today' : '');
 
-  const plot = el('div', {class: 'd-plot'},
-    ticksFor(top).map((tick) => el('div', {class: 'd-grid', style: `bottom:${pct(tick, top)}`}, el('span', {}, whole(tick)))),
-    el('div', {class: 'd-cols'}, days.map((day, index) => el('div', {class: `d-col ${day.day === data.today ? 'd-today' : ''}`},
-      stacks[index]
-        ? el('div', {class: 'd-stack', style: `height:${pct(heights[index], top)}`},
-          stacks[index].map((value, i) => (value ? el('i', {class: `d-m-${MACROS[i][0]}`, style: `flex-grow:${value}`}) : null)))
-        : day.future ? null : el('i', {class: 'd-stub'}),
-      burns[index] ? el('i', {class: 'd-burn', style: `bottom:${pct(burns[index], top)}`}) : null))),
-    target ? el('div', {class: 'd-target', style: `bottom:${pct(target.targetEnergy.proteinG, top)};left:${(Math.max(firstTarget, 0) / days.length * 100).toFixed(2)}%`},
-      el('span', {}, `protein target ${whole(target.targets.proteinG)} g`)) : null);
+// The shared frame of a chart: gridlines with axis labels, a column per day, and the day names underneath.
+function plot({days, top, columns, overlay}) {
+  return [
+    el('div', {class: 'd-plot'},
+      ticksFor(top).map((tick) => el('div', {class: 'd-grid', style: `bottom:${pct(tick, top)}`}, el('span', {}, whole(tick)))),
+      el('div', {class: 'd-cols'}, days.map((day, index) => el('div', {class: `d-col ${isToday(day)}`}, columns(day, index)))),
+      overlay),
+    el('div', {class: 'd-x', 'aria-hidden': 'true'}, days.map((day) => el('span', {class: isToday(day)}, `${weekday(day.day)} ${Number(day.day.slice(8))}`))),
+  ];
+}
 
-  const cell = (day, index, value) => el('td', {class: day.day === data.today ? 'd-today' : ''},
-    day.future ? '' : stacks[index] ? value : '–');
-  const row = (label, swatch, value, cls) => el('tr', {class: cls},
-    el('th', {scope: 'row'}, swatch ? el('i', {class: swatch}) : null, label), days.map((day, index) => cell(day, index, value(day))));
-  const table = el('table', {class: 'd-rows'},
-    el('thead', {}, el('tr', {}, el('td', {}), days.map((day) => el('th', {scope: 'col', class: day.day === data.today ? 'd-today' : ''},
-      `${weekday(day.day)} ${Number(day.day.slice(8))}`)))),
-    el('tbody', {},
-      row('kcal', null, (day) => whole(day.food.totals.kcal ?? 0), 'd-total'),
-      shown.map(([key, label]) => row(`${label} g`, `d-m-${key}`, (day) => whole(day.food.totals[key] ?? 0))),
-      burns.some((value) => value !== null)
-        ? el('tr', {}, el('th', {scope: 'row'}, el('i', {class: 'd-key-burn'}), 'Burned'),
-          days.map((day, index) => el('td', {class: day.day === data.today ? 'd-today' : ''}, burns[index] ? whole(burns[index]) : day.future ? '' : '–')))
-        : null));
+// Rows of numbers under a chart, one column under each bar. The row names carry the swatches, so they are the legend.
+function rows(days, list) {
+  return el('table', {class: 'd-rows'}, el('tbody', {}, list.map(([label, swatch, value]) => el('tr', {},
+    el('th', {scope: 'row'}, swatch ? el('i', {class: swatch}) : null, label),
+    days.map((day) => el('td', {class: isToday(day)}, day.future ? '' : value(day) ?? '–'))))));
+}
 
-  const said = days.filter((day) => !day.future).map((day, i) => (stacks[i]
-    ? `${monthDay(day.day)}: ${whole(day.food.totals.kcal)} calories, protein ${whole(day.food.totals.proteinG)} grams`
-    : `${monthDay(day.day)}: nothing logged`)).join('. ');
+function proteinChart(days) {
+  const grams = days.map((day) => (day.food.count ? day.food.totals.proteinG ?? 0 : null));
+  const target = days.findLast((day) => day.targets?.proteinG)?.targets.proteinG;
+  const firstTarget = days.findIndex((day) => day.targets?.proteinG);
+  const top = Math.max(100, ...grams.filter((value) => value !== null), target ?? 0) * 1.15;
+  const said = days.filter((day) => !day.future).map((day, i) => `${monthDay(day.day)}: ${grams[i] === null ? 'nothing logged' : `${whole(grams[i])} grams`}`).join('. ');
+  return el('figure', {class: 'd-chart'},
+    el('figcaption', {}, el('b', {}, 'Protein'), ' grams a day'),
+    el('div', {role: 'img', 'aria-label': `Protein per day. ${said}.${target ? ` Red line: target ${whole(target)} grams.` : ''}`},
+      plot({days, top,
+        columns: (day, index) => (grams[index] === null ? (day.future ? null : el('i', {class: 'd-stub'})) : [
+          el('span', {class: 'd-value'}, whole(grams[index])),
+          el('i', {class: 'd-bar d-m-proteinG', style: `height:${pct(grams[index], top)}`})]),
+        overlay: target ? el('div', {class: 'd-target', style: `bottom:${pct(target, top)};left:${(Math.max(firstTarget, 0) / days.length * 100).toFixed(2)}%`},
+          el('span', {}, `target ${whole(target)} g`)) : null})),
+    rows(days, [['To go', null, (day) => {
+      if (!day.food.count || !day.targets?.proteinG) return null;
+      const left = day.targets.proteinG - (day.food.totals.proteinG ?? 0);
+      return left > 0 ? whole(left) : '✓';
+    }]]));
+}
+
+function caloriesChart(days) {
+  // A bar is the calories as logged; its segments split that height by the calories each macro supplies.
+  const kcal = days.map((day) => (day.food.count ? day.food.totals.kcal ?? 0 : null));
+  const burned = days.map((day) => day.burn?.totalCalories ?? null);
+  const top = Math.max(800, ...kcal.filter((value) => value !== null), ...burned.filter((value) => value !== null)) * 1.12;
+  const shown = MACROS.filter(([key], index) => index < 3 || days.some((day) => day.food.count && day.food.energy?.[key] > 0));
+  const said = days.filter((day) => !day.future).map((day, i) => `${monthDay(day.day)}: ${kcal[i] === null ? 'nothing logged' : `${whole(kcal[i])} calories`}${burned[i] ? `, burned ${whole(burned[i])}` : ''}`).join('. ');
   const burnSource = data.sources.find((source) => source.id === 'burn');
-  return el('figure', {class: 'd-week'},
-    el('figcaption', {}, el('b', {}, `Week ${week.number}`), ` ${monthDay(days[0].day)} to ${monthDay(days[6].day)}`,
-      el('span', {}, 'calories by macro')),
-    el('div', {role: 'img', 'aria-label': `Calories by macro for each day of the week. ${said}.${target ? ` Red line: protein target ${whole(target.targets.proteinG)} grams.` : ''}`}, plot),
-    table,
-    el('p', {class: 'd-note'},
-      target ? `A gram of protein is 4 kcal, so the red line sits at ${whole(target.targetEnergy.proteinG)} kcal: the protein segment reaches it at ${whole(target.targets.proteinG)} g.` : null,
-      burnSource && burnSource.state !== 'live' ? ' Calories burned join the chart when a source supplies them.' : null));
+  return el('figure', {class: 'd-chart'},
+    el('figcaption', {}, el('b', {}, 'Calories'), ' by macro, against burned'),
+    el('div', {role: 'img', 'aria-label': `Calories per day, stacked by macro. ${said}. Dotted line: calories burned.`},
+      plot({days, top,
+        columns: (day, index) => [
+          ...(kcal[index] === null ? (day.future ? [] : [el('i', {class: 'd-stub'})]) : [
+            el('span', {class: 'd-value'}, whole(kcal[index])),
+            el('div', {class: 'd-bar d-stack', style: `height:${pct(kcal[index], top)}`},
+              MACROS.map(([key]) => (day.food.energy?.[key] ? el('i', {class: `d-m-${key}`, style: `flex-grow:${day.food.energy[key]}`}) : null)))]),
+          burned[index] ? el('i', {class: 'd-burn', style: `bottom:${pct(burned[index], top)}`}) : null],
+        overlay: null})),
+    rows(days, [
+      ...shown.map(([key, label]) => [`${label} g`, `d-m-${key}`, (day) => (day.food.count ? whole(day.food.totals[key] ?? 0) : null)]),
+      ['Burned', 'd-key-burn', (day) => (day.burn?.totalCalories ? whole(day.burn.totalCalories) : null)],
+      ['Delta', null, (day) => (day.food.count && day.burn?.totalCalories ? signed((day.food.totals.kcal ?? 0) - day.burn.totalCalories) : null)],
+    ]),
+    burnSource && burnSource.state !== 'live'
+      ? el('p', {class: 'd-note'}, 'Burned and delta fill in when a source supplies calories burned. Delta is eaten minus burned.') : null);
+}
+
+// The day: the date, and where today stands on the two numbers the charts track.
+function dayHeader(today, week) {
+  const totals = today.food.totals;
+  const target = today.targets?.proteinG;
+  const left = target ? target - (totals.proteinG ?? 0) : null;
+  const burned = today.burn?.totalCalories;
+  const start = data.trackingStart;
+  const count = start && data.today >= start ? Math.round((date(data.today) - date(start)) / 86_400_000) + 1 : null;
+  return el('header', {class: 'd-day'},
+    el('div', {}, el('h2', {}, longDay(data.today)),
+      el('p', {}, [`Week ${week.number}`, count ? `day ${count} of tracking` : null].filter(Boolean).join(' · '))),
+    el('dl', {class: 'd-now'},
+      el('div', {}, el('dt', {}, 'Protein today'),
+        el('dd', {}, el('b', {}, whole(totals.proteinG ?? 0)), target ? ` / ${whole(target)} g` : ' g'),
+        left === null ? null : el('dd', {class: 'd-sub'}, left > 0 ? `${whole(left)} g to go` : `${whole(-left)} g over`)),
+      el('div', {}, el('dt', {}, 'Calories today'),
+        el('dd', {}, el('b', {}, whole(totals.kcal ?? 0)), ' kcal'),
+        el('dd', {class: 'd-sub'}, burned ? `burned ${whole(burned)} · delta ${signed((totals.kcal ?? 0) - burned)}` : 'burned: no data yet'))));
+}
+
+// Temporary: three orange, blue and green palettes to choose from. Remove once one is chosen.
+function palettePicker() {
+  const current = document.documentElement.dataset.palette;
+  return el('div', {class: 'd-palettes', role: 'group', 'aria-label': 'Color palette'}, el('span', {}, 'Colors'),
+    PALETTES.map(([id, label], index) => {
+      const button = el('button', {type: 'button', 'aria-pressed': id === current ? 'true' : 'false', 'data-palette': id},
+        el('i', {class: 'd-m-proteinG'}), el('i', {class: 'd-m-carbsG'}), el('i', {class: 'd-m-fatG'}), `${index + 1} ${label}`);
+      button.addEventListener('click', () => {
+        document.documentElement.dataset.palette = id;
+        try { localStorage.setItem('dashboard.palette', id); } catch { /* private mode: the choice lasts for this visit */ }
+        render();
+      });
+      return button;
+    }));
 }
 
 function render() {
-  if (data) root.replaceChildren(weekChart());
+  if (!data) return;
+  const days = data.days.slice(-7);
+  const today = data.days.find((day) => day.day === data.today);
+  const week = data.weeks.find((entry) => entry.current);
+  root.replaceChildren(dayHeader(today, week),
+    el('div', {class: 'd-charts'}, proteinChart(days), caloriesChart(days)),
+    palettePicker());
 }
 
 function report(problem) {
@@ -126,6 +189,16 @@ async function load() {
     report(`Data unavailable: ${error.message}`);
   }
 }
+
+let saved = null;
+try { saved = localStorage.getItem('dashboard.palette'); } catch { /* no storage */ }
+document.documentElement.dataset.palette = PALETTES.some(([id]) => id === saved) ? saved : PALETTES[0][0];
+
+// The four primary actions. This page cannot capture yet, and says so instead of doing nothing.
+const said = document.getElementById('action-note');
+document.querySelectorAll('.d-actions button').forEach((button) => button.addEventListener('click', () => {
+  said.textContent = `${button.dataset.action} from this page is not connected yet. Use the Helm app.`;
+}));
 
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 setInterval(load, REFRESH_MS);
