@@ -1,0 +1,133 @@
+/* The private dashboard. Colors come from the shell; the two metric hues are the only ones added here.
+   Meaning never rests on hue alone: every bar carries its number and every line its label. */
+:root {
+  --d-protein: #287cc7;
+  --d-kcal: #4f5a68;
+  --d-warn: #9a5b00;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --d-protein: #5aa6e6; --d-kcal: #aab4c2; --d-warn: #e0a758; }
+}
+
+.d-status { font: 500 13px/1.3 var(--os-font); color: var(--muted); white-space: nowrap; }
+.d-status[data-state="stale"], .d-status[data-state="unavailable"] { color: var(--d-warn); font-weight: 650; }
+.d-status[data-state="stale"]::before, .d-status[data-state="unavailable"]::before { content: "! "; }
+
+.d-root { font: 15px/1.4 var(--os-font); color: var(--ink); padding-bottom: 40px; }
+.d-root h2 { font: 700 12px/1.2 var(--os-font); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+.d-root h3 { font: 650 13px/1.3 var(--os-font); margin: 10px 0 2px; }
+.d-root section { border-top: 1px solid var(--line); padding: 16px 0 18px; }
+.d-note { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+.d-empty { color: var(--muted); font-style: italic; margin: 0; }
+.d-legend { border-top: 1px solid var(--line); padding-top: 12px; max-width: 80ch; }
+
+.d-day h2 { font: 700 22px/1.15 var(--os-font); letter-spacing: -.01em; text-transform: none; color: var(--ink); margin: 0; }
+.d-day p { margin: 3px 0 0; color: var(--muted); font-size: 14px; }
+
+/* Meter: a horizontal bar for where a number stands now. */
+.d-meter { margin: 0 0 18px; }
+.d-meter:last-child { margin-bottom: 0; }
+.d-meter-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+.d-meter-name { font-weight: 650; }
+.d-meter-val { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.d-meter-val b { color: var(--ink); font-size: 26px; font-weight: 750; letter-spacing: -.02em; }
+.d-bar { position: relative; height: 22px; background: var(--panel-2); border-radius: 4px; }
+.d-bar-fill { position: absolute; inset: 0 auto 0 0; border-radius: 4px 0 0 4px; min-width: 2px; }
+.d-protein .d-bar-fill, .d-protein .d-col-bar { background: var(--d-protein); }
+.d-kcal .d-bar-fill, .d-kcal .d-col-bar { background: var(--d-kcal); }
+.d-bar-ref { position: absolute; top: -5px; bottom: -5px; width: 0; border-left: 2px dotted var(--ink); }
+.d-bar-pace { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px solid var(--muted); }
+.d-bar-marks { position: relative; height: 18px; margin-top: 5px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.d-bar-marks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.d-bar-marks .d-ref-label { color: var(--ink); font-weight: 650; transform: translateX(-100%); padding-right: 4px; }
+.d-bar-marks .d-axis-end { left: 83.33%; }
+.d-bar-marks .d-mark-start { transform: none; }
+
+/* Bars per day. */
+.d-chart { margin: 0 0 18px; }
+.d-chart figcaption { font-weight: 650; margin-bottom: 8px; }
+.d-plot { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: end; gap: 6px; height: 150px; border-bottom: 1px solid var(--line); }
+.d-col { position: relative; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; min-width: 0; }
+.d-col-bar { display: block; width: 72%; max-width: 46px; min-height: 2px; border-radius: 3px 3px 0 0; }
+.d-col-value { font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; margin-bottom: 3px; }
+.d-col.d-unlogged .d-col-bar { height: 7px; background: none; border: 1px dashed var(--faint); border-bottom: 0; }
+.d-col.d-before .d-col-bar { background: none; border: 1.5px solid var(--faint); border-bottom: 0; }
+.d-col.d-before .d-col-value { color: var(--muted); font-weight: 500; }
+.d-plot-ref { position: absolute; right: 0; height: 0; border-top: 2px dotted var(--ink); z-index: 1; pointer-events: none; }
+.d-plot-ref span { position: absolute; right: 0; bottom: 3px; font-size: 12px; font-weight: 650; background: var(--bg); padding: 0 4px; white-space: nowrap; }
+.d-plot-x { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; margin-top: 5px; font-size: 12px; line-height: 1.2; color: var(--muted); text-align: center; }
+.d-plot-x .d-today { color: var(--ink); font-weight: 750; }
+.d-compact .d-plot { height: 84px; gap: 2px; }
+.d-compact .d-plot-x { gap: 2px; text-align: left; white-space: nowrap; }
+.d-compact .d-plot-x span { overflow: visible; }
+.d-compact .d-col-bar { width: 80%; }
+.d-compact .d-col.d-today .d-col-bar { outline: 1.5px solid var(--ink); outline-offset: 1px; }
+
+/* Through the day: running total against the clock. */
+.d-day-plot { position: relative; height: 120px; border-bottom: 1px solid var(--line); border-left: 1px solid var(--line); }
+.d-day-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.d-step-line { fill: none; stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+.d-step-area { stroke: none; opacity: .16; }
+.d-protein .d-step-line { stroke: var(--d-protein); } .d-protein .d-step-area { fill: var(--d-protein); }
+.d-kcal .d-step-line { stroke: var(--d-kcal); } .d-kcal .d-step-area { fill: var(--d-kcal); }
+.d-ref-line { stroke: var(--ink); stroke-width: 2; stroke-dasharray: 2 4; vector-effect: non-scaling-stroke; }
+.d-now-line { stroke: var(--muted); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.d-day-ref, .d-day-now { position: absolute; font-size: 12px; font-weight: 650; white-space: nowrap; background: var(--bg); padding: 0 4px; }
+.d-day-ref { right: 0; transform: translateY(-3px); }
+.d-day-now { top: 2px; transform: translateX(6px); color: var(--muted); font-weight: 500; }
+.d-day-dot { position: absolute; width: 9px; height: 9px; margin: 0 0 -4.5px -4.5px; border-radius: 50%; background: var(--ink); }
+.d-day-x { position: relative; height: 18px; margin-top: 4px; font-size: 12px; color: var(--muted); }
+.d-day-x span { position: absolute; transform: translateX(-50%); }
+.d-day-x span:first-child { transform: none; } .d-day-x span:last-child { transform: translateX(-100%); }
+
+/* Facts, lists, tables. */
+.d-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; margin: 0; }
+.d-facts dt { font-size: 12px; color: var(--muted); font-weight: 600; }
+.d-facts dd { margin: 1px 0 0; font-size: 18px; font-weight: 700; }
+.d-facts dd small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
+.d-facts .d-missing dd { font-size: 13px; font-weight: 400; font-style: italic; color: var(--muted); }
+.d-meals, .d-sources { list-style: none; margin: 0; padding: 0; }
+.d-meals > li { border-bottom: 1px solid var(--line); }
+.d-meals summary { display: grid; grid-template-columns: 4.8em minmax(0, 1fr); gap: 2px 10px; padding: 9px 0; cursor: pointer; }
+.d-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.d-meal-title { font-weight: 650; }
+.d-meal-nums { grid-column: 2; color: var(--muted); font-variant-numeric: tabular-nums; }
+.d-meal-nums b { color: var(--ink); }
+.d-meal-more { padding: 0 0 10px; font-size: 13px; }
+.d-meal-more ul { margin: 0; padding-left: 1.1em; }
+.d-list { margin: 0; padding-left: 1.3em; }
+.d-list li { padding: 3px 0; font-weight: 600; }
+.d-carried { margin-top: 10px; font-size: 14px; }
+.d-carried summary { cursor: pointer; color: var(--muted); }
+.d-carried ul { margin: 0; padding-left: 1.1em; }
+.d-table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+.d-table th, .d-table td { text-align: left; padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line); vertical-align: baseline; font-weight: 400; }
+.d-table thead th { font-size: 12px; font-weight: 650; color: var(--muted); }
+.d-table .d-num { text-align: right; font-variant-numeric: tabular-nums; padding-right: 0; padding-left: 12px; white-space: nowrap; }
+.d-table .d-meal-row th, .d-table .d-meal-row td, .d-table tfoot th, .d-table tfoot td { font-weight: 700; }
+.d-table .d-item-row td { color: var(--muted); }
+.d-table small { font-weight: 400; color: var(--muted); }
+.d-table td:first-child { white-space: nowrap; }
+.d-sources { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--muted); }
+.d-sources b { color: var(--ink); font-weight: 650; }
+.d-sources li::before { content: "○ "; }
+.d-sources .d-source-live::before { content: "● "; color: var(--ink); }
+
+/* Phone: a glance. One column, the two meters first. */
+.d-phone > .d-day { padding-bottom: 14px; }
+.d-phone .d-plot { height: 120px; }
+
+/* Wide: a workbench. Today on the left, the week and its history on the right, detail below. */
+.d-wide-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; flex-wrap: wrap; padding-bottom: 14px; }
+.d-grid { display: grid; grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr); gap: 0 40px; border-top: 1px solid var(--line); }
+.d-grid > section { border-top: 0; min-width: 0; }
+.d-grid-lower { grid-template-columns: minmax(0, 7fr) minmax(280px, 5fr); }
+.d-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; }
+.d-week-col h2:not(:first-child) { margin-top: 22px; }
+.d-today-col .d-facts { grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); padding-top: 14px; }
+.d-wide .d-priorities .d-carried > div { break-inside: avoid; }
+.d-wide .d-priorities .d-carried { columns: 2; column-gap: 24px; }
+.d-wide .d-priorities .d-carried summary { column-span: all; margin-bottom: 4px; }
+@media (max-width: 1100px) {
+  .d-today-col .d-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

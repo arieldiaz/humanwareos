@@ -122,7 +122,7 @@ class Base(unittest.TestCase):
                 self.assertNotIn(value, blob)
 
     def everything_on_disk(self):
-        return "".join(p.read_text() for p in self.root.rglob("*") if p.is_file())
+        return "".join(p.read_bytes().decode("utf-8", errors="replace") for p in self.root.rglob("*") if p.is_file())
 
 
 class OuraImport(Base):

@@ -15,6 +15,7 @@ python3 ops/health/health.py --tz <zone> remove <id>
 python3 ops/health/health.py --tz <zone> day [YYYY-MM-DD | today | yesterday] [--include-private]
 python3 ops/health/health.py --tz <zone> range <first day> <last day> [--include-private]
 python3 ops/health/health.py query [--domain D] [--type T] [--source S] [--from DAY] [--to DAY] [--limit N] [--include-private]
+python3 ops/health/health.py --tz <zone> food-period week today --tracking-start YYYY-MM-DD
 python3 ops/health/health.py rebuild
 python3 ops/health/health.py sql "SELECT ..."
 python3 ops/health/health.py --tz <zone> migrate-meals
@@ -49,7 +50,15 @@ An event on standard input:
 
 **Private:** an entry whose `privacy` is `private`, or whose domain is `private`, is left out of `day`, `range`, `query`, the meal commands and the index unless `--include-private` is passed on that command. The index never contains private entries and has no flag to.
 
+## Meal periods
+
+`food-period day|week|month|quarter|year [anchor]` selects the local calendar period containing the anchor (default today; weeks start Monday). Supply the dashboard’s `trackingStart` as `--tracking-start` to exclude trial entries. Without it the full history is available. Python callers can use `food_period(root, first, last, today, tracking_start)` with inclusive dates for any 1–366 day window.
+
+`daysElapsed` counts eligible dates through today; `daysLogged` counts those with at least one visible food entry, not necessarily complete days. Each day reports `logged`, `unlogged`, `beforeTracking` or `future`. Only logged days have totals and standing `entryIds` (match to `day` for drill-down). Empty periods have null totals and averages. A measured zero counts. Each nutrient’s `dailyAverage` divides by its own `daysReported`; optional estimates describe reported amounts only. Surface nonzero `unreadableLines` as incomplete coverage. A missing or stale index is an error, never an empty period.
+
 ## The SQLite view
+
+Each changed writer batch refreshes the view once before releasing the log lock. Scheduled and manual rebuilds use the same lock. If SQLite fails after an append, the writer warns on stderr; the event is already durable. Rebuild the index, do not repeat the capture.
 
 `generated/indexes/health/index.sqlite`, mode 0600, built by `rebuild` from the event files and swapped in whole. It is never an authority: deleting it loses nothing, and the same files rebuild the same rows. Tables: `events` (standing entries with payload JSON), `food_day`, `sleep_night`, `weight_series`, `bp_session`, and `meta`. `sql` runs one read-only `SELECT` (no `ATTACH`, `PRAGMA` or writes, at most 1,000 rows) and adds `"stale"` when the log has changed since the build. Day tables are filled by the same code that `day` uses, so the two agree.
 

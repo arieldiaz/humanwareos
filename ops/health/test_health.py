@@ -1,5 +1,6 @@
 """Tests for the health event log. Made-up events only; nothing here is anyone's body."""
-from datetime import datetime
+from datetime import date, datetime
+from unittest.mock import patch
 import io
 import json
 import os
@@ -148,6 +149,57 @@ class HealthLog(unittest.TestCase):
         meal_day = meals.main(["--tz", ZONE, "day", "2026-03-04"], stdout=(out := io.StringIO()), now=NOW)
         self.assertEqual((meal_day, json.loads(out.getvalue())["count"]), (0, 0), "the meal front end hides them too")
 
+    def test_index_follows_meal_writes_and_a_failed_refresh_is_not_a_failed_capture(self):
+        body = meal("2026-03-04T12:00:00-05:00", "Lunch", 400, "a")
+        entry = self.run_tool("add", body=body)["entry"]
+        self.assertEqual(self.run_tool("add", body=body)["status"], "exists")
+        self.assertEqual(self.run_tool("food-period", "day")["days"][0]["entryIds"], [entry["id"]])
+        self.run_tool("revise", entry["id"], body={"occurredAt": "2026-03-03T12:00:00-05:00"})
+        self.assertIsNone(self.run_tool("food-period", "day")["totals"])
+        self.assertEqual(self.run_tool("food-period", "week")["days"][1]["entryIds"], [entry["id"]])
+        self.run_tool("revise", entry["id"], body={"privacy": "private"})
+        self.assertEqual(self.run_tool("food-period", "week")["daysLogged"], 0)
+        self.run_tool("revise", entry["id"], body={"privacy": "normal"})
+        with patch.object(health, "_rebuild_locked", side_effect=sqlite3.OperationalError("disk full")):
+            self.run_tool("remove", entry["id"])
+        self.assertIn("stale", self.run_tool("sql", "SELECT 1"))
+        self.run_tool("food-period", "week", code=2)
+        self.assertFalse(self.run_tool("day", "yesterday")["entries"])
+        self.run_tool("rebuild")
+        self.assertEqual(self.run_tool("food-period", "week")["daysLogged"], 0)
+
+    def test_food_coverage_optional_nutrients_and_official_start(self):
+        monday = meal("2026-03-02T12:00:00-05:00", "Test", 999)
+        tuesday = meal("2026-03-04T03:00:00Z", "Drink", 0)
+        tuesday["payload"]["items"][0]["waterMl"] = 120
+        with patch.object(health, "_rebuild_locked", wraps=health._rebuild_locked) as refresh:
+            with health.Log(self.root, ZoneInfo(ZONE), NOW) as log:
+                for row in [monday, tuesday, meal("2026-03-04T12:00:00-05:00", "A", 310),
+                            meal("2026-03-04T13:00:00-05:00", "B", 90)]:
+                    log.add(row)
+            refresh.assert_called_once()
+        week = self.run_tool("food-period", "week", "--tracking-start", "2026-03-03")
+        self.assertEqual([d["state"] for d in week["days"]], ["beforeTracking", "logged", "logged"] + ["future"] * 4)
+        self.assertEqual((week["daysLogged"], week["daysElapsed"]), (2, 2))
+        self.assertEqual(week["totals"]["kcal"], 400)
+        self.assertEqual(week["dailyAverage"]["kcal"], 200)
+        self.assertEqual(week["dailyAverage"]["waterMl"], 120)
+        self.assertEqual(week["daysReported"]["waterMl"], 1)
+        self.assertEqual(len(week["days"][2]["entryIds"]), 2)
+        month = self.run_tool("food-period", "month")
+        self.assertEqual(month["days"][0]["state"], "unlogged")
+        self.assertIsNone(month["days"][0]["totals"])
+        self.assertEqual(month["daysLogged"], 3)
+        self.assertEqual(month["daysElapsed"], 4)
+
+    def test_calendar_periods_include_leap_days_and_cross_years(self):
+        for period, anchor, first, last in [
+                ("week", "2027-01-01", "2026-12-28", "2027-01-03"),
+                ("month", "2024-02-12", "2024-02-01", "2024-02-29"),
+                ("quarter", "2026-12-21", "2026-10-01", "2026-12-31"),
+                ("year", "2024-02-29", "2024-01-01", "2024-12-31")]:
+            self.assertEqual(tuple(map(str, health.calendar_bounds(period, date.fromisoformat(anchor)))), (first, last))
+
     def test_the_index_rebuilds_to_the_same_day_totals_and_nothing_depends_on_it(self):
         self.run_tool("add", body=meal("2026-03-04T08:00:00-05:00", "Eggs", 300, "c1", note="x"))
         self.run_tool("add", body=meal("2026-03-04T12:00:00-05:00", "Soup", 250.5))
@@ -172,7 +224,7 @@ class HealthLog(unittest.TestCase):
         self.assertEqual([(s["readings"], s["systolic"], s["diastolic"], s["pulseBpm"]) for s in sessions],
                          [(2, 127.0, 83.0, 60.0), (2, 119.0, 78.0, None)], "07:20 follows 07:05 by 15 minutes, 07:29 follows 07:20 by 9")
         path = health.index_path(self.root)
-        self.assertFalse(path.exists())
+        self.assertTrue(path.exists())
         built = self.run_tool("rebuild")
         self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
         self.assertEqual(built["entries"], 12)
@@ -196,11 +248,11 @@ class HealthLog(unittest.TestCase):
         self.assertEqual(sql("SELECT kcal FROM food_day")["rows"][0]["kcal"], self.run_tool("day", "2026-03-04")["food"]["totals"]["kcal"])
         self.assertNotIn("stale", sql("SELECT 1 AS one"))
         self.run_tool("add", body=weigh("2026-03-04T09:00:00-05:00", 79.0, "w9"))
-        self.assertIn("stale", sql("SELECT 1 AS one"), "the index says when the log has moved on")
+        self.assertNotIn("stale", sql("SELECT 1 AS one"))
         for statement in ("DELETE FROM events", "ATTACH DATABASE '/tmp/x.db' AS x", "PRAGMA writable_schema = 1", "SELECT 1; SELECT 2"):
             self.run_tool("sql", statement, code=2)
         connection = sqlite3.connect(path)
-        self.assertEqual(connection.execute("SELECT count(*) FROM events").fetchone()[0], 12, "refused statements changed nothing")
+        self.assertEqual(connection.execute("SELECT count(*) FROM events").fetchone()[0], 13, "refused statements changed nothing")
         connection.close()
 
     def test_a_query_reads_the_files_and_filters(self):
