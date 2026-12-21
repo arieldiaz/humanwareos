@@ -20,9 +20,11 @@ export const DEVICE_EMOJI = [[/watch/i, '⌚'], [/mac/i, '💻'], [/ipad/i, '�
 
 // Contexts the framework gives a procedure of its own, whichever agent the turn starts:
 // what the admitted turn is told beyond the mark. `meal` is the meal log in ops/meals.
-const MEALS = fileURLToPath(new URL('../../ops/meals/', import.meta.url));
+// Named through the runtime's stable reference when the service has one, so a turn follows
+// the procedure that is live now, not the runtime this process happened to start in.
+const meals = () => process.env.HUMANWARE_RUNTIME_ROOT ? join(process.env.HUMANWARE_RUNTIME_ROOT, 'framework/ops/meals/') : fileURLToPath(new URL('../../ops/meals/', import.meta.url));
 export const MARKS = {
-  meal: ({timeZone, dataRoot} = {}) => `This is something the owner ate or drank. Follow ${MEALS}README.md: estimate calories, macros and nutrition from the item and the note, log it with \`${dataRoot ? `HUMANWARE_DATA_ROOT=${quoted(dataRoot)} ` : ''}python3 ${quoted(`${MEALS}meals.py`)}${timeZone ? ` --tz ${quoted(timeZone)}` : ''} add\`, and reply with the estimate and the day's total. Log first; do not ask.`,
+  meal: ({timeZone, dataRoot} = {}, dir = meals()) => `This is something the owner ate or drank. Follow ${dir}README.md: look each food up in the catalog (foods.py beside it), estimate calories, macros and nutrition for the rest from the item and the note, log it with \`${dataRoot ? `HUMANWARE_DATA_ROOT=${quoted(dataRoot)} ` : ''}python3 ${quoted(`${dir}meals.py`)}${timeZone ? ` --tz ${quoted(timeZone)}` : ''} add\`, and reply with the estimate and the day's total. Log first; do not ask.`,
   journal: () => 'This is an entry for the owner\'s journal, not a request. Reply in one line unless the capture itself asks for something.',
 };
 // A path or name as one shell word; the runtime root may contain a space.
