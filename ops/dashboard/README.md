@@ -2,7 +2,7 @@
 
 The private dashboard at `/dashboard/` is a static page ([`surfaces/domain/dashboard/`](../../surfaces/domain/dashboard/)) that draws one JSON file. `dashboard.py` builds that file from the [health event log](../health/README.md), with no model and no network. The log's own code does every nutrition sum; this job only arranges days and weeks. Standard library only.
 
-The page has two views of the same data, chosen by its tabs: iPhone, the default (today's calories as one stack by macro with protein at the bottom, a dotted protein target and a line at what the day burned, then the same stack for each day of the week, then the meals), and Desktop, a workbench (the day against the clock, five weeks, every item). Both say when the data was built, mark it stale after twenty minutes, and say so when the file cannot be read.
+The page is one chart: the current week, a stack of calories by macro for each day with protein at the bottom, a thin red line at the protein target (drawn on the calorie axis from `targetEnergy`, so the protein segment reads against it), a tick at what a day burned when a source supplies it, and under each bar the day's calories and grams. The file carries more than the page draws (meals, five weeks, sleep, weight, workouts, the week's review); other readers, and later versions of the page, use it. The page says when the data was built, marks it stale after twenty minutes, and says so when the file cannot be read.
 
 ## Commands
 
@@ -40,8 +40,6 @@ A row applies from its day until the next row; its keys are the health log's nut
 - `meals`: today's food entries with their items and totals. `timeline`: today's running total after each meal.
 - `review`: when `--weekly-reviews` names a directory holding `<YYYY-Wnn>/review.md`, the bullets under `## Priorities` and, under `## Open items carried forward`, each plain line as a group with the bullets after it. A bullet wholly in parentheses is a placeholder and is dropped.
 - `sources`: for meals, sleep, calories burned, workouts and weight, whether the log has any (`live`, with the latest time), whether its importer has ever run (`waiting`), or neither (`not_connected` when an importer exists for it, `empty` when none does).
-
-The calorie line on the page is what the day burned, from the activity event; until an importer supplies one, calories are drawn without a line.
 
 ## What the instance supplies
 
