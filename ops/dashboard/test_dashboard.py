@@ -48,10 +48,20 @@ class Dashboard(unittest.TestCase):
         self.log("food", "drink", "2026-03-04T12:15:00-08:00", {"title": "Shake", "items": [SHAKE]})
         document = self.build()
         today = next(day for day in document["days"] if day["day"] == "2026-03-04")
-        self.assertEqual(today["food"], {"count": 2, "totals": {"kcal": 380, "proteinG": 52.5, "carbsG": 5, "fatG": 15}})
+        self.assertEqual(today["food"], {"count": 2, "totals": {"kcal": 380, "proteinG": 52.5, "carbsG": 5, "fatG": 15},
+                                         "energy": {"proteinG": 210, "carbsG": 20, "fatG": 135}})
         self.assertEqual([(m["at"], m["title"], m["totals"]["proteinG"]) for m in document["meals"]],
                          [("2026-03-04T08:00-08:00", "Eggs", 12.5), ("2026-03-04T12:15-08:00", "Shake", 40)])
         self.assertEqual([(p["at"][11:16], p["proteinG"], p["kcal"]) for p in document["timeline"]], [("08:00", 12.5, 180), ("12:15", 52.5, 380)])
+
+    def test_energy_by_macro_uses_four_four_nine_and_counts_alcohol_only_when_there_is_some(self):
+        wine = {"name": "Wine", "amount": "1 glass", "kcal": 125, "proteinG": 0.1, "carbsG": 4, "fatG": 0, "alcoholG": 15}
+        self.log("food", "drink", "2026-03-04T17:00:00-08:00", {"title": "Wine", "items": [wine]})
+        self.log("food", "meal", "2026-03-03T08:00:00-08:00", {"title": "Eggs", "items": [EGGS]})
+        by_day = {day["day"]: day["food"]["energy"] for day in self.build()["days"]}
+        self.assertEqual(by_day["2026-03-04"], {"proteinG": 0.4, "carbsG": 16, "fatG": 0, "alcoholG": 105})
+        self.assertEqual(by_day["2026-03-03"], {"proteinG": 50, "carbsG": 4, "fatG": 117})
+        self.assertEqual(by_day["2026-03-02"], {"proteinG": 0, "carbsG": 0, "fatG": 0})
 
     def test_the_window_is_five_whole_weeks_ending_this_sunday_and_later_days_are_future(self):
         document = self.build()
@@ -73,6 +83,7 @@ class Dashboard(unittest.TestCase):
         by_day = {day["day"]: day for day in document["days"]}
         self.assertEqual([by_day[d]["targets"] for d in ("2026-03-02", "2026-03-03", "2026-03-06")], [{}, {"proteinG": 100}, {"proteinG": 120}])
         self.assertEqual([by_day[d]["official"] for d in ("2026-03-02", "2026-03-03")], [False, True])
+        self.assertEqual([by_day[d]["targetEnergy"] for d in ("2026-03-02", "2026-03-06")], [{}, {"proteinG": 480}])
         self.assertEqual(document["targets"], {"proteinG": 100})
         self.assertEqual(document["weeks"][-1]["targets"], {"proteinG": 100 * 3 + 120 * 3})
 

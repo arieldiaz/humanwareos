@@ -24,6 +24,9 @@ import health  # noqa: E402
 SCHEMA_VERSION = 1
 DAYS = 35  # five weeks back from the end of the current week
 MACROS = health.REQUIRED_NUTRIENTS
+# Energy per gram, the general (Atwater) factors. A stack of these is how the page splits a day's calories by
+# macro; it can differ a little from the logged kcal, which comes from labels and estimates.
+KCAL_PER_GRAM = {"proteinG": 4, "carbsG": 4, "fatG": 9, "alcoholG": 7}
 # What each number on the page depends on, and which importer's sync state says it has ever run.
 SOURCES = (("food", "Meals", ("food",), None), ("sleep", "Sleep", ("sleep",), "oura"),
            ("burn", "Calories burned", ("activity",), "oura"), ("workout", "Workouts", ("workout",), None),
@@ -93,6 +96,12 @@ def read_review(root: Path | None, week: str) -> dict | None:
             "carried": [g for g in groups if g["items"]]}
 
 
+def energy(totals: dict) -> dict:
+    """Calories each macro supplies, from its grams: {"proteinG": kcal, ...}. Alcohol only when there is some."""
+    return {key: round(totals[key] * factor, 1) for key, factor in KCAL_PER_GRAM.items()
+            if key in totals and (totals[key] or key != "alcoholG")}
+
+
 def day_row(entries: list[dict], day: str, today: str, tracking_start: str | None, targets: list[dict]) -> dict:
     summary = health.day_summary(entries, day)
     activity = [e["payload"] for e in entries if e["domain"] == "activity"]
@@ -104,8 +113,9 @@ def day_row(entries: list[dict], day: str, today: str, tracking_start: str | Non
                  "calories": e["payload"].get("calories"), "distanceMeters": e["payload"].get("distanceMeters"),
                  "startedAt": e["occurredAt"], "source": e["source"]} for e in entries if e["domain"] == "workout"]
     return {"day": day, "future": day > today, "official": bool(tracking_start) and day >= tracking_start,
-            "food": {"count": summary["food"]["count"], "totals": summary["food"]["totals"]},
-            "targets": targets_for(targets, day), "burn": burn,
+            "food": {"count": summary["food"]["count"], "totals": summary["food"]["totals"],
+                     "energy": energy(summary["food"]["totals"])},
+            "targets": targets_for(targets, day), "targetEnergy": energy(targets_for(targets, day)), "burn": burn,
             "sleep": {"totalSleepSeconds": sleep["totalSleepSeconds"], "score": sleep["score"]} if sleep else None,
             "weightKg": weights[-1]["weightKg"] if weights else None, "workouts": workouts}
 

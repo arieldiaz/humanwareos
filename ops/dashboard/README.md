@@ -35,7 +35,7 @@ A row applies from its day until the next row; its keys are the health log's nut
 
 `schemaVersion`, `generatedAt`, `timeZone`, `today`, `trackingStart`, `targets` (today's), `unreadableLines`, and:
 
-- `days`: five whole weeks ending this Sunday. Each day has `future`, `official`, `food` (`count` and `totals`), its `targets`, `burn` (the activity event's `totalCalories`, `activeCalories`, `steps`), `sleep` (`totalSleepSeconds`, `score`), `weightKg`, and `workouts`.
+- `days`: five whole weeks ending this Sunday. Each day has `future`, `official`, `food` (`count`, `totals`, and `energy`: the calories each macro supplies at 4, 4 and 9 kcal a gram, with alcohol at 7 when there is some), its `targets` and `targetEnergy` (the same targets in calories, so a protein target can be drawn on a calorie axis), `burn` (the activity event's `totalCalories`, `activeCalories`, `steps`), `sleep` (`totalSleepSeconds`, `score`), `weightKg`, and `workouts`.
 - `weeks`: one per week, with `daysElapsed`, `daysLogged`, food `totals` over the logged days, `targets`, workout count and duration, and average sleep and burn. A day with no food log is unknown, not zero, so it is left out of sums and averages.
 - `meals`: today's food entries with their items and totals. `timeline`: today's running total after each meal.
 - `review`: when `--weekly-reviews` names a directory holding `<YYYY-Wnn>/review.md`, the bullets under `## Priorities` and, under `## Open items carried forward`, each plain line as a group with the bullets after it. A bullet wholly in parentheses is a placeholder and is dropped.

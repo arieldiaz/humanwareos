@@ -6,8 +6,9 @@ import VisionKit
 #endif
 
 /// Gives this device its own capture credential by scanning the code shown on
-/// the private domain, and shows which credential it holds. PROVISIONAL: it
-/// follows the per-device credential proposal and changes with it.
+/// the private domain, and shows which credential it holds. A page of
+/// Settings. PROVISIONAL: it follows the per-device credential proposal and
+/// changes with it.
 public struct EnrollmentView: View {
     @Bindable var center: CaptureCenter
     @State private var pasted = ""
@@ -17,8 +18,8 @@ public struct EnrollmentView: View {
     public init(center: CaptureCenter) { self.center = center }
 
     public var body: some View {
-        NavigationStack {
-            Form {
+        Form {
+            Group {
                 if let device = center.enrolledDevice {
                     Section("This device") {
                         LabeledContent("Credential", value: device)
@@ -39,9 +40,8 @@ public struct EnrollmentView: View {
                 }
                 if let problem { Section { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) } }
             }
-            .navigationTitle("Device")
-            .toolbar { Button("Done") { dismiss() } }
         }
+        .navigationTitle("Device")
     }
 
     private func enroll(_ code: String) {

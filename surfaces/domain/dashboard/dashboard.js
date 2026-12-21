@@ -100,6 +100,47 @@ function dayBars({days, key, today, compact = false, caption}) {
     el('figcaption', {}, caption || metric.label), plot, labels);
 }
 
+const MACROS = [['proteinG', 'Protein'], ['carbsG', 'Carbs'], ['fatG', 'Fat'], ['alcoholG', 'Alcohol']];
+
+// A day's calories stacked by macro, protein at the bottom so its top reads against the dotted protein
+// target; a solid tick marks what the day burned. The number above a stack is the calories as logged.
+function macroBars({days, today, caption}) {
+  const stacks = days.map((day) => (day.food.count && day.food.energy
+    ? MACROS.map(([key]) => day.food.energy[key] ?? 0) : null));
+  const heights = stacks.map((stack) => (stack ? stack.reduce((sum, value) => sum + value, 0) : null));
+  const target = days.findLast((day) => day.targetEnergy?.proteinG);
+  const firstTarget = days.findIndex((day) => day.targetEnergy?.proteinG);
+  const scale = axis([...heights.filter((value) => value !== null), target?.targetEnergy.proteinG,
+    ...days.map((day) => day.burn?.totalCalories)], 400);
+  const used = MACROS.filter((_, index) => index < 3 || stacks.some((stack) => stack && stack[index] > 0));
+  const plot = el('div', {class: 'd-plot'},
+    target ? el('div', {class: 'd-plot-ref', style: `bottom:${pct(target.targetEnergy.proteinG, scale)};left:${(Math.max(firstTarget, 0) / days.length * 100).toFixed(2)}%`},
+      el('span', {}, `protein target ${whole(target.targets.proteinG)} g`)) : null,
+    days.map((day, index) => {
+      const stack = stacks[index];
+      const state = day.future ? 'd-future' : !stack ? 'd-unlogged' : day.official ? '' : 'd-before';
+      const text = day.future ? 'not yet' : !stack ? 'nothing logged'
+        : `${whole(day.food.totals.kcal)} kcal: ${MACROS.map(([key, label], i) => (stack[i] ? `${label.toLowerCase()} ${whole(day.food.totals[key] ?? 0)} g` : null)).filter(Boolean).join(', ')}`
+          + (day.burn?.totalCalories ? `; burned ${whole(day.burn.totalCalories)}` : '');
+      return el('div', {class: `d-col ${state} ${day.day === today ? 'd-today' : ''}`, title: `${monthDay(day.day)}: ${text}`},
+        stack ? el('span', {class: 'd-col-value'}, whole(day.food.totals.kcal)) : null,
+        day.future ? null : stack
+          ? el('div', {class: 'd-stack', style: `height:${pct(heights[index], scale)}`},
+            stack.map((value, i) => (value ? el('i', {class: `d-m-${MACROS[i][0]}`, style: `flex-grow:${value}`}) : null)))
+          : el('i', {class: 'd-col-bar'}),
+        day.burn?.totalCalories ? el('i', {class: 'd-col-burn', style: `bottom:${pct(day.burn.totalCalories, scale)}`}) : null);
+    }));
+  const labels = el('div', {class: 'd-plot-x', 'aria-hidden': 'true'}, days.map((day) => el('span', {class: day.day === today ? 'd-today' : ''},
+    weekdayShort(day.day).slice(0, 2), el('br'), String(dayNumber(day.day)))));
+  const keys = el('ul', {class: 'd-keys', 'aria-hidden': 'true'},
+    used.map(([key, label]) => el('li', {}, el('i', {class: `d-m-${key}`}), label)),
+    el('li', {}, el('i', {class: 'd-key-target'}), 'Protein target'), el('li', {}, el('i', {class: 'd-key-burn'}), 'Burned'));
+  const described = days.filter((day) => !day.future).map((day, i) => `${monthDay(day.day)} ${stacks[i] ? `${whole(day.food.totals.kcal)} calories, ${whole(day.food.totals.proteinG)} grams protein` : 'nothing logged'}`).join('. ');
+  return el('figure', {class: 'd-chart d-macros', role: 'img',
+    'aria-label': `Calories by macro per day. ${described}.${target ? ` Dotted line: protein target ${whole(target.targets.proteinG)} grams.` : ''}`},
+    el('figcaption', {}, caption || 'Calories by macro'), plot, labels, keys);
+}
+
 // Today's running total against the clock: a step at each meal, the dotted target, and a line at now.
 function throughTheDay(key) {
   const metric = METRICS[key];
@@ -264,7 +305,7 @@ function dayLine() {
     el('p', {}, [count ? `Day ${count} of tracking` : null, `week ${data.weeks.find((week) => week.current).number}`].filter(Boolean).join(' · ')));
 }
 
-const LEGEND = 'Solid bar: logged. Dotted line: the target, or for calories what the day burned. Dashed stub: nothing logged, which is not the same as nothing eaten. Outlined bar: before tracking began.';
+const LEGEND = 'A stack is the calories each macro supplies (4, 4 and 9 kcal a gram), protein at the bottom; the number above it is the calories as logged, which can differ a little. Dotted line: the protein target. Solid tick: what the day burned. Dashed stub: nothing logged, which is not the same as nothing eaten. Outlined bar: before tracking began.';
 
 function phoneView() {
   const week = data.weeks.find((entry) => entry.current);
@@ -272,7 +313,7 @@ function phoneView() {
   return el('div', {class: 'd-phone'}, dayLine(),
     el('section', {}, todayMeters()),
     el('section', {}, el('h2', {}, `Week ${week.number}`),
-      dayBars({days, key: 'proteinG', today: data.today}), dayBars({days, key: 'kcal', today: data.today}), weekMeters(week)),
+      macroBars({days, today: data.today}), weekMeters(week)),
     el('section', {}, el('h2', {}, 'Meals today'), mealList()),
     el('section', {}, el('h2', {}, 'Body'), facts()),
     priorities({full: false}),
@@ -287,7 +328,7 @@ function wideView() {
     el('div', {class: 'd-grid'},
       el('section', {class: 'd-today-col'}, el('h2', {}, 'Today'), todayMeters(), throughTheDay('proteinG'), throughTheDay('kcal'), facts()),
       el('section', {class: 'd-week-col'}, el('h2', {}, `Week ${week.number}`),
-        el('div', {class: 'd-pair'}, dayBars({days, key: 'proteinG', today: data.today}), dayBars({days, key: 'kcal', today: data.today})),
+        el('div', {class: 'd-pair'}, macroBars({days, today: data.today}), dayBars({days, key: 'proteinG', today: data.today})),
         weekMeters(week),
         el('h2', {}, 'Five weeks'),
         el('div', {class: 'd-pair'}, dayBars({days: data.days, key: 'proteinG', today: data.today, compact: true}),

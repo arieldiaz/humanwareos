@@ -3,10 +3,13 @@
 :root {
   --d-protein: #287cc7;
   --d-kcal: #4f5a68;
+  --d-carbs: #5e8a66;
+  --d-fat: #b38a12;
+  --d-alcohol: #7a62a8;
   --d-warn: #9a5b00;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --d-protein: #5aa6e6; --d-kcal: #aab4c2; --d-warn: #e0a758; }
+  :root { --d-protein: #5aa6e6; --d-kcal: #aab4c2; --d-carbs: #9cc2a2; --d-fat: #e3c55a; --d-alcohol: #b9a8d6; --d-warn: #e0a758; }
 }
 
 .d-status { font: 500 13px/1.3 var(--os-font); color: var(--muted); white-space: nowrap; }
@@ -53,6 +56,16 @@
 .d-col.d-unlogged .d-col-bar { height: 7px; background: none; border: 1px dashed var(--faint); border-bottom: 0; }
 .d-col.d-before .d-col-bar { background: none; border: 1.5px solid var(--faint); border-bottom: 0; }
 .d-col.d-before .d-col-value { color: var(--muted); font-weight: 500; }
+.d-stack { display: flex; flex-direction: column-reverse; width: 72%; max-width: 46px; min-height: 3px; border-radius: 3px 3px 0 0; overflow: hidden; }
+.d-stack i { display: block; flex-basis: 0; min-height: 0; }
+.d-m-proteinG { background: var(--d-protein); } .d-m-carbsG { background: var(--d-carbs); }
+.d-m-fatG { background: var(--d-fat); } .d-m-alcoholG { background: var(--d-alcohol); }
+.d-col.d-before .d-stack { opacity: .45; }
+.d-col-burn { position: absolute; left: 4%; right: 4%; height: 0; border-top: 2px solid var(--muted); z-index: 1; }
+.d-keys { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 0; padding: 0; font-size: 12px; color: var(--muted); }
+.d-keys i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.d-keys .d-key-target { width: 16px; height: 0; border-radius: 0; border-top: 2px dotted var(--ink); vertical-align: 3px; }
+.d-keys .d-key-burn { width: 16px; height: 0; border-radius: 0; border-top: 2px solid var(--muted); vertical-align: 3px; }
 .d-plot-ref { position: absolute; right: 0; height: 0; border-top: 2px dotted var(--ink); z-index: 1; pointer-events: none; }
 .d-plot-ref span { position: absolute; right: 0; bottom: 3px; font-size: 12px; font-weight: 650; background: var(--bg); padding: 0 4px; white-space: nowrap; }
 .d-plot-x { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; margin-top: 5px; font-size: 12px; line-height: 1.2; color: var(--muted); text-align: center; }

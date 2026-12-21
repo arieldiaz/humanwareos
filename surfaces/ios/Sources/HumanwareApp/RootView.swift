@@ -2,10 +2,11 @@ import HumanwareKit
 import HumanwareShared
 import SwiftUI
 
-/// The whole app: three screens. Capture is first because the app opens to record.
+/// The whole app: three screens. Home is first: the day at a glance, and the four captures under the thumb.
 public struct RootView: View {
     @State private var center: CaptureCenter
     @State private var threads: ThreadsModel
+    @State private var dashboard: DashboardModel
     @State private var tab = Tab.capture
     /// A quick action on its way to the Capture screen.
     @State private var action: CaptureAction?
@@ -20,12 +21,13 @@ public struct RootView: View {
         let environment = center.environment
         _center = State(initialValue: center)
         _threads = State(initialValue: ThreadsModel(endpoint: environment.configuration.threadsURL, cache: environment.threadCache))
+        _dashboard = State(initialValue: DashboardModel(endpoint: environment.configuration.dashboardURL, cache: environment.dashboardCache))
         today = environment.configuration.todayURL
     }
 
     public var body: some View {
         TabView(selection: $tab) {
-            CaptureView(center: center, action: $action).tabItem { Label("Capture", systemImage: "mic") }.tag(Tab.capture)
+            CaptureView(center: center, dashboard: dashboard, action: $action).tabItem { Label("Home", systemImage: "house") }.tag(Tab.capture)
             TodayView(threads: threads, page: today).tabItem { Label("Today", systemImage: "sun.max") }.tag(Tab.today)
             ThreadsView(model: threads).tabItem { Label("Threads", systemImage: "list.bullet") }.tag(Tab.threads)
         }
@@ -47,6 +49,7 @@ public struct RootView: View {
             // Coming forward: hand over recordings, and send now what waits, including retries in their backoff.
             guard phase == .active else { return }
             center.handOverRecordings(now: true)
+            Task { await dashboard.load() }
         }
     }
 }
