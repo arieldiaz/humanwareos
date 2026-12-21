@@ -1,14 +1,14 @@
 # Runtime and deployment
 
-The HumanwareOS runtime is an immutable build assembled from a framework revision and a private instance revision. It is generated, verified, activated atomically, and never edited in place.
-
 Budget: 1,200 words. Over it, consolidate.
+
+## Gateway continuity
+
+Before designing a runtime change, read the current `docs/runtime.md`. Prefer a switch, then a proven live reload. Keep logic in services or scripts loaded through `current`; OpenClaw patches force a restart. Before merge, report the candidate’s deploy path against the active build using `scripts/openclaw-cutover.sh path`. If restart is required, redesign or explain why neither alternative works and obtain explicit approval before merging.
 
 ## Build inputs and output
 
-Inputs are the clean framework checkout at build time (unpinned by the instance); the private instance revision with its manifest, identity overlays, runtime profiles, channel declarations, one OpenClaw configuration overlay, local-server configuration, surface routes, and secret key references; and the data-root location and schema versions, but no personal data. The builder writes `<runtimeRoot>/runtime/<build-id>` with a manifest recording both source revisions, every rendered file hash, schema versions, builder version, creation time, and compatibility requirements.
-
-The runtime contains no session, memory, log, media, cache, or artifact state; those paths resolve into the data plane or runtime-state root. Instance `ops/` is never a runtime input. Instance local-server files are assembled under `config/services/` so launchd services keep stable targets when `current` changes. Humanware owns reusable service implementations and release mechanics; the instance owns which local services run plus host routes, ports, paths, and secret references.
+The clean framework checkout (not pinned by the instance) and private instance supply code, instructions, configuration, routes, service definitions, secret references and data paths, never personal or mutable state. Instance `ops/` is excluded. Each immutable `<runtimeRoot>/runtime/<build-id>` records both revisions, file hashes, versions, creation time and compatibility requirements. Verify and activate atomically; rebuild, never edit in place. The framework owns service implementations and release mechanics. The instance chooses services, routes, ports, paths and secret references. Instance services use stable `current/config/services/` targets.
 
 ## Activation
 
@@ -22,7 +22,7 @@ The gateway loads its plugins and secret helper from `<runtimeRoot>/gateway-code
 
 Each path restarts every running keepalive local service whose own files differ; a failure is reported, never rolled back. The report names the path and its reasons and, for a switch or reload, the gateway's process, start time, and uptime before and after.
 
-A setting joins the live set only after proof on an isolated gateway. Keep gateway plugins thin and self-contained: logic in a script the plugin starts from `current` ships by switch, the gateway cannot restore a plugin that imports outside its own directory, and every carried OpenClaw patch forces a restart.
+A setting joins the live set only after proof on an isolated gateway. Keep plugins self-contained: the gateway cannot restore one importing outside its directory.
 
 Every deploy consumes a single-use record of operator approval before changing anything and keeps it in the report: scoped to the instance and action, expiring within 30 minutes, with approver, reason, initiating session/thread, pull request, and separate permissions to restart the gateway and to interrupt active sessions. Derive it from task authority under `docs/permission-model.md`, which reserves restart permission for explicit approval; expiry limits execution, not authority, and a replacement may cover an in-scope retry, never broaden it. A restart freeze blocks every deploy. A change needing a restart is refused, nothing changed, unless the record permits one (`--allow-restart`). Active sessions block a restart not approved to interrupt them. Missing, malformed, expired, reused, or unscoped records fail closed.
 
