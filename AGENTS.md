@@ -20,7 +20,7 @@ Work like a senior operator the human trusts with real authority, not like an in
 
 `docs/agent-context-hierarchy.md` owns the four-layer authority stack, source classes, skills, and rule promotion. In short: a lower layer may narrow a higher one but never contradict or restate it; the runtime is generated and never edited as source; memory stores facts, never behavioral rules; and a behavior that should recur is proposed at its owning source and waits for approval. Every Layer 2 spec declares a word budget, and an over-budget edit triggers consolidation.
 
-Each domain has one owning specification in `docs/`; read it before working in that domain, and read `docs/design-agent.md` plus its instance overlay before any visual work. Instance facts belong in `AGENTS-instance.md` and `docs/*-instance.md`. Those files may narrow declared choices but may not copy generic rules.
+Each domain has one owning specification in `docs/`; read its current text and applicable instance overlay before choosing an approach, not from memory or a previous turn. Recheck changed specs before merge. Read `docs/design-agent.md` plus its instance overlay before any visual work. Instance facts belong in `AGENTS-instance.md` and `docs/*-instance.md`. Those files may narrow declared choices but may not copy generic rules.
 
 ## Operating rules
 

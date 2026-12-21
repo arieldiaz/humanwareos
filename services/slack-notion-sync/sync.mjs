@@ -347,6 +347,23 @@ function reactionForStatus(status) {
   return Object.entries(STATUS_BY_REACTION).find(([name, label]) => name !== "hand" && label === status)?.[0] ?? null;
 }
 
+// The adapter can copy a routing key into the panel on a follow-up. Use the
+// exact root already fetched for this transition, never a channel-wide sweep.
+export async function repairThreadTitle({root, channelId, channelName}, bots, write = slackWrite) {
+  const session = root.agent_session;
+  if (!session?.title || !root.text?.trim() || !isSlackMessageRoot(root)) return;
+  const id = channelId.toLowerCase();
+  const key = `slack:channel:${id}:thread:${root.ts}`;
+  const generated = [key, `slack:g-${id}`].some(value => session.title === value || session.title === value.replaceAll(":", "_"));
+  const room = session.title.match(/^slack[:_][a-z0-9-]+-[#_]([a-z0-9_-]+)$/i);
+  if (!generated && (!room || room[1] !== channelName)) return;
+  const bot = bots.find(b => b.userId === root.user && session.agent_bot_user_ids?.includes(b.userId));
+  if (!bot) return;
+  const title = root.text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")
+    .replaceAll(";", ",").replace(/\s+/g, " ").trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
+  if (title && title !== session.title) await write(bot.token, "agents.sessions.rename", {channel_id: channelId, thread_ts: root.ts, title});
+}
+
 export async function writeManagedBotStatus(root, channelId, threadTs, status, bots, preferredName = null, callSlackWrite = slackWrite) {
   const desired = reactionForStatus(status);
   const held = [];
@@ -810,6 +827,9 @@ async function main() {
         if (!MIGRATION_WRITEBACK) throw new Error("bot-owned status commands are disabled");
         const item = await discoverSlackRoot(command.channelId, command.messageTs);
         if (!item) throw new Error("status target is not a Slack message root");
+        await repairThreadTitle(item, statusBots).catch(error => {
+          console.error(JSON.stringify({event: "slack_title_repair_failed", threadKey, error: error.message}));
+        });
         if (!statusCommandApplies(command, item.root, HUMAN_STATUS_ACTORS, statusBotIds)) {
           // A human status is never shown beside a bot's, even when the human's reaction event never arrived.
           if (statusesFromRoot(item.root).length) await writeManagedBotStatus(item.root, item.channelId, item.root.ts, null, statusBots);
