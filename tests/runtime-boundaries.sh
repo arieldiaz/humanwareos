@@ -82,6 +82,9 @@ for lib in "$FRAMEWORK"/ops/lib/*.py; do [ -f "$DEPENDENCY_BUILD/framework/ops/l
 [ -f "$DEPENDENCY_BUILD/framework/ops/session-records/session_records.py" ]
 [ -f "$DEPENDENCY_BUILD/framework/ops/journal/journal.py" ]
 [ -f "$DEPENDENCY_BUILD/framework/ops/photos/photos.py" ]
+# The dashboard job imports ../health, so both ship.
+[ -f "$DEPENDENCY_BUILD/framework/ops/dashboard/dashboard.py" ]
+[ -f "$DEPENDENCY_BUILD/framework/ops/health/health.py" ]
 # The instance installer builds its signed service app and renders its jobs from the runtime copy.
 [ -x "$DEPENDENCY_BUILD/framework/surfaces/macos/service-app/build.sh" ]
 [ -f "$DEPENDENCY_BUILD/framework/surfaces/macos/service-app/launcher.c" ]
