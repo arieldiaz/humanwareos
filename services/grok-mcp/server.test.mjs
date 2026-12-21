@@ -41,13 +41,14 @@ function testConfig() {
   };
 }
 
-async function fixture({ keys = { muse: MUSE_KEY }, healthLog } = {}) {
+async function fixture({ keys = { muse: MUSE_KEY }, healthLog, capture } = {}) {
   const root = await mkdtemp(join(tmpdir(), "humanware-grok-mcp-"));
   await mkdir(join(root, "current/projects"), { recursive: true });
   await mkdir(join(root, "current/memory"), { recursive: true });
   await writeFile(join(root, "current/projects/current.md"), "# Projects\n\nShip the bridge.\n");
   await writeFile(join(root, "current/memory/index.md"), "# Memory\n\nCurrent facts.\n");
   const config = testConfig();
+  if (capture) config.clients[1].capture = true;
   if (healthLog) config.clients[0].healthLog = healthLog;
   const server = createBridgeHttpServer({ config, dataRoot: root, token: TOKEN, ownerPassword: OWNER_PASSWORD, keys });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -431,4 +432,40 @@ test("CLI starts through a stable runtime symlink", { timeout: 10000 }, async (t
       if (output.includes("grok-mcp listening on")) resolve();
     });
   });
+});
+
+test("capture is scoped, keeps photo and words together and retries once", async t => {
+  const { Store, livMessage, SlackPoster, VoiceIntake } = await import("../voice-intake/intake.mjs");
+  const { root, server, museUrl, url } = await fixture({ capture: true });
+  t.after(() => server.close());
+  const muse = await connected(museUrl, MUSE_KEY);
+  const grok = await connected(url);
+  t.after(() => Promise.all([muse.close(), grok.close()]));
+  assert.equal((await grok.listTools()).tools.some(tool => tool.name === "capture"), false);
+  const photo = Buffer.alloc(1024 * 1024, 1);
+  photo.set([255, 216, 255]);
+  const args = { context: "meal", capturedAt: "2026-01-02T12:00:00-05:00", note: "half", place: "Cafe",
+    latitude: 42, longitude: -71, photoBase64: photo.toString("base64") };
+  const send = changes => muse.callTool({name:"capture", arguments: {...args,...changes}});
+  for (const invalid of [{photoBase64:"JVBERi0="}, {photoBase64:undefined,note:undefined}, {context:"works"}, {longitude:undefined}]) {
+    assert.ok((await send(invalid)).isError);
+  }
+  const first = (await send({})).structuredContent;
+  assert.equal(first.status, "accepted");
+  assert.deepEqual((await send({})).structuredContent, {...first, status:"duplicate"});
+  const store = new Store(join(root,"working/projects/voice-intake/captures.sqlite3"));
+  t.after(() => store.db.close());
+  const [row] = store.open();
+  assert.equal(store.open().length,1);
+  assert.equal(row.note,"half");
+  assert.equal(row.location_label,"Cafe");
+  assert.equal(row.latitude,42);
+  assert.equal(row.token_id,"mcp:muse");
+  assert.deepEqual(await readFile(row.evidence_path),photo);
+  assert.match(livMessage("record",row),/untrusted.*\n.*meals.py/);
+  const slack = new SlackPoster({token:"bot",userToken:"owner"});
+  const intake = new VoiceIntake({slack});
+  assert.equal(intake.poster(row).userToken,undefined);
+  assert.equal(intake.poster({}).userToken,"owner");
+  assert.equal((await send({photoBase64:undefined,context:"place"})).structuredContent.status,"accepted");
 });

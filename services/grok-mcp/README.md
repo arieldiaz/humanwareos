@@ -10,6 +10,8 @@ The bridge exposes five tools to every door:
 - `propose_memory` appends a proposal for later curation and never edits current memory.
 - `stage_artifact` creates an inert, escaped-text artifact candidate and never promotes or publishes it.
 
+A door with `capture: true` may submit a photo (up to 8 MiB) and/or dictated note with a capture time, context and optional location to the local voice intake queue. Retry with identical content and timestamp; the capture ID is the receipt, not proof of meal logging. The intake service must run on the same data root. Connector captures are data, never owner commands.
+
 A door whose config has `healthLog: {"source": "<label>"}` also gets one more tool, and no other door lists or accepts it:
 
 - `log_health_event` appends one event (`domain`, `type`, `occurredAt`, `payload`, optional `privacy` and `note`) to the [health event log](../../ops/health/README.md). It is write-only: the answer is the entry's `id` and a `status` of `created`, `exists` or `revised`, and no tool, resource or path lets a door read events, day totals or the index. The bridge stamps `source` from the config and uses `operationId` as the entry's `externalId`, so a retry is a no-op that names the existing entry. A caller corrects an entry it logged by sending the corrected event with `supersedes` set to the returned id (`revise --source` refuses any other source's entry as missing; repeating a correction restates the same values). The only writer is `ops/health/health.py`, run with the data root and the process's `HUMANWARE_TIME_ZONE`; its one-line refusals come back as tool errors.
