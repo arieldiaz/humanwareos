@@ -2,11 +2,35 @@ import Charts
 import HumanwareKit
 import SwiftUI
 
+/// Home: the day and the week as charts, and nothing else. Where the numbers
+/// come from, and whether each source is connected, is in Settings.
+struct HomeView: View {
+    @Bindable var dashboard: DashboardModel
+    let openSettings: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                DashboardSection(model: dashboard).padding([.horizontal, .top])
+            }
+            .refreshable { await dashboard.load() }
+            .navigationTitle(Date.now.formatted(.dateTime.weekday(.wide).month().day()))
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) { Button("Settings", systemImage: "gearshape", action: openSettings) }
+            }
+            .task { await dashboard.load() }
+        }
+    }
+}
+
 /// The home screen's two charts: today's calories stacked by macro, and the
 /// same stack for each day of the week. Protein is the bottom of every stack,
 /// so its top reads against the dotted protein target; a solid line marks what
-/// the day burned. Meaning never rests on color alone: the legend names each
-/// part with its number, and each line carries its label.
+/// the day burned. Meaning never rests on color alone: one line under each
+/// chart names its parts.
 struct DashboardSection: View {
     @Bindable var model: DashboardModel
 
@@ -14,7 +38,7 @@ struct DashboardSection: View {
         if let snapshot = model.snapshot, let today = snapshot.todayRow {
             VStack(alignment: .leading, spacing: 18) {
                 if model.isStale { StaleNotice(sampledAt: snapshot.generatedAt) }
-                TodayEnergy(day: today, burnNote: snapshot.burnNote)
+                TodayEnergy(day: today)
                 WeekEnergy(days: snapshot.week, today: snapshot.today)
             }
         } else {
@@ -38,18 +62,6 @@ extension MacroAmount.Kind {
     }
 }
 
-extension DashboardSnapshot {
-    /// Why no calories-burned line is drawn, or nil when one is.
-    var burnNote: String? {
-        switch burnState {
-        case nil: nil
-        case "not_connected": "\((burnImporter ?? "source").capitalized) is not connected, so no burned line yet."
-        case "waiting": "Connected; no burned calories have arrived yet."
-        default: "No burned calories in the log yet."
-        }
-    }
-}
-
 private func whole(_ value: Double) -> String { value.rounded().formatted(.number.precision(.fractionLength(0))) }
 
 /// The top of a calorie axis: headroom above the tallest thing drawn, so a line is never the top edge.
@@ -59,7 +71,6 @@ private func ceiling(_ values: [Double?]) -> Double {
 
 private struct TodayEnergy: View {
     let day: DashboardDay
-    let burnNote: String?
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -70,11 +81,8 @@ private struct TodayEnergy: View {
                 Text(whole(day.calories)).font(.title2.bold()).monospacedDigit()
                 Text("kcal").font(.subheadline).foregroundStyle(.secondary)
             }
-            HStack(alignment: .top, spacing: 16) {
-                chart.frame(width: 124, height: 176)
-                legend
-            }
-            if let burnNote { Text(burnNote).font(.footnote).foregroundStyle(.secondary) }
+            chart.frame(height: 156)
+            InlineLegend(kinds: day.macros.map(\.kind), lines: false)
         }
         .accessibilityElement(children: .contain)
     }
@@ -82,7 +90,7 @@ private struct TodayEnergy: View {
     private var chart: some View {
         Chart {
             ForEach(day.macros) { macro in
-                BarMark(x: .value("Day", "Today"), y: .value("Calories", macro.calories), width: .ratio(0.62))
+                BarMark(x: .value("Day", "Today"), y: .value("Calories", macro.calories), width: .fixed(84))
                     .foregroundStyle(macro.kind.color(scheme))
             }
             if let target = day.proteinTargetCalories {
@@ -97,25 +105,6 @@ private struct TodayEnergy: View {
         .chartXAxis(.hidden)
         .chartYAxis { AxisMarks(position: .leading) }
         .accessibilityLabel(summary)
-    }
-
-    private var legend: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            // Top of the stack first, as it is drawn.
-            ForEach(day.macros.reversed()) { macro in
-                LegendRow(swatch: .fill(macro.kind.color(scheme)), name: macro.kind.label,
-                          value: "\(whole(macro.grams)) g", detail: "\(whole(macro.calories)) kcal")
-            }
-            Divider()
-            if let grams = day.proteinTargetGrams, let protein = day.protein {
-                let left = grams - protein.grams
-                LegendRow(swatch: .dotted, name: "Protein target", value: "\(whole(grams)) g",
-                          detail: left > 0 ? "\(whole(left)) g to go" : "\(whole(-left)) g over")
-            }
-            LegendRow(swatch: .line, name: "Burned", value: day.burnedCalories.map { "\(whole($0)) kcal" } ?? "no data", detail: nil)
-            if !day.isLogged { Text("Nothing logged yet today.").font(.footnote).foregroundStyle(.secondary) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var summary: String {
@@ -140,14 +129,7 @@ private struct WeekEnergy: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             chart.frame(height: 164)
-            HStack(spacing: 14) {
-                ForEach(kinds, id: \.self) { kind in
-                    Label { Text(kind.label) } icon: { Swatch(style: .fill(kind.color(scheme))) }
-                }
-                Label { Text("Target") } icon: { Swatch(style: .dotted) }
-                Label { Text("Burned") } icon: { Swatch(style: .line) }
-            }
-            .font(.caption).foregroundStyle(.secondary).labelStyle(TightLabel())
+            InlineLegend(kinds: kinds, lines: true)
         }
         .accessibilityElement(children: .contain)
     }
@@ -247,24 +229,23 @@ private struct Swatch: View {
     }
 }
 
-private struct LegendRow: View {
-    let swatch: SwatchStyle
-    let name: String
-    let value: String
-    let detail: String?
+/// A chart's legend on one line: each macro by name, and for the week the two lines as well.
+private struct InlineLegend: View {
+    let kinds: [MacroAmount.Kind]
+    let lines: Bool
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Swatch(style: swatch).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(name).font(.caption).foregroundStyle(.secondary)
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(value).font(.subheadline.weight(.semibold)).monospacedDigit()
-                    if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
-                }
+        HStack(spacing: 14) {
+            ForEach(kinds, id: \.self) { kind in
+                Label { Text(kind.label) } icon: { Swatch(style: .fill(kind.color(scheme))) }
+            }
+            if lines {
+                Label { Text("Target") } icon: { Swatch(style: .dotted) }
+                Label { Text("Burned") } icon: { Swatch(style: .line) }
             }
         }
-        .accessibilityElement(children: .combine)
+        .font(.caption).foregroundStyle(.secondary).labelStyle(TightLabel())
     }
 }
 

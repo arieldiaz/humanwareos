@@ -36,6 +36,7 @@ import {
   titleFromSlackText,
   validateInput,
   repairThreadTitle,
+  writeManagedBotMode,
   writeManagedBotStatus,
 } from "./sync.mjs";
 
@@ -482,4 +483,74 @@ test("step f records its page id in close.json through session_records.py", () =
   assert.deepEqual([close.steps.notion.status, close.steps.notion.pageId], ["ok", "page-1"]);
   assert.throws(() => recordSealStep({...seal, closeId: undefined, session: "slack:C9:1.1"}, {pageId: "p"}, {dataRoot}), /seal needs a closeId/);
   fs.rmSync(dataRoot, {recursive: true, force: true});
+});
+
+const MODE_BOTS = [{name: "primary", userId: "UBOT", token: "p"}];
+const MODE_HUMAN = new Set(["UOWNER"]);
+async function modeWrites(reactions, preferredName = null, status) {
+  const calls = [];
+  await writeManagedBotMode({reactions}, "C1", "1.0", MODE_BOTS, MODE_HUMAN, preferredName, async (token, method, query) => calls.push([token, method, query.name]), status);
+  return calls;
+}
+
+test("the bot projects ⚡ as the default mode once and never twice", async () => {
+  assert.deepEqual(await modeWrites([]), [["p", "reactions.add", "zap"]]);
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT"]}]), []);
+  assert.deepEqual(await modeWrites([{name: "arrows_counterclockwise", users: ["UBOT"]}]), [["p", "reactions.add", "zap"]]);
+});
+
+test("a human 🧠 wins: the bot removes only its own ⚡ and never the human's reaction", async () => {
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT"]}, {name: "brain", users: ["UOWNER"]}]), [["p", "reactions.remove", "zap"]]);
+  assert.deepEqual(await modeWrites([{name: "brain", users: ["UOWNER"]}]), []);
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT", "UOWNER"]}]), []);
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UOWNER"]}]), []);
+});
+
+test("when the human removes their mode the bot default returns", async () => {
+  assert.deepEqual(await modeWrites([{name: "arrows_counterclockwise", users: ["UBOT"]}]), [["p", "reactions.add", "zap"]]);
+  assert.deepEqual(await modeWrites([{name: "brain", users: ["UBOT"]}]), [["p", "reactions.remove", "brain"], ["p", "reactions.add", "zap"]]);
+});
+
+test("a closed root holds no bot mode, and the human's own is never touched", async () => {
+  // Projected: the root snapshot still shows the status being replaced.
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT"]}, {name: "arrows_counterclockwise", users: ["UBOT"]}], null, "✅ Closed"), [["p", "reactions.remove", "zap"]]);
+  assert.deepEqual(await modeWrites([], null, "✅ Closed"), []);
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT", "UOWNER"]}, {name: "brain", users: ["UOWNER"]}], null, "✅ Closed"), [["p", "reactions.remove", "zap"]]);
+  // Read from the root: the human's status first, then the bot's.
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT"]}, {name: "white_check_mark", users: ["UOWNER"]}]), [["p", "reactions.remove", "zap"]]);
+  assert.deepEqual(await modeWrites([{name: "white_check_mark", users: ["UBOT"]}]), []);
+  assert.deepEqual(await modeWrites([{name: "white_check_mark", users: ["UBOT"]}, {name: "raised_hand", users: ["UOWNER"]}]), [["p", "reactions.add", "zap"]]);
+  // A run after a soft close projects a status again, and the default returns with it.
+  assert.deepEqual(await modeWrites([{name: "white_check_mark", users: ["UBOT"]}], null, "🔄 Working"), [["p", "reactions.add", "zap"]]);
+});
+
+test("a mode reaction from someone other than a configured human does not win", async () => {
+  assert.deepEqual(await modeWrites([{name: "brain", users: ["UOTHER"]}]), [["p", "reactions.add", "zap"]]);
+});
+
+test("mode reactions never count as status and never change status derivation", () => {
+  const human = new Set(["UOWNER"]), bots = new Set(["UBOT"]);
+  const withMode = (reactions) => [...reactions, {name: "brain", users: ["UOWNER"]}, {name: "zap", users: ["UBOT", "UOWNER"]}];
+  const cases = [
+    [],
+    [{name: "raised_hand", users: ["UOWNER"]}],
+    [{name: "arrows_counterclockwise", users: ["UBOT"]}],
+    [{name: "raised_hand", users: ["UOWNER"]}, {name: "construction", users: ["UOWNER"]}],
+    [{name: "white_check_mark", users: ["UBOT"]}, {name: "calendar", users: ["UBOT"]}],
+  ];
+  for (const reactions of cases) {
+    const plain = {reactions}, moded = {reactions: withMode(reactions)};
+    assert.deepEqual(statusesFromRoot(moded, human), statusesFromRoot(plain, human));
+    assert.deepEqual(statusesFromRoot(moded, bots), statusesFromRoot(plain, bots));
+    assert.equal(effectiveStatusForThread("C1:1.0", moded, {}, {}, human, bots), effectiveStatusForThread("C1:1.0", plain, {}, {}, human, bots));
+    assert.equal(rootFingerprint("work", moded, statusFromRoot(moded, human)), rootFingerprint("work", plain, statusFromRoot(plain, human)));
+  }
+  assert.equal(effectiveStatusForThread("C1:1.0", {reactions: withMode([])}, {}, {}, human, bots), null);
+});
+
+test("mode events are their own group beside status events and never replace one", () => {
+  const status = {id: "s", observedAt: "2026-10-15T12:00:00Z", channelId: "C1", messageTs: "1.0", reaction: "raised_hand"};
+  const mode = {id: "m", observedAt: "2026-10-15T12:00:01Z", channelId: "C1", messageTs: "1.0", reaction: "brain", kind: "mode"};
+  const ready = pendingStatusEvents(`${JSON.stringify(status)}\n${JSON.stringify(mode)}\n`, {processedEvents: {}}, new Date("2026-10-15T12:00:09Z"));
+  assert.deepEqual(ready.map(({threadKey, event}) => [threadKey, event.id]).sort(), [["C1:1.0", "m"], ["C1:1.0", "s"]]);
 });

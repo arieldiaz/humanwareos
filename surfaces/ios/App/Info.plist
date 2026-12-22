@@ -23,6 +23,8 @@
 	<key>LSApplicationQueriesSchemes</key><array><string>slack</string></array>
 	<key>LSRequiresIPhoneOS</key><true/>
 	<key>NSCameraUsageDescription</key><string>Take a photo of a meal or anything else to send, or scan this device's enrollment code.</string>
+	<key>NSHealthUpdateUsageDescription</key><string>Helm does not write to Apple Health. It only reads your energy burned, steps, sleep, weight, blood pressure and workouts to show them on your dashboard.</string>
+	<key>NSHealthShareUsageDescription</key><string>Reads your energy burned, steps, sleep, weight, blood pressure and workouts from Apple Health and sends them to your own inbox so the dashboard can show them. Nothing is written to Apple Health.</string>
 	<key>NSLocationWhenInUseUsageDescription</key><string>Adds where you were to a capture.</string>
 	<key>NSSupportsLiveActivities</key><true/>
 	<key>NSMicrophoneUsageDescription</key><string>Record a voice note to send to your inbox, or dictate a note for a photo.</string>

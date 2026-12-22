@@ -1,10 +1,17 @@
 import Foundation
 
-/// Supplies the request headers that authenticate this device (in production
-/// the Cloudflare Access service-token pair). Throws `CaptureError.notEnrolled`
+/// Supplies what authenticates this device: fixed headers (the Cloudflare
+/// Access service-token pair) or, for a paired device, a signature over each
+/// request's body (`PairedCredentials`). Throws `CaptureError.notEnrolled`
 /// when the device has no credential.
 public protocol CaptureCredentialProvider: Sendable {
     func headers() async throws -> [String: String]
+    /// Called once the body file is written, to sign the finished request. Fixed headers need nothing.
+    func sign(_ request: inout URLRequest, bodyFile: URL) throws
+}
+
+extension CaptureCredentialProvider {
+    public func sign(_ request: inout URLRequest, bodyFile: URL) throws {}
 }
 
 /// Fixed headers, for the Mac app and tests. Empty headers mean not enrolled.
@@ -57,8 +64,8 @@ public struct CaptureClient: Sendable {
     struct Failure: Error { let outcome: DeliveryOutcome }
 
     /// Writes the multipart body for `item` to `body`, streaming the payload
-    /// from its file, and returns the request that uploads it. Only the
-    /// boundary differs between attempts.
+    /// from its file, and returns the request that uploads it, signed when the
+    /// credential signs. Only the boundary differs between attempts.
     func prepare(_ item: QueuedCapture, payloadFile: URL?, headers: [String: String], body: URL) throws -> URLRequest {
         let form = CaptureForm(item)
         try form.write(payloadFile: payloadFile, to: body)
@@ -67,6 +74,7 @@ public struct CaptureClient: Sendable {
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         request.setValue(form.contentType, forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        try credentials.sign(&request, bodyFile: body)
         return request
     }
 

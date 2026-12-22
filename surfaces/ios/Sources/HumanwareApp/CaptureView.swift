@@ -4,80 +4,53 @@ import HumanwareShared
 import PhotosUI
 import SwiftUI
 
-/// The home screen: the day and the week as charts, and under the thumb the
-/// four captures of the Home Screen widget (voice, photo, meal, note) with a
-/// note field above them. The context is a menu in the bar; the default is the
-/// inbox. Settings holds what is not needed at a glance: the device's
-/// credential and the recordings it keeps. A photo, chosen or taken, stops at
-/// `PhotoComposer` for its mark, time and note before it is sent. A quick
-/// action (`CaptureAction`) opens it already doing one of these.
+/// Actions: every capture on one page. A note field, then Voice, and under it
+/// Photo, Meal, Library and Note. Everything goes to the inbox. A photo, chosen
+/// or taken, stops at `PhotoComposer` for its mark, time and note before it is
+/// sent. A quick action (`CaptureAction`) opens this page already doing one of
+/// these.
 public struct CaptureView: View {
     @Bindable var center: CaptureCenter
-    @Bindable var dashboard: DashboardModel
+    let player: RecordingPlayer
     /// What a quick action asked for; taken, set back to nil, and done.
     @Binding var action: CaptureAction?
-    /// An action that arrived while Settings was open, done once it has closed.
-    @State private var deferred: CaptureAction?
+    let openSettings: () -> Void
     @FocusState private var typing: Bool
-    @State private var player = RecordingPlayer()
     @State private var text = ""
     @State private var picked: PhotosPickerItem?
     @State private var camera: CameraRequest?
     /// A photo just taken, held until the camera has closed.
     @State private var taken: PhotoDraft?
     @State private var draft: PhotoDraft?
-    @State private var showingSettings = false
     @State private var choosingPhoto = false
     @State private var starting = false
     @State private var problem: String?
-    @Environment(\.colorScheme) private var scheme
 
-    public init(center: CaptureCenter, dashboard: DashboardModel, action: Binding<CaptureAction?> = .constant(nil)) {
+    init(center: CaptureCenter, player: RecordingPlayer, action: Binding<CaptureAction?> = .constant(nil),
+                openSettings: @escaping () -> Void = {}) {
         self.center = center
-        self.dashboard = dashboard
+        self.player = player
         _action = action
+        self.openSettings = openSettings
     }
 
     private var recorder: VoiceRecorder { center.recorder }
 
-    private var tint: Color {
-        center.contexts.first { $0.id == center.context }?.color(scheme) ?? .accentColor
-    }
-
     public var body: some View {
         NavigationStack {
-            ScrollView {
-                DashboardSection(model: dashboard).padding([.horizontal, .top])
-            }
-            .refreshable { await dashboard.load() }
-            .safeAreaInset(edge: .bottom, spacing: 0) { captureBar }
-            .tint(tint)
-            .navigationTitle(Date.now.formatted(.dateTime.weekday(.wide).month().day()))
+            ScrollView { actions }
+            .navigationTitle("Actions")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar {
-                if !center.contexts.isEmpty {
-                    ToolbarItem(placement: .navigation) { contextSwitch }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Settings", systemImage: "gearshape") { showingSettings = true }
-                }
-            }
-            .task {
-                await center.refresh()
-                await dashboard.load()
-            }
-            .sheet(isPresented: $showingSettings, onDismiss: { if let next = deferred { deferred = nil; perform(next) } }) {
-                SettingsView(center: center, dashboard: dashboard, player: player)
-            }
+            .task { await center.refresh() }
             .onChange(of: action, initial: true) { _, requested in
                 guard let requested else { return }
                 action = nil
                 perform(requested)
             }
             .sheet(item: $draft) { photo in
-                PhotoComposer(draft: photo, destination: destination, canDictate: !recorder.isRecording) { edited, send in
+                PhotoComposer(draft: photo, destination: "your inbox", canDictate: !recorder.isRecording) { edited, send in
                     draft = nil
                     if send {
                         Task { await sendPhoto(edited) }
@@ -116,25 +89,10 @@ public struct CaptureView: View {
         }
     }
 
-    /// Where captures go: the inbox, or one of the instance's contexts.
-    private var contextSwitch: some View {
-        Menu {
-            Picker("Send to", selection: $center.context) {
-                Text("Inbox").tag(String?.none)
-                ForEach(center.contexts) { Text($0.label).tag(String?.some($0.id)) }
-            }
-        } label: {
-            Label(center.contexts.first { $0.id == center.context }?.label ?? "Inbox", systemImage: "tray")
-                .labelStyle(.titleAndIcon)
-        }
-        .disabled(recorder.isRecording)
-        .accessibilityLabel("Send to")
-    }
-
-    /// Under the thumb: one line of state when there is something to say, the
-    /// note field, and the four captures in the order of the Home Screen widget.
-    private var captureBar: some View {
-        VStack(spacing: 10) {
+    /// The page: one line of state when there is something to say, the note
+    /// field, Voice across the top, and the other captures two to a row.
+    private var actions: some View {
+        VStack(spacing: 12) {
             captureStatus
             HStack(spacing: 10) {
                 TextField("Type a note", text: $text, axis: .vertical).lineLimit(1...4).textFieldStyle(.roundedBorder)
@@ -144,20 +102,27 @@ public struct CaptureView: View {
                         .labelStyle(.iconOnly).font(.title).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            HStack(spacing: 10) {
-                voiceTile
+            voiceTile
+            Grid(horizontalSpacing: 12, verticalSpacing: 12) {
                 #if os(iOS)
-                CaptureTile(action: .photo) { camera = CameraRequest(mark: nil) }
-                    .contextMenu { Button("Choose from Library", systemImage: "photo") { choosingPhoto = true } }
-                CaptureTile(action: .meal) { camera = CameraRequest(mark: .meal) }
-                #else
-                CaptureTile(action: .photo) { choosingPhoto = true }
+                GridRow {
+                    CaptureTile(symbol: CaptureAction.photo.symbol, title: CaptureAction.photo.shortTitle, label: CaptureAction.photo.title) {
+                        camera = CameraRequest(mark: nil)
+                    }
+                    CaptureTile(symbol: CaptureAction.meal.symbol, title: CaptureAction.meal.shortTitle, label: CaptureAction.meal.title) {
+                        camera = CameraRequest(mark: .meal)
+                    }
+                }
                 #endif
-                CaptureTile(action: .note) { typing = true }
+                GridRow {
+                    CaptureTile(symbol: "photo.on.rectangle", title: "Library", label: "Choose a photo from the library") { choosingPhoto = true }
+                    CaptureTile(symbol: CaptureAction.note.symbol, title: CaptureAction.note.shortTitle, label: CaptureAction.note.title) {
+                        typing = true
+                    }
+                }
             }
         }
-        .padding(.horizontal).padding(.top, 10).padding(.bottom, 8)
-        .background(.bar)
+        .padding()
     }
 
     /// Three states that never look alike. A tap shows "starting" in the same
@@ -176,7 +141,7 @@ public struct CaptureView: View {
                 }
             }
             .foregroundStyle(.white)
-            .background(live ? Color.red : tint.opacity(starting ? 0.5 : 1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(live ? Color.red : Color.accentColor.opacity(starting ? 0.5 : 1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay { if live { RecordingPulse() } }
         }
         .buttonStyle(.plain)
@@ -200,10 +165,10 @@ public struct CaptureView: View {
         } else if starting {
             statusLine("Starting the microphone…", symbol: "mic")
         } else if center.status == .needsEnrollment {
-            Button("This device is not enrolled. Open Settings to scan a code.", systemImage: "key.slash") { showingSettings = true }
+            Button("This device is not enrolled. Open Settings to scan a code.", systemImage: "key.slash", action: openSettings)
                 .font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
         } else if !center.refusedNotes.isEmpty {
-            Button("\(center.refusedNotes.count) not sent. See Settings.", systemImage: "exclamationmark.triangle") { showingSettings = true }
+            Button("\(center.refusedNotes.count) not sent. See Settings.", systemImage: "exclamationmark.triangle", action: openSettings)
                 .font(.footnote).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
         } else if center.status == .waiting {
             statusLine("\(center.pending.count) waiting. They send when the connection returns.", symbol: "clock")
@@ -222,12 +187,6 @@ public struct CaptureView: View {
     /// Does what a quick action asked. A photo in the composer or a camera
     /// already open stays as it is: the app just comes forward on it.
     private func perform(_ action: CaptureAction) {
-        if showingSettings {
-            // A sheet asked for while another is closing is dropped, so this waits for the close.
-            deferred = action
-            showingSettings = false
-            return
-        }
         switch action {
         case .voice:
             if !recorder.isRecording { toggleRecording() }
@@ -265,11 +224,6 @@ public struct CaptureView: View {
         Task { await center.capture(.note(note)) }
     }
 
-    /// Where an unmarked photo goes, for the composer.
-    private var destination: String {
-        center.contexts.first { $0.id == center.context }?.label ?? "your inbox"
-    }
-
     /// Photos are sent as JPEG so every agent can read them; whatever was typed starts the note.
     private func compose(_ data: Data, takenAt: Date, mark: CaptureMark?) -> PhotoDraft {
         let note = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -298,20 +252,22 @@ private struct TileFace: View {
     }
 }
 
-/// One of the three captures beside the voice tile.
+/// One of the captures under the voice tile.
 private struct CaptureTile: View {
-    static let height: CGFloat = 66
-    let action: CaptureAction
+    static let height: CGFloat = 84
+    let symbol: String
+    let title: String
+    let label: String
     let run: () -> Void
 
     var body: some View {
         Button(action: run) {
-            TileFace(symbol: action.symbol, title: action.shortTitle)
+            TileFace(symbol: symbol, title: title)
                 .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
-        .accessibilityLabel(action.title)
+        .accessibilityLabel(label)
     }
 }
 

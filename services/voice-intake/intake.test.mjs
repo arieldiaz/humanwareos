@@ -5,7 +5,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync, statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {BROOKLYN, M4A, NOW, captureForm, fixture} from './fixture.mjs';
-import {FFMPEG, SlackPoster, Store, audioGuard, audioRejection, audioType, deviceEmoji, formatTranscript, gist, livMessage, normalizeCapture, normalizeLocation, parseVolumeDetect, rootText, sentMessage, shortcutVersion, splitSentences, transcriptText, trivialTranscript, validateGrouping} from './intake.mjs';
+import {FFMPEG, REPLY_RULE, SlackPoster, Store, audioGuard, audioRejection, audioType, deviceEmoji, formatTranscript, gist, livMessage, normalizeCapture, normalizeLocation, parseVolumeDetect, plainParagraphs, rootText, sentMessage, shortcutVersion, splitSentences, transcriptText, trivialTranscript, validateGrouping} from './intake.mjs';
 import {SHORTCUT_VERSION} from './shortcut.mjs';
 import {DatabaseSync} from 'node:sqlite';
 
@@ -132,13 +132,13 @@ test('the shortcut version is recorded, never rejects, and only an outdated one 
   assert.equal(row.shortcut_version, 3);
   assert.equal(JSON.parse(readFileSync(row.evidence_path.replace(/m4a$/, 'json'))).shortcutVersion, 3);
   await intake.drain();
-  assert.match(posts[1].text, /🎧 Original audio>\n_Shortcut v3, current is v5_$/, 'the transcript reply names the drift');
+  assert.ok(posts[1].text.endsWith(`🎧 Original audio>\n_Shortcut v3, current is v5_\n${REPLY_RULE}`), 'the transcript reply names the drift');
   const fresh = fixture();
   await fresh.intake.accept(captureForm());
   await fresh.intake.drain();
   assert.ok(!fresh.posts[1].text.includes('Shortcut'), 'a current shortcut is not mentioned');
   const unversioned = {kind: 'dictation', transcript: 'hi', shortcut_version: null};
-  assert.equal(transcriptText(unversioned, 'https://x/a'), '🎙️\n\nhi\n\n_Dictated on device; no audio was recorded._\n_Shortcut pre-v4, current is v5_');
+  assert.equal(transcriptText(unversioned, 'https://x/a'), `🎙️\n\nhi\n\n_Dictated on device; no audio was recorded._\n_Shortcut pre-v4, current is v5_\n${REPLY_RULE}`);
 });
 
 test('a ledger created before location gains the columns in place', () => {
@@ -380,10 +380,11 @@ test('a valid grouping assembles titled paragraphs from the original sentences w
 
 test('a grouping that is not contiguous, ordered, and complete is rejected', () => {
   assert.equal(validateGrouping({sections: [{paragraphs: [[1, 3], [4, 6]]}]}, 6).length, 1);
+  assert.deepEqual(validateGrouping({sections: [{paragraphs: [[1]]}, {paragraphs: [[2, 3, 4, 5, 6]]}]}, 6).map(section => section.paragraphs), [[[1, 1]], [[2, 6]]], 'a listed consecutive run is its range');
   for (const bad of [null, {}, {sections: []}, {sections: 'x'}, {sections: [{}]}, {sections: [{paragraphs: []}]},
     {sections: [{paragraphs: [[1, 2], [4, 6]]}]}, {sections: [{paragraphs: [[1, 4], [3, 6]]}]}, {sections: [{paragraphs: [[1, 5]]}]},
     {sections: [{paragraphs: [[2, 6]]}]}, {sections: [{paragraphs: [[1, 3]]}, {paragraphs: [[4, 7]]}]}, {sections: [{paragraphs: [[3, 1]]}]},
-    {sections: [{paragraphs: [[1, 2], [1, 6]]}]}, {sections: [{paragraphs: [['1', 6]]}]}, {sections: [{paragraphs: [[1, 2, 6]]}]},
+    {sections: [{paragraphs: [[1, 2], [1, 6]]}]}, {sections: [{paragraphs: [['1', 6]]}]}, {sections: [{paragraphs: [[1, 2, 6]]}]}, {sections: [{paragraphs: [[]]}]},
     {sections: [{title: 7, paragraphs: [[1, 6]]}]}, {sections: [{title: 'x'.repeat(81), paragraphs: [[1, 6]]}]}, {sections: [{paragraphs: [[1, 3]]}, {paragraphs: [[4, 6]]}, {paragraphs: [[6, 6]]}]}]) {
     assert.throws(() => validateGrouping(bad, 6), /invalid_grouping/, JSON.stringify(bad));
   }
@@ -399,7 +400,7 @@ test('a long note is posted raw, then edited in place at the transcript ts with 
   const edit = updates.find(update => update.ts === row.transcript_ts);
   assert.equal(edit.channelId, 'C0INBOX');
   assert.match(edit.text, /^📱 · Brooklyn, NY\n\n\*Garden\*\nFirst I want/);
-  assert.ok(edit.text.endsWith(`<https://os.example.test/voice-intake/audio/${captureId}|🎧 Original audio>`), 'the audio tail is unchanged');
+  assert.ok(edit.text.endsWith(`<https://os.example.test/voice-intake/audio/${captureId}|🎧 Original audio>\n${REPLY_RULE}`), 'the audio tail and closing rule are unchanged');
   assert.equal(row.transcript, LONG, 'the stored transcript stays raw');
   assert.equal(JSON.parse(readFileSync(join(intake.requestsDir, captureId, 'request.json'))).transcript, LONG);
   const done = logs.find(entry => entry.event === 'transcript_formatted');
@@ -427,18 +428,28 @@ test('short notes and an absent model never format; the reply stays raw', async 
   for (const {updates, logs} of cases) assert.deepEqual([updates.length, formatted(logs)], [1, []], 'only the title edit happens');
 });
 
-test('a formatter error, timeout, or invalid grouping leaves the raw reply and logs one line', async () => {
+test('a formatter error, timeout, or invalid grouping still breaks the reply into plain paragraphs', async () => {
+  const few = (count) => Array(count).fill('one two three four five six seven eight nine ten.');
+  assert.deepEqual(plainParagraphs(few(11)), [{title: '', paragraphs: [[1, 4], [5, 8], [9, 11]]}], 'a paragraph closes at the sentence that passes forty words');
+  assert.deepEqual(plainParagraphs(['Short.', 'w '.repeat(90), 'Short again.', 'And done.'])[0].paragraphs, [[1, 2], [3, 4]], 'a run-on sentence ends its paragraph');
+  assert.deepEqual(plainParagraphs(few(2))[0].paragraphs, [[1, 2]]);
   for (const format of [async () => { throw new Error('ollama down'); }, async () => { throw Object.assign(new Error('The operation was aborted due to timeout'), {name: 'TimeoutError'}); },
-    async () => ({sections: [{paragraphs: [[1, 5]]}]}), async () => { throw new SyntaxError('Unexpected token'); }, async () => null]) {
+    async () => ({sections: [{paragraphs: [[1, 5]]}]}), async () => ({sections: [{title: 'Only the end', paragraphs: [[9, 11]]}]}), async () => { throw new SyntaxError('Unexpected token'); }, async () => null]) {
     const {intake, posts, updates, logs} = fixture({transcribe: async () => LONG, format});
     const {captureId} = await intake.accept(captureForm());
     await intake.drain();
     await intake.idle();
     const row = intake.store.get(captureId);
     assert.equal(row.state, 'dispatched', 'the thread never waits on the formatter');
-    assert.ok(!updates.some(update => update.ts === row.transcript_ts), 'no edit reaches the reply');
-    assert.equal(posts[1].text, transcriptText(row, intake.audioUrl(captureId)));
-    assert.deepEqual(formatted(logs), ['transcript_format_failed']);
+    assert.equal(posts[1].text, transcriptText(row, intake.audioUrl(captureId)), 'the reply posts raw first');
+    const sentences = splitSentences(LONG);
+    const edit = updates.find(update => update.ts === row.transcript_ts);
+    assert.equal(edit.text, transcriptText(row, intake.audioUrl(captureId), formatTranscript(sentences, plainParagraphs(sentences))));
+    assert.equal(edit.text.split('\n\n').length, 5, 'head, three paragraphs, tail');
+    assert.ok(!/^\*/m.test(edit.text), 'the fallback invents no titles');
+    assert.equal(bare(edit.text.split('\n\n').slice(1, 4).join(' ')), bare(LONG).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'), 'the words are unchanged');
+    assert.deepEqual(formatted(logs), ['transcript_formatted']);
+    assert.ok(logs.find(entry => entry.event === 'transcript_formatted').fallback, 'the log says the model grouping was not used');
   }
 });
 

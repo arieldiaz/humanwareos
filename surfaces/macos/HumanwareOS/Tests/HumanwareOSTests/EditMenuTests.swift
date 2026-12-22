@@ -2,7 +2,7 @@ import AppKit
 import Testing
 @testable import HumanwareOS
 
-/// Without these items AppKit gives a text field no ⌘V, so an enrollment code could not be pasted.
+/// Without these items AppKit gives a text field no ⌘V, so nothing could be pasted into a note.
 @MainActor @Test func theMainMenuCarriesTheStockEditCommandsForTheFirstResponder() throws {
     let main = EditMenu.make()
     #expect(main.items.map(\.title) == ["Edit"], "nothing else in the main menu")

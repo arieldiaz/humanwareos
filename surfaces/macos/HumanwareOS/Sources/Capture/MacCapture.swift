@@ -6,10 +6,10 @@ import HumanwareKit
 /// it is still on its way.
 public enum CaptureNotice: Equatable, Sendable {
     case sent
-    /// Saved on this Mac; there is no credential to send it with.
-    case notEnrolled
-    /// Saved on this Mac; the edge refused this Mac's credential.
-    case credentialRefused
+    /// Saved on this Mac; it is not paired, so there is nothing to sign it with.
+    case notPaired
+    /// Saved on this Mac; the service refused this Mac's pairing (revoked, or forgotten there).
+    case pairingRefused
     /// The service will never take it; the reason in its words.
     case rejected(String)
     /// Saved on this Mac and not delivered yet; delivery retries on its own.
@@ -21,8 +21,8 @@ public enum CaptureNotice: Equatable, Sendable {
     public var text: String {
         switch self {
         case .sent: "Sent ✓"
-        case .notEnrolled: "Saved, not sent: enroll this Mac in Settings…"
-        case .credentialRefused: "Saved, not sent: credential refused. Enroll again in Settings…"
+        case .notPaired: "Saved, not sent: pair this Mac from the Devices page on your private domain."
+        case .pairingRefused: "Saved, not sent: this Mac’s pairing was refused. Pair it again from the Devices page."
         case .rejected(let reason): "Not sent: \(reason)"
         case .waiting(nil): "Saved on this Mac, still sending. It will keep trying."
         case .waiting: "Saved on this Mac, not sent yet. It will retry."
@@ -42,23 +42,27 @@ public enum CaptureNotice: Equatable, Sendable {
 /// The Mac's capture: typed notes and audio notes go to capture intake
 /// through HumanwareKit, exactly as the iPhone's do. Every capture is saved in
 /// the kit's durable queue first and delivered from there by a background
-/// upload session, so a note typed offline is sent when the Mac is back. The
-/// credential is this Mac's own, from an enrollment code, and the capture
-/// address is the host that code names.
+/// upload session, so a note typed offline is sent when the Mac is back. Each
+/// upload is signed with this Mac's own key, made when it paired from the
+/// Devices page, and goes to the capture address that pairing returned.
 @MainActor
 public final class MacCapture {
     public let device: CaptureDevice
     public let clientLabel: String
     public let recorder: VoiceRecorder
-    /// This Mac's credential, read once at launch and replaced by enrolling.
-    public private(set) var credential: DeviceCredential?
+    /// This Mac's pairing, read once at launch and replaced by pairing or unpairing.
+    public private(set) var paired: PairedDevice?
     /// Each capture sent from here is reported once.
     public var onNotice: ((CaptureNotice) -> Void)?
     /// A recording ended, by Stop or by interruption, and is saved.
     public var onRecordingEnded: ((RecordingManifest) -> Void)?
 
     private let directory: URL
-    private let credentials: any CredentialStore
+    private let pairing: any PairingStore
+    private let transport: PairingTransport
+    private let makeKey: @Sendable () throws -> DeviceKey
+    /// A pairing is being asked or made; another link meanwhile is ignored.
+    private var pairingInProgress = false
     private let session: any UploadSession
     private let patience: Duration
     private let recordings: RecordingStore
@@ -71,17 +75,23 @@ public final class MacCapture {
     ///   - session: the background upload session in the app, a fake in tests.
     ///     Its completions go to `handle`.
     ///   - patience: how long a capture may travel before the owner is told it is still on its way.
-    public init(directory: URL, device: CaptureDevice, clientLabel: String, credentials: any CredentialStore,
-                session: any UploadSession, patience: Duration = .seconds(15)) {
+    ///   - transport: how pairing reaches the private domain; a fake in tests.
+    ///   - makeKey: makes this Mac's key, in the Secure Enclave where there is one.
+    public init(directory: URL, device: CaptureDevice, clientLabel: String, pairing: any PairingStore,
+                session: any UploadSession, patience: Duration = .seconds(15),
+                transport: @escaping PairingTransport = Pairing.urlSession,
+                makeKey: @escaping @Sendable () throws -> DeviceKey = { try DeviceKey.generate() }) {
         self.directory = directory
         self.device = device
         self.clientLabel = clientLabel
-        self.credentials = credentials
+        self.pairing = pairing
+        self.transport = transport
+        self.makeKey = makeKey
         self.session = session
         self.patience = patience
-        let credential = try? credentials.load()
-        self.credential = credential
-        (queue, delivery) = Self.pipeline(directory: directory, credential: credential, device: device,
+        let paired = try? pairing.load()
+        self.paired = paired
+        (queue, delivery) = Self.pipeline(directory: directory, paired: paired, pairing: pairing, device: device,
                                           clientLabel: clientLabel, session: session)
         recordings = RecordingStore(directory: directory.appendingPathComponent("recordings", isDirectory: true))
         recorder = VoiceRecorder(store: recordings)
@@ -92,15 +102,14 @@ public final class MacCapture {
         }
     }
 
-    /// The queue and its delivery for one credential. The address and headers
-    /// are fixed per credential, so enrolling builds them again over the same
-    /// directory and session. With no credential nothing is ever prepared, so
-    /// the placeholder address is never used.
-    private static func pipeline(directory: URL, credential: DeviceCredential?, device: CaptureDevice,
+    /// The queue and its delivery for one pairing. The address is fixed per
+    /// pairing, so pairing builds them again over the same directory and
+    /// session. Unpaired, nothing is ever prepared, so the placeholder address
+    /// is never used.
+    private static func pipeline(directory: URL, paired: PairedDevice?, pairing: any PairingStore, device: CaptureDevice,
                                  clientLabel: String, session: any UploadSession) -> (CaptureQueue, CaptureDelivery) {
-        let endpoint = credential?.captureURL
-        let client = CaptureClient(endpoint: endpoint ?? URL(string: "https://capture.invalid/capture")!,
-                                   credentials: StaticCredentials(endpoint == nil ? [:] : credential?.headers ?? [:]))
+        let client = CaptureClient(endpoint: paired?.captureURL ?? URL(string: "https://capture.invalid/device/capture")!,
+                                   credentials: PairedCredentials(store: pairing))
         let queue = CaptureQueue(directory: directory.appendingPathComponent("capture-queue", isDirectory: true),
                                  client: client, device: device, clientLabel: clientLabel)
         return (queue, CaptureDelivery(queue: queue, session: session))
@@ -156,7 +165,7 @@ public final class MacCapture {
         if let key { watched.insert(key) }
         let result = await delivery.send(now: true)
         guard let key, watched.contains(key) else { return }
-        if result.unauthorized { return report(key, credential == nil ? .notEnrolled : .credentialRefused) }
+        if result.unauthorized { return report(key, paired == nil ? .notPaired : .pairingRefused) }
         if let problem = result.problem { return report(key, .waiting(problem)) }
         Task { [weak self, patience] in
             try? await Task.sleep(for: patience)
@@ -177,7 +186,7 @@ public final class MacCapture {
         switch outcome {
         case .delivered: report(key, .sent)
         case .rejected(let reason, let message): report(key, .rejected(message ?? reason))
-        case .unauthorized: report(key, .credentialRefused)
+        case .unauthorized: report(key, .pairingRefused)
         case .retry(let message): report(key, .waiting(message))
         }
     }
@@ -187,29 +196,63 @@ public final class MacCapture {
         onNotice?(notice)
     }
 
-    // MARK: - Enrollment
+    // MARK: - Pairing
 
-    /// Stores the credential from a pasted enrollment code and sends what was
-    /// waiting for it. The capture address is the code's own host; Settings shows it.
+    /// Pairs this Mac from a pairing link, only if the owner says yes to the
+    /// question naming the link's origin, where captures will go, and the pairing it would replace.
+    /// The link is untrusted: any web page can open one, so nothing happens
+    /// before `confirm` returns true, and a link while another is being
+    /// handled is ignored. Returns the new pairing, or nil when declined or
+    /// ignored. Throws `PairingLink.Failure` for a link that is not https.
     @discardableResult
-    public func enroll(code: String) async throws -> DeviceCredential {
-        let credential = DeviceCredential(try EnrollmentPayload.parse(code, captureHost: nil))
-        try credentials.save(credential)
-        use(credential)
+    public func pair(_ url: URL, confirm: (PairingQuestion) async -> Bool) async throws -> PairedDevice? {
+        let link = try PairingLink.parse(url)
+        guard !pairingInProgress else { return nil }
+        pairingInProgress = true
+        defer { pairingInProgress = false }
+        guard await confirm(PairingQuestion(origin: link.origin, captureHost: link.captureHost, replacing: paired)) else { return nil }
+        let key = try makeKey()
+        let device = try await Pairing.pair(link, device: device, key: key, transport: transport)
+        try pairing.save(device)
+        use(device)
         await send(watching: nil)
-        return credential
+        return device
     }
 
-    /// Forgets the credential on this Mac. Revoking it at the edge is the owner's separate step.
-    public func unenroll() throws {
-        try credentials.remove()
+    /// Forgets the pairing and this Mac's key. The Devices page still lists it until it is revoked there.
+    public func unpair() throws {
+        try pairing.remove()
         use(nil)
     }
 
-    private func use(_ credential: DeviceCredential?) {
-        self.credential = credential
-        (queue, delivery) = Self.pipeline(directory: directory, credential: credential, device: device,
+    private func use(_ paired: PairedDevice?) {
+        self.paired = paired
+        (queue, delivery) = Self.pipeline(directory: directory, paired: paired, pairing: pairing, device: device,
                                           clientLabel: clientLabel, session: session)
+    }
+}
+
+/// What the owner is asked before this Mac pairs. Its words name the private
+/// host the link came with, the host captures will be sent to, and the pairing
+/// it would replace, if any. Both hosts are as written in the link, never decoded.
+public struct PairingQuestion: Equatable, Sendable {
+    public let origin: String
+    public let captureHost: String
+    public let replacing: PairedDevice?
+
+    public init(origin: String, captureHost: String, replacing: PairedDevice?) {
+        self.origin = origin
+        self.captureHost = captureHost
+        self.replacing = replacing
+    }
+
+    public var title: String {
+        replacing == nil ? "Pair this Mac with \(origin)?" : "Replace this Mac’s pairing with \(origin)?"
+    }
+
+    public var detail: String {
+        let replace = replacing.map { " This replaces the pairing with \($0.pairedWith), which sends to \($0.captureHost)." } ?? ""
+        return "This Mac’s notes and audio notes will be sent to \(captureHost), signed with a key Helm makes and keeps on this Mac.\(replace) Pair only if you just clicked Add this Mac on your own private domain."
     }
 }
 

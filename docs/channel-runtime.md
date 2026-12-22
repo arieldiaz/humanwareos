@@ -14,7 +14,7 @@ An adapter converts inbound events into canonical account, conversation, thread,
 
 Liv and Max are durable identity templates with separate role, voice, authority, memory scope, and channel account. An instance may overlay names and private preferences. Identity does not select one permanent harness or model.
 
-Both identities share an approved execution-profile catalog unless security boundaries narrow it. Profile differences are visible policy, not hidden per-agent command-line flags.
+Both identities share the execution-profile catalog. Profile differences are visible policy, not hidden per-agent command-line flags.
 
 A Slack thread has a lead: the agent the human last @-named alone. Only a typed @mention counts, never a name or Slack's "already posted" signal. Naming one agent wakes only it and makes it the lead; naming several wakes each once and leaves the lead; naming nobody goes to the lead, or the default if none. An agent is silenced only when the intended answerer is known to be in the thread. Agent-authored messages are context, never triggers. A lead may ask another identity for one internal response when the human requests collaboration; it never publishes independently. A restart forgets the lead, returning it to the default until another identity is mentioned.
 
@@ -32,25 +32,27 @@ An execution profile binds:
 - worktree policy;
 - delivery contract.
 
-Profiles are supported pairs, not an imaginary unrestricted model-by-harness matrix. Cursor can expose the models Cursor supports; Codex can expose its supported OpenAI models; native OpenClaw can use configured providers; Pi can expose the models its adapter supports. Both Liv and Max can select any profile allowed by the instance.
+Profiles are supported pairs, not an unrestricted model-by-harness matrix. Cursor can expose the models Cursor supports; Codex can expose its supported OpenAI models; native OpenClaw can use configured providers; Pi can expose the models its adapter supports. Both Liv and Max can select any enabled profile.
 
-The reference defaults Liv to Claude Fable and Max to Codex Astra at high reasoning because a root agent orchestrates under [orchestration.md](orchestration.md). Each identity also declares a mid-cost default worker profile, used when the root names no other allowed profile. Native OpenClaw remains a selectable execution harness after its packaging, permissions, state paths, and context behavior are proven for the workload; it is not the reference default merely because it has fewer process and delivery boundaries.
+The reference defaults Liv to Claude Fable and Max to Codex Astra at high reasoning because a root agent orchestrates under [orchestration.md](orchestration.md). Each identity also declares a mid-cost default worker profile, used when the root names no other profile. Native OpenClaw remains selectable once its packaging, permissions, state paths, and context behavior are proven for the workload; fewer process boundaries alone do not make it the default.
 
-Removing, replacing, or simplifying dispatch infrastructure does not authorize a profile-policy change. Preserve each identity's default, escalation, and worker profiles and its allowlist unless the human approves those values as a separate decision. Encode the approved tuple in the framework profile catalog, the reference template, renderer regression tests, instance configuration, and deployment verification so an implementation refactor cannot silently rewrite policy.
+Removing, replacing, or simplifying dispatch infrastructure does not authorize a profile-policy change. Preserve each identity's default, escalation, and worker profiles unless the human approves those values as a separate decision. Encode the approved tuple in the catalog, reference template, renderer tests, instance configuration, and deployment verification.
 
 A profile declares its reasoning and fast-mode defaults. A root agent's reasoning comes from its default profile and a worker's from the worker profile unless the spawn overrides it. Root conversations are exempt from a profile's response target. Fast mode changes latency, not permissions or privacy scope.
 
 ## Dispatch and switching
 
-Each identity has one default profile, an optional escalation profile, an optional default worker profile, and an allowlist, optionally shared instance-wide. An adapter may bind approved conversations to the default ACP profile only through concrete conversation identifiers; an account-wide or wildcard binding is not equivalent. A native route remains the fallback for new or unclassified conversations. Instance policy must exclude conversations whose privacy tier is outside the external harness profile.
+Each identity has one default profile, an optional escalation profile, and an optional default worker profile. An adapter may bind approved conversations to the default ACP profile only through concrete conversation identifiers; an account-wide or wildcard binding is not equivalent. A native route remains the fallback for new or unclassified conversations. Instance policy must exclude conversations whose privacy tier is outside the external harness profile.
 
 OpenClaw remains owner of the conversation when it delegates a task to an external harness. The task receives an isolated worktree and a structured handoff containing objective, conversation root, agent identity, decisions, source references, branch, changed files, tests, and unresolved questions.
 
-Short work runs inline. Other work follows the orchestration ladder: bounded work runs as a child task on a worker profile, while the control plane exposes working state without a model-authored acknowledgement. A long coding conversation may explicitly bind the thread to a persistent ACP session. Permanent channel-wide ACP bindings are exceptional because they couple delivery, permissions, model choice, and startup behavior to one harness.
+Short work runs inline. Bounded work follows the orchestration ladder as a child task on a worker profile, and the control plane exposes working state without a model-authored acknowledgement. A long coding conversation may explicitly bind the thread to a persistent ACP session. Permanent channel-wide ACP bindings are exceptional because they couple delivery, permissions, model choice, and startup behavior to one harness.
 
 Switching profiles creates a handoff event; it does not pretend two harness session stores are one transcript. The run provenance records the selected harness, and the visible response signature reads it from the session's selected model rather than inferring it from the model name or provider.
 
-A human request to change model or reasoning is control-plane input. The agent calls `switch_model` with the requested alias before any other work in that turn. The host persists the selection on the conversation's session; the rendered catalog binds every allowed model to its harness, so the harness follows. The switch applies from the next turn, and the agent says so in one line. If the model is outside the allowlist, the tool names the allowed ones and the agent states that constraint. The human may also use OpenClaw's native `/model` and `/think` commands.
+A human request to change model or reasoning is control-plane input. The agent calls `switch_model` with the requested alias before any other work in that turn. The host persists the selection on the conversation's session, and the harness follows the provider. The switch applies from the next turn, and the agent says so in one line. The tool knows the instance's aliases; the human may name any other model by exact reference with OpenClaw's native `/model`, and set reasoning with `/think`.
+
+Model selection has no allowlist: any model OpenClaw knows is selectable by exact reference. A harness belongs to the provider. The enabled profiles give each provider one runtime (a conflict fails the build), rendered as one `provider/*` rule, so a new model needs no edit. Exact model entries exist only for aliases.
 
 ## Permissions
 
@@ -70,4 +72,4 @@ The adapter owns surface publication and appends provenance after confirmed deli
 
 Health is measured per boundary: adapter connection, control-plane stability, identity routing, profile availability, headless model authentication, workspace access, tool policy, and delivery. Optional channel degradation does not imply core failure. A canary names the selected identity and profile, effective reasoning and fast mode, first-response latency, and delivered provenance so a healthy native check cannot mask a broken ACP route.
 
-Operational notifications deduplicate incident fingerprints and report opened, materially changed, or resolved states; routine successes and retries remain in private traces.
+Operational notifications deduplicate incident fingerprints and report opened, changed, or resolved states; routine successes and retries stay in private traces.

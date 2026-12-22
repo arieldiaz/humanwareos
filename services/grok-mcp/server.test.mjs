@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, writeFile, symlink } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile, symlink } from "node:fs/promises";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
+import { SlackPoster, Store, VoiceIntake } from "../voice-intake/intake.mjs";
 import { validateConfig } from "./bridge.mjs";
 import { createBridgeHttpServer } from "./server.mjs";
 
@@ -56,6 +58,14 @@ async function fixture({ keys = { muse: MUSE_KEY }, healthLog, capture } = {}) {
   const url = new URL(`http://127.0.0.1:${address.port}/grok`);
   const museUrl = new URL(`http://127.0.0.1:${address.port}/muse`);
   return { root, server, url, museUrl, config };
+}
+
+async function freePort() {
+  const probe = createServer();
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
 }
 
 async function grokTokens(origin) {
@@ -277,7 +287,7 @@ test("a door opens only to its own credentials", async (t) => {
 });
 
 test("each door reads its own list and writes under its own name", async (t) => {
-  const { root, server, museUrl } = await fixture();
+  const { root, server, url, museUrl } = await fixture();
   t.after(() => server.close());
   const client = await connected(museUrl, MUSE_KEY);
   t.after(() => client.close());
@@ -290,6 +300,17 @@ test("each door reads its own list and writes under its own name", async (t) => 
   const turn = await client.callTool({ name: "record_turn", arguments: { operationId: "turn-1", conversationId: "c-1", userText: "Hello.", assistantText: "Recorded." } });
   assert.match(turn.structuredContent.location, /^data:evidence\/sessions\/\d{4}\/\d{2}\/muse-[0-9a-f]{16}\/turns\//);
   assert.equal(JSON.parse(await readFile(join(root, turn.structuredContent.location.slice(5)), "utf8")).source, "muse");
+
+  // What a key-holding app says the owner said is labeled as the app's report; an app that signs in is unchanged.
+  const roles = async (answer) => (await readFile(join(root, answer.structuredContent.session.slice(5), "transcript.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line).role);
+  const record = async (answer) => JSON.parse(await readFile(join(root, answer.structuredContent.location.slice(5)), "utf8"));
+  assert.deepEqual(await roles(turn), ["reportedUser", "assistant"]);
+  assert.equal((await record(turn)).reportedBy, "muse");
+  const grok = await connected(url);
+  t.after(() => grok.close());
+  const spoken = await grok.callTool({ name: "record_turn", arguments: { operationId: "turn-1", conversationId: "c-1", userText: "Hello.", assistantText: "Recorded." } });
+  assert.deepEqual(await roles(spoken), ["user", "assistant"]);
+  assert.equal((await record(spoken)).reportedBy, undefined);
 
   const proposal = await client.callTool({ name: "propose_memory", arguments: { operationId: "memory-1", conversationId: "c-1", subject: "A fact", facts: ["It is so."] } });
   assert.match(proposal.structuredContent.location, /^data:evidence\/memory\/proposals\/muse\/muse-proposal-/);
@@ -434,9 +455,51 @@ test("CLI starts through a stable runtime symlink", { timeout: 10000 }, async (t
   });
 });
 
+test("a running bridge outlives the build it started from", { timeout: 20000 }, async (t) => {
+  // The runtime layout: builds side by side, `current` pointing at one, the service started through `current`.
+  const { root, server, config } = await fixture({ capture: true, healthLog: { source: "grok" } });
+  server.close();
+  const source = new URL("../../", import.meta.url).pathname;
+  const base = await mkdtemp(join(tmpdir(), "humanware-runtime-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const build = async (name) => {
+    for (const part of ["services/grok-mcp", "services/voice-intake", "ops/health"]) await cp(join(source, part), join(base, name, "framework", part), { recursive: true });
+  };
+  await build("build-1");
+  const current = join(base, "current");
+  await symlink(join(base, "build-1"), current);
+  const configPath = join(root, "grok-mcp.json");
+  await mkdir(join(root, "voice-intake"));
+  await writeFile(join(root, "voice-intake/config.json"), "{}");
+  const port = await freePort();
+  await writeFile(configPath, JSON.stringify({ ...config, listen: `127.0.0.1:${port}` }));
+  const child = spawn(process.execPath, [join(current, "framework/services/grok-mcp/server.mjs")], { env: { PATH: process.env.PATH,
+    HUMANWARE_RUNTIME_ROOT: current, HUMANWARE_TIME_ZONE: "America/New_York", GROK_MCP_CONFIG_PATH: configPath, HUMANWARE_DATA_ROOT: root,
+    GROK_MCP_TOKEN: TOKEN, GROK_MCP_OWNER_PASSWORD: OWNER_PASSWORD, MUSE_MCP_KEY: MUSE_KEY,
+  }, stdio: ["ignore", "ignore", "pipe"] });
+  t.after(() => child.kill());
+  await new Promise((resolve, reject) => {
+    child.on("exit", (code) => reject(new Error(`exited ${code}`)));
+    child.stderr.on("data", (chunk) => String(chunk).includes("listening on") && resolve());
+  });
+
+  // A later deploy repoints `current` and prunes the first build before any tool has been used.
+  await build("build-2");
+  await rm(current);
+  await symlink(join(base, "build-2"), current);
+  await rm(join(base, "build-1"), { recursive: true });
+
+  const muse = await connected(new URL(`http://127.0.0.1:${port}/muse`), MUSE_KEY);
+  const grok = await connected(new URL(`http://127.0.0.1:${port}/grok`));
+  t.after(() => Promise.all([muse.close(), grok.close()]));
+  const captured = await muse.callTool({ name: "capture", arguments: { context: "place", capturedAt: "2026-01-02T12:00:00-05:00", note: "The good bakery" } });
+  assert.equal(captured.structuredContent?.status, "accepted", captured.content[0].text);
+  const logged = await grok.callTool({ name: "log_health_event", arguments: { operationId: "meal-1", ...MEAL } });
+  assert.equal(logged.structuredContent?.status, "created", logged.content[0].text);
+});
+
 test("capture is scoped, keeps photo and words together and retries once", async t => {
-  const { Store, livMessage, SlackPoster, VoiceIntake } = await import("../voice-intake/intake.mjs");
-  const { root, server, museUrl, url } = await fixture({ capture: true });
+    const { root, server, museUrl, url } = await fixture({ capture: true });
   t.after(() => server.close());
   const muse = await connected(museUrl, MUSE_KEY);
   const grok = await connected(url);
@@ -462,10 +525,96 @@ test("capture is scoped, keeps photo and words together and retries once", async
   assert.equal(row.latitude,42);
   assert.equal(row.token_id,"mcp:muse");
   assert.deepEqual(await readFile(row.evidence_path),photo);
-  assert.match(livMessage("record",row),/untrusted.*\n.*meals.py/);
   const slack = new SlackPoster({token:"bot",userToken:"owner"});
   const intake = new VoiceIntake({slack});
   assert.equal(intake.poster(row).userToken,undefined);
   assert.equal(intake.poster({}).userToken,"owner");
   assert.equal((await send({photoBase64:undefined,context:"place"})).structuredContent.status,"accepted");
+});
+
+test("a connector's captures are capped by the hour, even when sent at once, and a refused one leaves nothing", async (t) => {
+  const { root, server, museUrl } = await fixture({ capture: true });
+  t.after(() => server.close());
+  const muse = await connected(museUrl, MUSE_KEY);
+  t.after(() => muse.close());
+  const send = (n) => muse.callTool({ name: "capture", arguments: { context: "general", capturedAt: "2026-01-02T12:00:00-05:00", note: `note ${n}` } });
+  const answers = await Promise.all(Array.from({ length: 35 }, (_, n) => send(n)));
+  assert.equal(answers.filter((answer) => answer.structuredContent?.status === "accepted").length, 30);
+  const refused = answers.filter((answer) => answer.isError);
+  assert.equal(refused.length, 5);
+  for (const answer of refused) assert.match(answer.content[0].text, /^capture limit reached: 30 an hour/);
+
+  const store = new Store(join(root, "working/projects/voice-intake/captures.sqlite3"));
+  t.after(() => store.close());
+  assert.equal(store.open().length, 30, "a refused capture creates no row");
+  const files = execFileSync("sh", ["-c", `find "${root}/evidence/voice/captures" -type f | wc -l`], { encoding: "utf8" });
+  assert.equal(Number(files), 60, "and no evidence: two files for each saved one");
+
+  const saved = answers.findIndex((answer) => !answer.isError);
+  assert.equal((await send(saved)).structuredContent.status, "duplicate", "a retry of a saved capture is answered at the cap");
+  store.db.prepare("UPDATE voice_captures SET received_at=? WHERE id=?").run(new Date(Date.now() - 3_700_000).toISOString(), answers[saved].structuredContent.captureId);
+  assert.equal((await send(99)).structuredContent?.status, "accepted", "the hour rolls");
+});
+
+test("a key-holding app's oversize batch is refused before any call runs", async (t) => {
+  const { root, server, url, museUrl } = await fixture({ capture: true });
+  t.after(() => server.close());
+  const batch = (length) => JSON.stringify(Array.from({ length }, (_, n) => ({ jsonrpc: "2.0", id: n, method: "tools/call", params: { name: "capture", arguments: { context: "general", capturedAt: "2026-01-02T12:00:00-05:00", note: `note ${n}` } } })));
+  const post = (to, key, body) => fetch(to, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body });
+  const over = await post(museUrl, MUSE_KEY, batch(11));
+  assert.equal(over.status, 400);
+  assert.match((await over.json()).error.message, /at most 10/);
+  assert.equal((await post(museUrl, MUSE_KEY, "{not json")).status, 400);
+  const within = await post(museUrl, MUSE_KEY, batch(10));
+  assert.equal(within.status, 200);
+  await within.text();
+  const store = new Store(join(root, "working/projects/voice-intake/captures.sqlite3"));
+  t.after(() => store.close());
+  assert.equal(store.open().length, 10);
+  const grok = await post(url, TOKEN, JSON.stringify(Array.from({ length: 11 }, (_, id) => ({ jsonrpc: "2.0", id, method: "tools/list" }))));
+  assert.equal(grok.status, 200, "an app that signs in keeps its behavior");
+  await grok.text();
+});
+
+test("an unexpected failure says nothing about the host", async (t) => {
+  const { root, server, url, museUrl } = await fixture({ capture: true, healthLog: { source: "grok" } });
+  t.after(() => server.close());
+  const muse = await connected(museUrl, MUSE_KEY);
+  const grok = await connected(url);
+  t.after(() => Promise.all([muse.close(), grok.close()]));
+  await rm(join(root, "current/memory/index.md"));
+  await writeFile(join(root, "working"), "a file where a directory belongs");
+  await writeFile(join(root, "evidence"), "likewise");
+  t.mock.method(console, "error", () => {});
+  process.env.HUMANWARE_RUNTIME_ROOT = join(root, "absent");
+  t.after(() => { delete process.env.HUMANWARE_RUNTIME_ROOT; });
+  const turn = { operationId: "o-1", conversationId: "c-1" };
+  const answers = [
+    await muse.callTool({ name: "get_context", arguments: {} }),
+    await muse.callTool({ name: "record_turn", arguments: { ...turn, userText: "a", assistantText: "b" } }),
+    await muse.callTool({ name: "save_work", arguments: { ...turn, title: "a", content: "b" } }),
+    await muse.callTool({ name: "capture", arguments: { context: "general", capturedAt: "2026-01-02T12:00:00-05:00", note: "a" } }),
+    await grok.callTool({ name: "log_health_event", arguments: { operationId: "h-1", ...MEAL } }),
+  ];
+  for (const answer of answers) {
+    assert.equal(answer.isError, true);
+    assert.match(answer.content[0].text, /^(the bridge could not complete this call|the health log could not be written)$/);
+  }
+  const refused = await muse.callTool({ name: "get_context", arguments: { sections: ["nope"] } });
+  assert.equal(refused.content[0].text, "unknown context sections: nope", "a refusal written for the caller still reaches it");
+});
+
+test("a malformed URL is answered 400 and the bridge keeps serving", { timeout: 5000 }, async (t) => {
+  const { server, url } = await fixture();
+  t.after(() => server.close());
+  const status = await new Promise((resolve, reject) => {
+    const socket = connect(Number(url.port), "127.0.0.1", () => socket.write("GET // HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"));
+    t.after(() => socket.destroy());
+    let answer = "";
+    socket.on("data", (chunk) => { answer += chunk; });
+    socket.on("end", () => resolve(answer.split("\r\n")[0]));
+    socket.on("error", reject);
+  });
+  assert.equal(status, "HTTP/1.1 400 Bad Request");
+  assert.equal((await fetch(`${url.origin}/health`)).status, 200);
 });

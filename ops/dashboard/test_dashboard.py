@@ -52,6 +52,8 @@ class Dashboard(unittest.TestCase):
                                          "energy": {"proteinG": 210, "carbsG": 20, "fatG": 135}})
         self.assertEqual([(m["at"], m["title"], m["totals"]["proteinG"]) for m in document["meals"]],
                          [("2026-03-04T08:00-08:00", "Eggs", 12.5), ("2026-03-04T12:15-08:00", "Shake", 40)])
+        self.assertEqual([m["energy"] for m in document["meals"]],
+                         [{"proteinG": 50, "carbsG": 4, "fatG": 117}, {"proteinG": 160, "carbsG": 16, "fatG": 18}])
         self.assertEqual([(p["at"][11:16], p["proteinG"], p["kcal"]) for p in document["timeline"]], [("08:00", 12.5, 180), ("12:15", 52.5, 380)])
 
     def test_energy_by_macro_uses_four_four_nine_and_counts_alcohol_only_when_there_is_some(self):
@@ -109,20 +111,66 @@ class Dashboard(unittest.TestCase):
         document = self.build()
         today = next(day for day in document["days"] if day["day"] == "2026-03-04")
         self.assertEqual(today["sleep"], {"totalSleepSeconds": 27000, "score": 82})
-        self.assertEqual(today["burn"], {"totalCalories": 2650, "activeCalories": 610, "steps": 9000})
+        self.assertEqual(today["burn"], {"totalCalories": 2650, "activeCalories": 610, "steps": 9000, "estimated": False})
         self.assertEqual(today["weightKg"], 80.5)
         self.assertEqual([(w["type"], w["durationSeconds"], w["source"]) for w in today["workouts"]], [("rowing", 1800, "oura")])
         week = document["weeks"][-1]
         self.assertEqual((week["workouts"], week["sleepAverageSeconds"], week["burnAverageCalories"]), ({"count": 1, "durationSeconds": 1800}, 27000, 2650))
 
-    def test_a_source_is_live_with_data_waiting_once_its_importer_has_run_and_otherwise_not_connected(self):
-        self.log("food", "meal", "2026-03-04T08:00:00-08:00", {"title": "Eggs", "items": [EGGS]})
-        states = lambda: {source["id"]: source["state"] for source in self.build()["sources"]}  # noqa: E731
-        self.assertEqual(states(), {"food": "live", "sleep": "not_connected", "burn": "not_connected", "workout": "empty", "weight": "not_connected"})
+    def integrations(self):
+        return {row["id"]: row for row in self.build()["integrations"]}
+
+    def test_settings_lists_integrations_not_kinds_of_data(self):
+        rows = self.build()["integrations"]
+        self.assertEqual([(r["id"], r["name"], r["state"]) for r in rows], [
+            ("apple_health", "Apple Health", "not_connected"), ("oura", "Oura", "no_data"), ("apple_watch", "Apple Watch", "no_data"),
+            ("withings", "Withings", "no_data"), ("omron", "OMRON", "no_data")])
+        self.assertEqual({r["id"]: r["supplies"] for r in rows if r["state"] == "no_data"},
+                         {"oura": ["sleep"], "apple_watch": ["workouts"], "withings": ["weight"], "omron": ["blood pressure"]})
+
+    def test_apple_health_is_connected_once_its_importer_has_run_and_says_when(self):
         state = self.root / "operations" / "state" / "health"
         state.mkdir(parents=True)
-        (state / "oura.json").write_text("{}")
-        self.assertEqual(states()["sleep"], "waiting")
+        (state / "apple_health.json").write_text('{"lastImportAt": "2026-03-04T11:20:00-08:00"}')
+        row = self.integrations()["apple_health"]
+        self.assertEqual((row["state"], row["lastAt"], row["supplies"]), ("connected", "2026-03-04T11:20:00-08:00", []))
+        (state / "apple_health.json").write_text("not json")
+        self.assertEqual((self.integrations()["apple_health"]["state"], self.integrations()["apple_health"]["lastAt"]), ("connected", None))
+
+    def test_each_writer_through_apple_health_is_its_own_integration_with_what_it_supplies(self):
+        self.log("activity", "daily", "2026-03-04T00:00:00-08:00", {"activeCalories": 612.3, "steps": 9120, "via": "Apple Health"}, "apple_health")
+        self.log("sleep", "period", "2026-03-03T22:30:00-08:00", {"sleepType": "long_sleep", "totalSleepSeconds": 27000, "via": "Oura"}, "apple_health", "2026-03-04")
+        self.log("workout", "session", "2026-03-04T17:00:00-08:00", {"activity": "running", "durationSeconds": 1800, "via": "Sam\u2019s Apple Watch"}, "apple_health")
+        self.log("workout", "session", "2026-03-03T17:00:00-08:00", {"activity": "cycling", "durationSeconds": 900, "via": "Zwift"}, "apple_health")
+        self.log("blood_pressure", "reading", "2026-03-04T07:00:00-08:00", {"systolic": 118, "diastolic": 76, "via": "OMRON connect"}, "apple_health")
+        self.log("weight", "weigh_in", "2026-03-04T07:05:00-08:00", {"weightKg": 80.5}, "withings")
+        self.log("sleep", "period", "2026-03-02T06:30:00-08:00", {"sleepType": "long_sleep", "totalSleepSeconds": 100}, "owner", "2026-03-02")
+        rows = self.integrations()
+        self.assertEqual({k: (r["name"], r["state"], r["supplies"], r["through"]) for k, r in rows.items()}, {
+            "apple_health": ("Apple Health", "not_connected", ["calories burned and steps"], None),
+            "oura": ("Oura", "live", ["sleep"], "Apple Health"),
+            "apple_watch": ("Apple Watch", "live", ["workouts"], "Apple Health"),
+            "withings": ("Withings", "live", ["weight"], None),
+            "omron": ("OMRON", "live", ["blood pressure"], "Apple Health"),
+            "zwift": ("Zwift", "live", ["workouts"], "Apple Health")})
+        self.assertEqual(rows["apple_watch"]["lastAt"], "2026-03-04T17:00:00-08:00")
+        self.assertNotIn("sources", self.build())
+
+    def test_a_day_the_watch_came_off_and_today_take_the_typical_resting_energy_and_say_so(self):
+        for day, resting in (("2026-02-27", 2200), ("2026-02-28", 2300), ("2026-03-01", 2250), ("2026-03-02", 2240), ("2026-03-03", 900)):
+            self.log("activity", "daily", f"{day}T00:00:00-08:00", {"activeCalories": 500, "restingCalories": resting, "totalCalories": 500 + resting, "via": "Apple Health"}, "apple_health")
+        self.log("activity", "daily", "2026-03-04T00:00:00-08:00", {"activeCalories": 64.6, "steps": 627, "via": "Apple Health"}, "apple_health")
+        burn = {day["day"]: day["burn"] for day in self.build()["days"] if day["burn"]}
+        self.assertEqual((burn["2026-03-02"]["totalCalories"], burn["2026-03-02"]["estimated"]), (2740, False), "a whole day stands as measured")
+        self.assertEqual((burn["2026-03-03"]["totalCalories"], burn["2026-03-03"]["estimated"]), (2740.0, True), "500 active plus the median resting day, 2240")
+        self.assertEqual((burn["2026-03-04"]["totalCalories"], burn["2026-03-04"]["estimated"]), (2304.6, True), "today: active so far plus a whole resting day")
+
+    def test_without_a_typical_day_only_a_whole_measured_total_is_shown(self):
+        self.log("activity", "daily", "2026-03-03T00:00:00-08:00", {"activeCalories": 500, "restingCalories": 900, "totalCalories": 1400, "via": "Apple Health"}, "apple_health")
+        self.log("activity", "daily", "2026-03-04T00:00:00-08:00", {"activeCalories": 64.6, "via": "Apple Health"}, "apple_health")
+        burn = {day["day"]: day["burn"] for day in self.build()["days"] if day["burn"]}
+        self.assertEqual(burn["2026-03-03"], {"totalCalories": 1400, "activeCalories": 500, "steps": None, "estimated": False})
+        self.assertEqual(burn["2026-03-04"], {"totalCalories": None, "activeCalories": 64.6, "steps": None, "estimated": False})
 
     def test_explore_includes_earlier_food_without_capture_details_or_superseded_rows(self):
         event = self.log("food", "meal", "2026-03-01T10:00:00-08:00",

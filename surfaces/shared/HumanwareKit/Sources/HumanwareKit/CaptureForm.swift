@@ -99,6 +99,7 @@ public struct CaptureForm: Sendable {
         case "gif": "image/gif"
         case "webp": "image/webp"
         case "pdf": "application/pdf"
+        case "json": "application/json"
         default: "application/octet-stream"
         }
     }
