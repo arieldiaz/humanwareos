@@ -2,7 +2,7 @@
 
 Run lifecycle and workflow status are separate facts. The host records run lifecycle and derives a bot-owned Slack root status from it; a human status on the root always wins.
 
-Budget: 900 words. Over it, consolidate.
+Budget: 1000 words. Over it, consolidate.
 
 ## Run lifecycle
 
@@ -35,6 +35,14 @@ The projector is the only writer of status reactions; per-message provenance rea
 
 Status is derived from the current root snapshot. Exactly one canonical reaction from that actor is the status; more than one is ambiguous, projects as `unknown`, and is journaled for manual review. With none, the single status configured bots hold applies; zero means `unknown`. Never resolve ambiguity by reaction order, precedence, or inference.
 
+## Thread mode
+
+A root also shows a mode: execution (⚡ `zap`, default) or brainstorm (🧠 `brain`). A mode reaction is never a status and never changes one.
+
+The projector adds the bot's ⚡ when it projects a status. A human actor's mode reaction wins: the bot removes only its own, and restores ⚡ when the human's is gone. Human mode events take the human status path as `kind: mode` and wake no model.
+
+Each Slack thread turn is told the mode. An ambiguous or failed read adds nothing.
+
 ## Projection and recovery
 
 Slack is the source for workflow status. During an explicitly configured migration, a Status edit on an unclaimed baseline row may replace or clear only configured bots' canonical reaction on that root; it cannot affect new or human-claimed roots, human reactions, or any other Notion property.
@@ -49,4 +57,4 @@ A full reconciliation runs when the projector's job loads with nothing queued an
 
 ## Verification and release
 
-Verify that each lifecycle record queues one status command and nothing else writes a root reaction; a fixed-time wake pending at run end projects `scheduled`, a condition-gated one `waiting`, and both `waiting`; an owner-requested status survives it; startup recovers an interrupted run; closure records lifecycle, posts one report, and queues the closed status; a human status blocks bot commands and a conditional command needs the status it names; status reduction covers every holder and count case and `hand`; events converge after retries and reordering without waking a model; and Notion preserves page bodies, comments, and unrelated properties. Live acceptance moves a root through each bot status and has the configured human change it while Notion follows.
+Verify that each lifecycle record queues one status command and nothing else writes a root reaction; a fixed-time wake pending at run end projects `scheduled`, a condition-gated one `waiting`, and both `waiting`; an owner-requested status survives it; startup recovers an interrupted run; closure records lifecycle, posts one report, and queues the closed status; a human status blocks bot commands and a conditional command needs the status it names; status reduction covers every holder and count case and `hand`; events converge after retries and reordering without waking a model; Notion preserves page bodies, comments, and unrelated properties; and a mode reaction never alters status while a human mode wins. Live acceptance moves a root through each bot status and has the configured human change it while Notion follows.
