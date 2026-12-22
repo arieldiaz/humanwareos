@@ -14,8 +14,7 @@ struct HumanwareWidgets: WidgetBundle {
         CaptureWidget()
         VoiceLockWidget()
         PhotoLockWidget()
-        MealLockWidget()
-        NoteLockWidget()
+        TodayLockWidget()
         RecordingLiveActivity()
     }
 }

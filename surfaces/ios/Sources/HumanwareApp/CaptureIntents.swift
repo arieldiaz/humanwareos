@@ -60,6 +60,12 @@ extension CaptureAction {
     }
 }
 
+/// Widget kinds the app names when it asks the system to redraw one.
+public enum CaptureWidgetKind {
+    /// The Lock Screen's Today widget, which draws the dashboard feed's saved copy.
+    public static let today = "humanware.lock.today"
+}
+
 /// What the recording intent knows about one start, for the diagnostic.
 public struct HandsFreeRequest: Sendable {
     /// When `perform` began.

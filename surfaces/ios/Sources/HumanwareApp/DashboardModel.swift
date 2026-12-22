@@ -1,6 +1,9 @@
 import Foundation
 import HumanwareKit
 import Observation
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 /// The dashboard feed for the home screen. It reads the private domain, which
 /// needs the private network; when that is off, the last copy is shown with
@@ -20,7 +23,7 @@ public final class DashboardModel {
         self.endpoint = endpoint
         self.cache = cache
         self.session = session
-        if let data = try? Data(contentsOf: cache), let cached = try? DashboardSnapshot.decode(data) {
+        if let cached = DashboardSnapshot.cached(at: cache) {
             snapshot = cached
             isStale = true
         }
@@ -30,14 +33,13 @@ public final class DashboardModel {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
-        var request = URLRequest(url: endpoint, timeoutInterval: 8)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
         do {
-            let (data, response) = try await session.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            snapshot = try DashboardSnapshot.decode(data)
+            snapshot = try await DashboardSnapshot.fetch(from: endpoint, cache: cache, session: session)
             isStale = false
-            try? data.write(to: cache, options: .atomic)
+            // The Today widget draws the same copy.
+            #if canImport(WidgetKit)
+            WidgetCenter.shared.reloadTimelines(ofKind: CaptureWidgetKind.today)
+            #endif
         } catch {
             isStale = snapshot != nil
         }
