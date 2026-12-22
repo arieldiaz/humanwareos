@@ -260,9 +260,11 @@ export function validateGrouping(grouping, count) {
     const title = String(section.title ?? '').replace(/[*\s]+/g, ' ').trim();
     if (title.length > 80) fail();
     const paragraphs = section.paragraphs.map(range => {
-      const [start, end = start] = Array.isArray(range) ? range : [range];
-      if (Array.isArray(range) && range.length > 2) fail();
-      if (!Number.isInteger(start) || !Number.isInteger(end) || start !== next || end < start || end > count) fail();
+      // A range is [first, last]; a model that lists every number of a consecutive run means the same.
+      const run = Array.isArray(range) ? range : [range];
+      if (!run.length || !run.every(Number.isInteger) || (run.length > 2 && run.some((n, i) => i && n !== run[i - 1] + 1))) fail();
+      const start = run[0], end = run.at(-1);
+      if (start !== next || end < start || end > count) fail();
       next = end + 1;
       return [start, end];
     });
@@ -272,6 +274,21 @@ export function validateGrouping(grouping, count) {
   return sections;
 }
 
+// The grouping used when the model's is missing or rejected: untitled paragraphs, each
+// closed at the first sentence end past `words` words, so a run-on sentence stands alone.
+export function plainParagraphs(sentences, words = 40) {
+  const paragraphs = [];
+  let start = 1, size = 0;
+  sentences.forEach((sentence, index) => {
+    size += wordCount(sentence);
+    if (size < words && index < sentences.length - 1) return;
+    paragraphs.push([start, index + 1]);
+    start = index + 2;
+    size = 0;
+  });
+  return [{title: '', paragraphs}];
+}
+
 // Builds the formatted body from the original sentences: a bold title on its own
 // line, paragraphs separated by a blank line. The words are the owner's by construction.
 export function formatTranscript(sentences, sections) {
@@ -279,14 +296,18 @@ export function formatTranscript(sentences, sections) {
     paragraphs.map(([start, end]) => escapeMrkdwn(sentences.slice(start - 1, end).join(' '))).join('\n\n')].filter(Boolean).join('\n')).join('\n\n');
 }
 
+// Slack text has no horizontal rule and merges consecutive posts by one author, so the
+// first reply ends with a drawn line: everything below it is the agent's.
+export const REPLY_RULE = '─'.repeat(16);
+
 // The first reply: device, context and place; a shared link; the owner's words;
 // then a link to the stored original on the private domain, never the original
-// itself. `originalUrl` is that link for a recording, photo or file. `formatted`
+// itself; then the closing rule. `originalUrl` is that link for a recording, photo or file. `formatted`
 // is a body from formatTranscript; when it would not fit, null keeps the raw reply.
 export function transcriptText(row, originalUrl, formatted) {
   const original = {audio: `<${originalUrl}|🎧 Original audio>`, dictation: '_Dictated on device; no audio was recorded._',
     photo: `<${originalUrl}|🖼️ Original photo>`, file: `<${originalUrl}|📎 ${escapeMrkdwn(row.file_name ?? 'Original file')}>`}[row.kind];
-  const tail = [original, !row.client && outdatedShortcut(row.shortcut_version) && `_Shortcut ${versionLabel(row.shortcut_version)}, current is v${SHORTCUT_VERSION}_`].filter(Boolean).join('\n');
+  const tail = [original, !row.client && outdatedShortcut(row.shortcut_version) && `_Shortcut ${versionLabel(row.shortcut_version)}, current is v${SHORTCUT_VERSION}_`, REPLY_RULE].filter(Boolean).join('\n');
   const context = row.context && capitalized(row.context);
   const head = [escapeMrkdwn([deviceEmoji(row.device_model), context, row.location_label].filter(Boolean).join(' · ')),
     row.kind === 'link' && `<${row.url.replace(/\|/g, '%7C')}>`].filter(Boolean).join('\n\n');
@@ -536,19 +557,21 @@ export class VoiceIntake {
     return work;
   }
 
-  // Edits the raw transcript reply into topic paragraphs, off the critical path.
-  // The edit is a pure function of the stored transcript and a validated grouping,
-  // so a repeat after a restart is harmless. Any failure leaves the raw reply.
+  // Edits the raw transcript reply into paragraphs, off the critical path: the model's
+  // topic grouping when it validates, else plain paragraphs, so a long note is never
+  // left as one block. A repeat after a restart is harmless.
   reformat(row) {
     const sentences = splitSentences(row.transcript);
     if (!this.format || sentences.length < MIN_FORMAT_SENTENCES || wordCount(row.transcript) < MIN_FORMAT_WORDS) return;
     const started = Date.now();
     const work = (async () => {
-      const sections = validateGrouping(await this.format(sentences), sentences.length);
+      let sections, fallback;
+      try { sections = validateGrouping(await this.format(sentences), sentences.length); }
+      catch (error) { sections = plainParagraphs(sentences); fallback = String(error.message).slice(0, 200); }
       const text = transcriptText(row, this.originalUrl(row), formatTranscript(sentences, sections));
       if (!text) throw new Error('too_long');
       await this.poster(row).update({channelId: row.channel_id, ts: row.transcript_ts, text});
-      this.log({at: this.now().toISOString(), event: 'transcript_formatted', captureId: row.id, formatMs: Date.now() - started});
+      this.log({at: this.now().toISOString(), event: 'transcript_formatted', captureId: row.id, formatMs: Date.now() - started, ...(fallback && {fallback})});
     })().catch(error => this.log({at: this.now().toISOString(), event: 'transcript_format_failed', captureId: row.id, detail: String(error.message).slice(0, 200)}))
       .finally(() => this.formats.delete(work));
     this.formats.add(work);
