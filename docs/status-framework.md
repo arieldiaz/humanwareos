@@ -2,7 +2,7 @@
 
 Run lifecycle and workflow status are separate facts. The host records run lifecycle and derives a bot-owned Slack root status from it; a human status on the root always wins.
 
-Budget: 1100 words. Over it, consolidate.
+Budget: 1000 words. Over it, consolidate.
 
 ## Run lifecycle
 
@@ -37,13 +37,11 @@ Status is derived from the current root snapshot. Exactly one canonical reaction
 
 ## Thread mode
 
-A thread has a mode beside its status: execution (⚡ `zap`, the default) or brainstorm (🧠 `brain`). Mode never counts as status, makes status ambiguous, or changes its projection.
+A root also shows a mode, independent of status: execution (⚡ `zap`, the default) or brainstorm (🧠 `brain`). A mode reaction is never a status and never changes one.
 
-The projector writes the bot-owned ⚡ when it first projects a status on a root. A configured human actor's `brain` or `zap` on the root wins: the system never removes or rewrites it, removes only its own mode reaction when the human's differs, and restores ⚡ when the human removes theirs. Two different human modes read as unknown.
+The projector adds the bot's ⚡ when it projects a status. A configured human actor's mode reaction wins: the bot removes only its own, and restores ⚡ when the human's is gone. Human mode events take the human status path, journaled as `kind: mode`, and wake no model.
 
-Human mode events follow the human status path: structured reaction events from configured human actors only, journaled as `kind: mode`, never waking a model or posting a reply.
-
-Each Slack thread turn gets one line from the root, added at `before_prompt_build`, such as "Thread mode: brainstorm (set by the human on the root post)"; without a human mode it names execution as the default. A failed Slack read adds nothing and never fails the turn.
+Each Slack thread turn is told the mode in one line read from the root. Two human modes, or a failed read, add nothing.
 
 ## Projection and recovery
 
@@ -59,4 +57,4 @@ A full reconciliation runs when the projector's job loads with nothing queued an
 
 ## Verification and release
 
-Verify that each lifecycle record queues one status command and nothing else writes a root reaction; a fixed-time wake pending at run end projects `scheduled`, a condition-gated one `waiting`; an owner-requested status survives it; startup recovers an interrupted run; closure records lifecycle, posts one report, and queues the closed status; a human status blocks bot commands and a conditional command needs the status it names; status reduction covers every holder and count case and `hand`; events converge after retries and reordering without waking a model; Notion preserves page bodies, comments, and unrelated properties; and mode reactions never alter status, a human mode wins and its removal restores the default, and a failed mode read says nothing. Live acceptance moves a root through each bot status and has the configured human change it while Notion follows.
+Verify that each lifecycle record queues one status command and nothing else writes a root reaction; a fixed-time wake pending at run end projects `scheduled`, a condition-gated one `waiting`, and both `waiting`; an owner-requested status survives it; startup recovers an interrupted run; closure records lifecycle, posts one report, and queues the closed status; a human status blocks bot commands and a conditional command needs the status it names; status reduction covers every holder and count case and `hand`; events converge after retries and reordering without waking a model; Notion preserves page bodies, comments, and unrelated properties; and a mode reaction never alters status, a human mode wins, and its removal restores the default. Live acceptance moves a root through each bot status and has the configured human change it while Notion follows.
