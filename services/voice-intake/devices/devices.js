@@ -48,7 +48,7 @@ async function load() {
     const {devices, pairing} = await response.json();
     render(devices);
     add.disabled = !pairing;
-    if (!pairing) say('Pairing is not configured on this installation: the capture service has no captureOrigin.', true);
+    if (!pairing) say('Pairing is not configured on this installation: the capture service cannot announce it.', true);
     list.setAttribute('aria-busy', 'false');
     return devices;
   } catch (error) {

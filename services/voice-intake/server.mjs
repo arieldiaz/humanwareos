@@ -6,7 +6,7 @@ import {mkdir, open, readFile, readdir, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
-import {DEVICE_CAPTURE_PATH, Devices, pairingNotice} from './devices.mjs';
+import {DEVICE_CAPTURE_PATH, Devices, deviceCaptureUrl, pairingNotice} from './devices.mjs';
 import {SlackPoster, Store, VoiceIntake, audioGuard, healthImporter, ollamaFormatter, ollamaSummarizer, sentMessage} from './intake.mjs';
 import {isMainModule} from './shortcut.mjs';
 import {whisperCppTranscriber} from './transcriber.mjs';
@@ -110,10 +110,12 @@ export async function clearSpool(dir) {
   await Promise.all((await readdir(dir)).filter(name => SPOOL.test(name)).map(name => rm(join(dir, name), {force: true})));
 }
 
-// Capture listener: the only target of the edge tunnel. `/capture` is reached
-// only through the edge, which enforces the Cloudflare Access service token
-// before a request reaches loopback. `/device/capture` is reached without edge
-// authentication and requires a paired device's signature instead, checked
+// Capture requests. The capture listener, the only target of the edge tunnel,
+// answers `/capture`, reached only through the edge, which enforces the
+// Cloudflare Access service token before a request reaches loopback. Given
+// `devices`, the handler also answers `/device/capture`; only the originals
+// listener passes it, so that path exists only behind the private domain. It
+// requires a paired device's signature over `signedPath`, checked
 // from the headers before any of the body is read (see devices.mjs); it never
 // reads the Access header. Every rejection is logged with its reason, request
 // framing (bounded, printable), elapsed time, and bytes received, never the
@@ -122,7 +124,7 @@ export async function clearSpool(dir) {
 // summary line counts the rest, so a caller with no credential cannot grow the log. A body may take as long as it likes while bytes keep
 // arriving; it is cut only after idleMs without any.
 export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60000, spoolDir = join(tmpdir(), 'voice-intake-spool'),
-  devices, maxDeviceUploads = 4, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
+  devices, signedPath, maxDeviceUploads = 4, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
   // Multipart framing adds a little to the payload limit.
   const limit = maxBytes + 64 * 1024;
   // Signed bodies being received now: at most maxDeviceUploads, and one per body digest per device,
@@ -176,7 +178,7 @@ export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60
       }
       let auth;
       if (paired) {
-        auth = devices.authenticate(request, {maxBytes: limit});
+        auth = devices.authenticate(request, {maxBytes: limit, path: signedPath});
         deviceId = auth.device?.id ?? auth.deviceId ?? null;
         if (auth.reason) return await refuse(auth.status, auth.reason);
         const key = `${deviceId}:${auth.digest}`;
@@ -228,11 +230,13 @@ export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60
 // boundary. It serves a stored recording at /audio/<id> and a stored photo or
 // file at /item/<id>, with byte ranges for media players. Only types the
 // capture listener recognized from their bytes are ever stored, and each is
-// served under that type with sniffing disabled.
-export function audioHandler(intake, {devices, privateOrigin, captureOrigin, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
-  const manage = devices && devicesHandler(devices, {privateOrigin, captureOrigin, notify, log});
+// served under that type with sniffing disabled. A paired device's captures
+// arrive here too (`deviceCapture`), never on the tunnel's listener.
+export function audioHandler(intake, {devices, privateOrigin, captureUrl, deviceCapture, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
+  const manage = devices && devicesHandler(devices, {privateOrigin, captureUrl, notify, log});
   return async (request, response) => {
     if (request.method === 'GET' && request.url === '/health') return health(intake, response);
+    if (deviceCapture && request.url === DEVICE_CAPTURE_PATH) return deviceCapture(request, response);
     if (manage && /^\/devices(\/|$)/.test(request.url ?? '')) return manage(request, response);
     const [, route, id] = (request.method === 'GET' && /^\/(audio|item)\/([0-9a-f]{32})$/.exec(request.url ?? '')) || [];
     const row = id && intake.store.get(id);
@@ -262,9 +266,8 @@ const ASSETS = {'/devices/': ['index.html', 'text/html; charset=utf-8'], '/devic
   '/devices/view.js': ['view.js', 'text/javascript; charset=utf-8'], '/devices/devices.css': ['devices.css', 'text/css; charset=utf-8']};
 const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 
-export function devicesHandler(devices, {privateOrigin, captureOrigin, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
+export function devicesHandler(devices, {privateOrigin, captureUrl, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
   const origin = privateOrigin ? new URL(privateOrigin).origin : null;
-  const captureUrl = captureOrigin ? new URL(DEVICE_CAPTURE_PATH, captureOrigin).href : null;
   const json = async (request) => {
     if (!/^application\/json\s*(;|$)/i.test(request.headers['content-type'] ?? '')) throw reject(415, 'json_required');
     let size = 0; const chunks = [];
@@ -283,7 +286,7 @@ export function devicesHandler(devices, {privateOrigin, captureOrigin, notify, l
         response.writeHead(200, {...HEADERS, 'content-type': type, 'content-security-policy': PAGE_POLICY, 'x-frame-options': 'DENY'});
         return response.end(await readFile(join(PAGE, file)));
       }
-      if (method === 'GET' && url === '/devices/list') return send(response, 200, {devices: devices.list(), pairing: Boolean(captureUrl && notify)});
+      if (method === 'GET' && url === '/devices/list') return send(response, 200, {devices: devices.list(), pairing: Boolean(notify)});
       if (method !== 'POST') return send(response, 404, {error: 'not_found'});
       if (url === '/devices/ticket' || url === '/devices/revoke') {
         if (!sameOrigin(request)) return send(response, 403, {error: 'cross_origin'});
@@ -293,14 +296,14 @@ export function devicesHandler(devices, {privateOrigin, captureOrigin, notify, l
           log({at: new Date().toISOString(), event: 'device_revoked', deviceId: body.id});
           return send(response, 200, {revoked: body.id});
         }
-        if (!captureUrl || !notify) return send(response, 503, {error: 'pairing_not_configured'});
+        if (!notify) return send(response, 503, {error: 'pairing_not_configured'});
         const ticket = devices.mint();
         return ticket ? send(response, 201, {...ticket, captureUrl}) : send(response, 429, {error: 'too_many_tickets'});
       }
       if (url === '/devices/pair') {
         // The app posts this; a browser page never does.
         if (request.headers.origin != null) return send(response, 403, {error: 'cross_origin'});
-        if (!captureUrl || !notify) return send(response, 503, {error: 'pairing_not_configured'});
+        if (!notify) return send(response, 503, {error: 'pairing_not_configured'});
         const result = devices.pair(await json(request) ?? {});
         if (result.error) {
           log({at: new Date().toISOString(), event: 'pairing_refused', reason: result.error});
@@ -363,10 +366,12 @@ if (isMainModule(import.meta.url, process.argv[1])) {
   const noticeChannel = registry[config.noticeChannel ?? 'ops'] ?? channel;
   const devicesUrl = new URL(config.devicesPath ?? '/voice-intake/devices/', config.privateOrigin).href;
   const notify = (paired) => slack.notice(noticeChannel.channelId, pairingNotice(paired, {devicesUrl, timeZone: config.timeZone}));
-  const capture = http.createServer({headersTimeout: 30000, requestTimeout: MAX_UPLOAD_MS},
-    captureHandler(intake, {maxBytes: config.maxBytes, idleMs: config.idleTimeoutMs, spoolDir, devices}));
-  const audio = http.createServer({requestTimeout: 30000},
-    audioHandler(intake, {devices, privateOrigin: config.privateOrigin, captureOrigin: config.captureOrigin, notify}));
+  const uploads = {maxBytes: config.maxBytes, idleMs: config.idleTimeoutMs, spoolDir};
+  const timeouts = {headersTimeout: 30000, requestTimeout: MAX_UPLOAD_MS};
+  const captureUrl = deviceCaptureUrl(devicesUrl);
+  const capture = http.createServer(timeouts, captureHandler(intake, uploads));
+  const audio = http.createServer(timeouts, audioHandler(intake, {devices, privateOrigin: config.privateOrigin, captureUrl: captureUrl.href, notify,
+    deviceCapture: captureHandler(intake, {...uploads, devices, signedPath: captureUrl.pathname})}));
   capture.listen(Number(config.capturePort ?? 8800), '127.0.0.1');
   audio.listen(Number(config.audioPort ?? 8801), '127.0.0.1', () => {
     tick();
