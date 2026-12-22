@@ -2,10 +2,9 @@ import HumanwareKit
 import SwiftUI
 import WebKit
 
-/// Today: a native glance of open threads by status, then the private domain's
-/// own pages in a web view. Health tiles and calendar items join the glance in
-/// later phases; nothing here is authoritative, it only displays.
-public struct TodayView: View {
+/// Helm: a native glance of open threads by status, then the private domain's
+/// own pages in a web view. Nothing here is authoritative, it only displays.
+public struct HelmView: View {
     @Bindable var threads: ThreadsModel
     let page: URL
 
@@ -34,9 +33,25 @@ public struct TodayView: View {
                 }
                 PrivatePage(url: page)
             }
-            .navigationTitle("Today")
+            .navigationTitle("Helm")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .task { await threads.load() }
         }
+    }
+}
+
+/// Says plainly that what is shown is a saved copy, and from when.
+struct StaleNotice: View {
+    let sampledAt: Date?
+
+    var body: some View {
+        Label {
+            if let sampledAt { Text("Saved copy from \(sampledAt, format: .relative(presentation: .named)). Private network is off.") }
+            else { Text("Saved copy. Private network is off.") }
+        } icon: { Image(systemName: "clock.arrow.circlepath") }
+        .font(.footnote).foregroundStyle(.secondary)
     }
 }
 

@@ -99,7 +99,6 @@ public final class CaptureCenter {
         handOverRecordings()
     }
 
-    public var contexts: [CaptureContext] { environment.configuration.contexts }
 
     // MARK: - Recording
 

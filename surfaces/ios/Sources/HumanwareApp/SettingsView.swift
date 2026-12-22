@@ -2,9 +2,9 @@ import HumanwareKit
 import HumanwareShared
 import SwiftUI
 
-/// What the home screen does not need at a glance: whether this device can
-/// send and what it could not, the recordings it keeps, its credential, and
-/// where the dashboard's numbers come from.
+/// What no screen needs at a glance: whether each source of the dashboard's
+/// numbers is connected and when it last supplied data, whether this device
+/// can send and what it could not, the recordings it keeps, and its credential.
 struct SettingsView: View {
     @Bindable var center: CaptureCenter
     @Bindable var dashboard: DashboardModel
@@ -15,6 +15,24 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    ForEach(dashboard.snapshot?.sources ?? []) { source in
+                        LabeledContent(source.label) {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(source.status)
+                                if let last = source.lastAt {
+                                    Text("Last data \(last.formatted(.relative(presentation: .named)))").font(.caption)
+                                }
+                            }
+                        }
+                    }
+                    LabeledContent("Dashboard", value: updated)
+                    Link("Open the full dashboard", destination: center.environment.configuration.dashboardPageURL)
+                } header: {
+                    Text("Integrations and status")
+                } footer: {
+                    Text("The charts load on your private network. Off it, the last copy is shown with its time.")
+                }
                 Section("Sending") {
                     LabeledContent("Status", value: status)
                     ForEach(center.refusedNotes) { item in
@@ -36,14 +54,6 @@ struct SettingsView: View {
                     } label: {
                         LabeledContent("Credential", value: center.enrolledDevice ?? "Not enrolled")
                     }
-                }
-                Section {
-                    LabeledContent("Updated", value: updated)
-                    Link("Open the full dashboard", destination: center.environment.configuration.dashboardPageURL)
-                } header: {
-                    Text("Dashboard")
-                } footer: {
-                    Text("The charts load on your private network. Off it, the last copy is shown with its time.")
                 }
                 Section("About") {
                     LabeledContent("Version", value: center.environment.configuration.clientLabel)
@@ -73,6 +83,20 @@ struct SettingsView: View {
 
     private var updated: String {
         guard let built = dashboard.snapshot?.generatedAt else { return "Never loaded" }
-        return built.formatted(.relative(presentation: .named)) + (dashboard.isStale ? ", saved copy" : "")
+        return "Updated " + built.formatted(.relative(presentation: .named)) + (dashboard.isStale ? ", saved copy" : "")
+    }
+}
+
+extension DashboardSource {
+    /// Whether data arrives, in a few words. An importer is named; a source logged by hand has none.
+    var status: String {
+        let name = importer?.capitalized
+        return switch state {
+        case "live": name.map { "\($0) connected" } ?? "Connected"
+        case "waiting": name.map { "\($0) connected, no data yet" } ?? "No data yet"
+        case "not_connected": name.map { "\($0) not connected" } ?? "Not connected"
+        case "empty": "No source yet"
+        default: state
+        }
     }
 }
