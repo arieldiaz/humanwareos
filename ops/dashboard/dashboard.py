@@ -144,6 +144,7 @@ def meal_row(entry: dict, zone: ZoneInfo) -> dict:
     payload = entry["payload"]
     return {"id": entry["id"], "at": datetime.fromisoformat(entry["occurredAt"]).astimezone(zone).isoformat(timespec="minutes"),
             "kind": entry["type"], "title": payload.get("title") or entry["type"], "totals": health.entry_totals(entry),
+            "energy": energy(health.entry_totals(entry)),
             "items": payload["items"], "confidence": payload.get("confidence"), "assumptions": payload.get("assumptions")}
 
 
