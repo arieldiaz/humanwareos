@@ -474,7 +474,7 @@ export class VoiceIntake {
 
   // Evidence is written before the row exists, create-only. A crash between the two
   // writes leaves identical bytes that the retried upload finds and keeps.
-  // The credential that sent it is recorded, never used to decide anything here: `tokenId` is the Access service token the
+  // The credential that sent it is recorded and decides nothing here but the hourly limit: `tokenId` is the Access service token the
   // edge admitted the request under, if any, and `deviceId` the paired device whose signature the listener verified.
   // `hourlyLimit` bounds the rows one `tokenId` adds in an hour. It is checked with the insert, with no await between, so
   // concurrent sends cannot pass it together; a retry of a stored capture is still a duplicate, and a refusal stores nothing.
