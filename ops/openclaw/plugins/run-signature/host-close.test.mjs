@@ -604,6 +604,40 @@ test('the close holds when another plugin instance answered it, and when the run
   assert.deepEqual((await f.statuses()).slice(3), ['🔄 Working'], 'either agent\'s next run reopens it');
 });
 
+// A manual /compact passes no run id, so OpenClaw reports its model call as `<sessionId>:compaction:<id>` and no
+// agent_end follows. It is not a run: it must neither reopen a closed thread nor hold a thread working.
+const bareCompaction = {sessionKey: liv, sessionId: 'liv-session', runId: 'liv-session:compaction:cmp-1'};
+
+test('a /compact with no run id leaves a closed thread closed', async (t) => {
+  const f = await closedThread(t), {hooks, lifecycle} = await f.instance();
+  await hooks.get('gateway_start')({}, {getCron: () => ({list: async () => []})});
+  await lifecycle.close({route, sessionKey: liv, accountId: 'liv', summaries: WORDS});
+  await hooks.get('model_call_started')(bareCompaction, {});
+  await hooks.get('model_call_started')({sessionKey: liv, runId: 'liv-session:compaction:cmp-2'}, {sessionId: 'liv-session'});  // session id from ctx
+  assert.deepEqual(await f.ledger(), ['liv closed']);
+  assert.deepEqual(await f.statuses(), ['✅ Closed']);
+});
+
+test('a /compact with no run id on an idle thread does not keep another agent\'s next run from settling', async (t) => {
+  const f = await closedThread(t), {hooks} = await f.instance();
+  await hooks.get('gateway_start')({}, {getCron: () => ({list: async () => []})});
+  await hooks.get('model_call_started')(bareCompaction, {});
+  await hooks.get('llm_input')({sessionKey: max, runId: 'm1'}, {});
+  await hooks.get('agent_end')({sessionKey: max, runId: 'm1'}, {});
+  assert.deepEqual(await f.ledger(), ['max working', 'max act']);
+  assert.deepEqual(await f.statuses(), ['🔄 Working', '✋ Act'], 'the root settles when the only real run ends');
+});
+
+test('a run that begins by compacting under its own run id is that one run', async (t) => {
+  const f = await closedThread(t), {hooks} = await f.instance();
+  await hooks.get('gateway_start')({}, {getCron: () => ({list: async () => []})});
+  await hooks.get('model_call_started')({sessionKey: max, sessionId: 'max-session', runId: 'm1:compaction:cmp-1'}, {});
+  await hooks.get('model_call_started')({sessionKey: max, sessionId: 'max-session', runId: 'm1'}, {});
+  await hooks.get('agent_end')({sessionKey: max, sessionId: 'max-session', runId: 'm1'}, {});
+  assert.deepEqual(await f.ledger(), ['max working', 'max act']);
+  assert.deepEqual(await f.statuses(), ['🔄 Working', '✋ Act']);
+});
+
 test('startup returns every interrupted run to the human, except a thread already running again', async (t) => {
   const interrupted = [
     {channel: 'C123', threadId: '1790050400.000001', agent: 'max', sessionKey: params.sessionKey, runId: 'dead'},

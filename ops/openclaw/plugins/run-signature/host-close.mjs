@@ -201,6 +201,8 @@ export function registerHostClose(api, {
   });
 
   const lifecycleHook = transition => async (event, ctx) => {
+    // A manual /compact has no run: OpenClaw names its model call `<sessionId>:compaction:<id>`, and no agent_end follows.
+    if (String(event.runId ?? ctx.runId).startsWith(`${event.sessionId ?? ctx.sessionId}:compaction:`)) return;
     try { await lifecycle[transition]({sessionKey: event.sessionKey ?? ctx.sessionKey, runId: event.runId ?? ctx.runId}); }
     catch (error) { await appendFaultJournal({runId: event.runId ?? ctx.runId, reason: `Lifecycle ${transition}: ${String(error)}`}); }
   };
