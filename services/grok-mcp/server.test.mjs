@@ -9,6 +9,7 @@ import test from "node:test";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
+import { SlackPoster, Store, VoiceIntake } from "../voice-intake/intake.mjs";
 import { validateConfig } from "./bridge.mjs";
 import { createBridgeHttpServer } from "./server.mjs";
 
@@ -487,8 +488,7 @@ test("a running bridge outlives the build it started from", { timeout: 20000 }, 
 });
 
 test("capture is scoped, keeps photo and words together and retries once", async t => {
-  const { Store, SlackPoster, VoiceIntake } = await import("../voice-intake/intake.mjs");
-  const { root, server, museUrl, url } = await fixture({ capture: true });
+    const { root, server, museUrl, url } = await fixture({ capture: true });
   t.after(() => server.close());
   const muse = await connected(museUrl, MUSE_KEY);
   const grok = await connected(url);
@@ -519,4 +519,48 @@ test("capture is scoped, keeps photo and words together and retries once", async
   assert.equal(intake.poster(row).userToken,undefined);
   assert.equal(intake.poster({}).userToken,"owner");
   assert.equal((await send({photoBase64:undefined,context:"place"})).structuredContent.status,"accepted");
+});
+
+test("a connector's captures are capped by the hour, even when sent at once, and a refused one leaves nothing", async (t) => {
+  const { root, server, museUrl } = await fixture({ capture: true });
+  t.after(() => server.close());
+  const muse = await connected(museUrl, MUSE_KEY);
+  t.after(() => muse.close());
+  const send = (n) => muse.callTool({ name: "capture", arguments: { context: "general", capturedAt: "2026-01-02T12:00:00-05:00", note: `note ${n}` } });
+  const answers = await Promise.all(Array.from({ length: 35 }, (_, n) => send(n)));
+  assert.equal(answers.filter((answer) => answer.structuredContent?.status === "accepted").length, 30);
+  const refused = answers.filter((answer) => answer.isError);
+  assert.equal(refused.length, 5);
+  for (const answer of refused) assert.match(answer.content[0].text, /^capture limit reached: 30 an hour/);
+
+  const store = new Store(join(root, "working/projects/voice-intake/captures.sqlite3"));
+  t.after(() => store.close());
+  assert.equal(store.open().length, 30, "a refused capture creates no row");
+  const files = execFileSync("sh", ["-c", `find "${root}/evidence/voice/captures" -type f | wc -l`], { encoding: "utf8" });
+  assert.equal(Number(files), 60, "and no evidence: two files for each saved one");
+
+  const saved = answers.findIndex((answer) => !answer.isError);
+  assert.equal((await send(saved)).structuredContent.status, "duplicate", "a retry of a saved capture is answered at the cap");
+  store.db.prepare("UPDATE voice_captures SET received_at=? WHERE id=?").run(new Date(Date.now() - 3_700_000).toISOString(), answers[saved].structuredContent.captureId);
+  assert.equal((await send(99)).structuredContent?.status, "accepted", "the hour rolls");
+});
+
+test("a key-holding app's oversize batch is refused before any call runs", async (t) => {
+  const { root, server, url, museUrl } = await fixture({ capture: true });
+  t.after(() => server.close());
+  const batch = (length) => JSON.stringify(Array.from({ length }, (_, n) => ({ jsonrpc: "2.0", id: n, method: "tools/call", params: { name: "capture", arguments: { context: "general", capturedAt: "2026-01-02T12:00:00-05:00", note: `note ${n}` } } })));
+  const post = (to, key, body) => fetch(to, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body });
+  const over = await post(museUrl, MUSE_KEY, batch(11));
+  assert.equal(over.status, 400);
+  assert.match((await over.json()).error.message, /at most 10/);
+  assert.equal((await post(museUrl, MUSE_KEY, "{not json")).status, 400);
+  const within = await post(museUrl, MUSE_KEY, batch(10));
+  assert.equal(within.status, 200);
+  await within.text();
+  const store = new Store(join(root, "working/projects/voice-intake/captures.sqlite3"));
+  t.after(() => store.close());
+  assert.equal(store.open().length, 10);
+  const grok = await post(url, TOKEN, JSON.stringify(Array.from({ length: 11 }, (_, id) => ({ jsonrpc: "2.0", id, method: "tools/list" }))));
+  assert.equal(grok.status, 200, "an app that signs in keeps its behavior");
+  await grok.text();
 });

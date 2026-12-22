@@ -387,6 +387,7 @@ export class Store {
         evidencePath, capture.mediaType, capture.bytes.length, capture.sha256, capture.latitude ?? null, capture.longitude ?? null, capture.locationLabel ?? null, capture.shortcutVersion ?? null,
         capture.note ?? null, capture.url ?? null, capture.fileName ?? null, capture.context ?? null, capture.client ?? null, capture.tokenId ?? null, capture.deviceId ?? null).changes === 1;
   }
+  receivedSince(tokenId, since) { return this.db.prepare('SELECT count(*) AS n FROM voice_captures WHERE token_id=? AND received_at>?').get(tokenId, since).n; }
   get(id) { return this.db.prepare('SELECT * FROM voice_captures WHERE id=?').get(id); }
   // The other diagnostics of the same device captured on the same local day, newest first, each with
   // its thread (null before it has a root), state, and whether it was received before this row. A local
@@ -475,10 +476,13 @@ export class VoiceIntake {
   // writes leaves identical bytes that the retried upload finds and keeps.
   // The credential that sent it is recorded, never used to decide anything here: `tokenId` is the Access service token the
   // edge admitted the request under, if any, and `deviceId` the paired device whose signature the listener verified.
-  async accept(form, {tokenId = null, deviceId = null} = {}) {
+  // `hourlyLimit` bounds the rows one `tokenId` adds in an hour. It is checked with the insert, with no await between, so
+  // concurrent sends cannot pass it together; a retry of a stored capture is still a duplicate, and a refusal stores nothing.
+  async accept(form, {tokenId = null, deviceId = null, hourlyLimit = Infinity} = {}) {
     const capture = {...await normalizeCapture(form, {maxBytes: this.config.maxBytes ?? 50 * 1024 * 1024, now: this.now(), guard: this.guard}), tokenId, deviceId};
     const result = (status) => ({status, captureId: capture.id, shortcutVersion: capture.shortcutVersion, ...(capture.client ? {client: capture.client} : {})});
     if (this.store.get(capture.id)) return result('duplicate');
+    if (this.store.receivedSince(tokenId, new Date(Date.now() - 3600_000).toISOString()) >= hourlyLimit) throw Object.assign(new Error('hourly_capture_limit'), {status: 429});
     const day = capture.capturedAt.slice(0, 10).split('-');
     const directory = join(this.evidenceRoot, day[0], day[1]);
     const path = join(directory, `${capture.id}.${capture.ext}`);

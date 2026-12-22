@@ -15,6 +15,9 @@ const RUNTIME_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../.."
 const DEFAULT_CONFIG = resolve(RUNTIME_ROOT, "config/services/grok-mcp.json");
 const MAX_PHOTO = 8 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 1_048_576;
+// What one connector may send once its key is accepted.
+const CAPTURES_PER_HOUR = 30;
+const MAX_BATCH = 10;
 const IDENTIFIER = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
 const CONVERSATION = z.string().min(1).max(512);
 const TIMESTAMP = z.string().max(64).refine((value) => !Number.isNaN(Date.parse(value)), "must be an ISO-8601 timestamp").optional();
@@ -155,9 +158,10 @@ export function buildMcpServer(bridge) {
       const store = new Store(resolve(dir, "captures.sqlite3"));
       try {
         const intake = new VoiceIntake({ store, config, evidenceRoot });
-        const { status, captureId } = await intake.accept(form, { tokenId: source });
+        const { status, captureId } = await intake.accept(form, { tokenId: source, hourlyLimit: CAPTURES_PER_HOUR });
         return { status, captureId };
       } catch (error) {
+        if (error.status === 429) throw new Error(`capture limit reached: ${CAPTURES_PER_HOUR} an hour; this one was not saved, retry it later`);
         throw new Error(error.status ? error.message : "capture unavailable");
       } finally {
         store.db.close();
@@ -186,6 +190,19 @@ export function buildMcpServer(bridge) {
     );
   }
   return server;
+}
+
+// A key-holding app's JSON-RPC batch is refused whole when it is over the cap, before any of its calls run.
+function batchLimited(handler) {
+  return {
+    fetch: async (request, options) => {
+      const parsedBody = await request.clone().json().catch(() => undefined);
+      if (Array.isArray(parsedBody) && parsedBody.length > MAX_BATCH) {
+        return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: `a batch may hold at most ${MAX_BATCH} messages` } }, { status: 400 });
+      }
+      return handler.fetch(request, { ...options, parsedBody });
+    },
+  };
 }
 
 function secureEqual(actual, expected) {
@@ -310,7 +327,7 @@ export function createBridgeHttpServer({ config, dataRoot, token, ownerPassword,
     const key = usableKey(keys[client.id], token);
     // A missing key closes that door's key access and leaves the other doors serving.
     if (client.keyEnv && !key) console.error(`grok-mcp: ${client.keyEnv} is missing or too short; key access to ${client.mountPath} is closed`);
-    doors.set(client.mountPath, { client, bridge, handler, key, nodeHandler: toNodeHandler(handler, { maxRequestBodySize: client.capture === true ? 12 * MAX_REQUEST_BYTES : MAX_REQUEST_BYTES }) });
+    doors.set(client.mountPath, { client, bridge, handler, key, nodeHandler: toNodeHandler(client.keyEnv ? batchLimited(handler) : handler, { maxRequestBodySize: client.capture === true ? 12 * MAX_REQUEST_BYTES : MAX_REQUEST_BYTES }) });
   }
   const publicHost = new URL(config.publicOrigin).hostname;
   const validateHost = hostHeaderValidation([publicHost, "localhost", "127.0.0.1", "[::1]"]);
