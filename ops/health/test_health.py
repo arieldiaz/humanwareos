@@ -200,6 +200,15 @@ class HealthLog(unittest.TestCase):
                 ("year", "2024-02-29", "2024-01-01", "2024-12-31")]:
             self.assertEqual(tuple(map(str, health.calendar_bounds(period, date.fromisoformat(anchor)))), (first, last))
 
+    def test_one_night_written_by_two_sources_is_one_night_and_the_source_with_most_sleep_stands(self):
+        def night(source, at, seconds):
+            return {"domain": "sleep", "type": "period", "occurredAt": at, "day": "2026-03-04", "source": source, "externalId": f"{source}-1",
+                    "payload": {"sleepType": "long_sleep", "totalSleepSeconds": seconds, "deepSleepSeconds": seconds // 5}}
+        self.run_tool("add", body=night("oura", "2026-03-03T23:00:00-05:00", 25_200))
+        self.run_tool("add", body=night("apple_health", "2026-03-03T23:30:00-05:00", 26_400))
+        sleep = self.run_tool("day", "2026-03-04")["sleep"]
+        self.assertEqual((sleep["periods"], sleep["totalSleepSeconds"], sleep["deepSleepSeconds"], sleep["mainSleepSeconds"]), (1, 26_400, 5_280, 26_400))
+
     def test_the_index_rebuilds_to_the_same_day_totals_and_nothing_depends_on_it(self):
         self.run_tool("add", body=meal("2026-03-04T08:00:00-05:00", "Eggs", 300, "c1", note="x"))
         self.run_tool("add", body=meal("2026-03-04T12:00:00-05:00", "Soup", 250.5))

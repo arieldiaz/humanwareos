@@ -1,13 +1,39 @@
-# Oura and Withings importers
+# Apple Health, Oura and Withings importers
 
-`oura.py` and `withings.py` pull the owner's data into the [health event log](README.md) with no model in the loop: plain code, run by the host on a schedule. `oauth.py` holds what they share. Standard library only.
+`apple_health.py`, `oura.py` and `withings.py` pull the owner's data into the [health event log](README.md) with no model in the loop: plain code. Oura and Withings are run by the host on a schedule, and `oauth.py` holds what they share. Apple Health needs no credential at all and is run by capture intake whenever the phone sends a document. Standard library only.
 
 | Provider | Brings in | Events |
 | --- | --- | --- |
+| Apple Health | whatever the owner's devices write to it: energy burned and steps, sleep, weight, body fat, blood pressure, workouts | `activity` (`daily`), `sleep` (`period`), `weight`, `body_measurement` (`composition`), `blood_pressure`, `workout` (`session`) |
 | Oura | sleep periods, daily sleep score, daily readiness, daily activity, workouts | `sleep` (`period`, `score`), `heart` (`sleep_summary`: lowest and average heart rate and HRV from the sleep record, no raw stream), `readiness`, `activity`, `workout` |
 | Withings | weight, body composition, blood pressure (and a pulse-only reading) | `weight`, `body_measurement`, `blood_pressure`, `heart` |
 
-Every event is written with `source` `oura` or `withings` and the provider's own id as `externalId`, so a re-run creates no duplicates; a record the provider changed afterwards (a day's steps, a corrected weight) is restated, and one the owner removed stays removed. A record the log refuses (a number out of range) or cannot read is skipped and counted in the run's output; the run still succeeds. Withings groups marked as possibly another person's on a shared device are skipped and reported. A record deleted at the provider is not removed here.
+Every Oura and Withings event is written with `source` `oura` or `withings` and the provider's own id as `externalId`, so a re-run creates no duplicates; a record the provider changed afterwards (a day's steps, a corrected weight) is restated, and one the owner removed stays removed. A record the log refuses (a number out of range) or cannot read is skipped and counted in the run's output; the run still succeeds. Withings groups marked as possibly another person's on a shared device are skipped and reported. A record deleted at the provider is not removed here.
+
+## Apple Health
+
+Apple Health already collects what the owner's devices write (Oura sleep, Withings weight, OMRON blood pressure, Apple Watch workouts and energy), so one iOS read permission replaces three vendor integrations. The iPhone app reads the last 14 days with read-only HealthKit and queues one JSON document as an ordinary capture, `file` with context `health`; [capture intake](../../services/voice-intake/README.md) stores it as evidence like any capture and runs the importer on the stored file. No endpoint, token or secret is involved, and no agent or model sees it.
+
+```sh
+python3 ops/health/apple_health.py --tz <zone> import <document.json>
+```
+
+Output is one JSON line of counts (`read`, `created`, `revised`, `unchanged`, `removed`, `skipped`). Exit 0 succeeded, 1 failed (message on standard error, never a value from the document). On success it records `operations/state/health/apple_health.json`, holding only when it last ran; the [dashboard](../dashboard/README.md) reads that file's existence to say Apple Health is connected before any data arrives. Records the log refuses or cannot read are skipped and counted; the run still succeeds. The document is `schema` `humanware.apple-health/1`; `apple-health.fixture.json` is one exactly as the app encodes it, and the app's tests and this importer's tests both read it.
+
+The app sends what HealthKit gave it and nothing computed, and every sum is here. Each event's payload names the app or device that wrote the sample (`via`); a daily sum has no single writer (HealthKit has already counted each moment once), so it says `Apple Health`. Every event is keyed by a stable id, so a document sent again changes nothing and a changed day is restated.
+
+| Document | Event |
+| --- | --- |
+| `days`: active and resting energy (kcal), steps | `activity` `daily`, `externalId` `activity:<day>`, `day` as the phone's calendar made it, `activeCalories`, `restingCalories`, `steps`, and `totalCalories` only when both active and resting are known (resting energy is never invented). A day with neither active energy nor steps is skipped. |
+| `weights` | `weight` `weigh_in`, `weightKg`, `weight:<sample UUID>` |
+| `bodyFat` (a fraction) | `body_measurement` `composition`, `fatRatioPct` in percent, `body_fat:<sample UUID>` |
+| `bloodPressure` | `blood_pressure` `reading`, `systolic`, `diastolic`, `bp:<correlation UUID>` |
+| `sleep` (stage intervals) | one `sleep` `period` per night, `sleepType` `long_sleep`, `externalId` `sleep:<day>`, `day` the local day the sleep ended: asleep, deep, REM, light (core), awake and in-bed seconds, each with overlaps counted once. |
+| `workouts` | `workout` `session`, `activity`, `durationSeconds`, `calories` (active energy), `distanceMeters`, `workout:<UUID>` |
+
+**Sleep.** Each app's intervals are grouped into sleeps (a gap over two hours starts another), each ending on a local day. Per day the app with the most time asleep names the night, and its numbers stand; apps are never added together, and a nap on the same day is not added to the night. Deep, REM and light are written only when the app gave stages, and awake only when it gave awake intervals. A night that ended before the document's `fromDay` is skipped, because the window may have cut it. If Apple Health holds only in-bed time for a night, no sleep is written.
+
+**Alongside the others.** Sleep is counted once whichever sources wrote the night (`sleep_night` keeps the source with the most sleep). The same weigh-in or workout that Withings or Oura also imported is a second entry from another source; the dashboard shows the latest weight and lists each workout, so running both Oura or Withings and Apple Health lists a workout twice. Turn one off rather than expect them to be matched.
 
 ## Commands
 
@@ -98,4 +124,4 @@ esac
 
 ## Tests
 
-Run with the rest of `ops/health`. Fixtures are written from the providers' published API shapes, a fake transport stands in for the network, and a local HTTP server exercises the retry and the redirect listener. They prove the mapping, idempotence, token rotation order, and that no secret reaches output, state or log; they do not prove the live APIs still answer in these shapes.
+Run with the rest of `ops/health`. `test_apple_health.py` writes made-up documents to a temporary data root: it proves the mapping, the choice of one app's night, that a second import creates nothing, and that the document the app's encoder wrote is read; it does not prove HealthKit's own answers or that a phone has ever sent one. Fixtures are written from the providers' published API shapes, a fake transport stands in for the network, and a local HTTP server exercises the retry and the redirect listener. They prove the mapping, idempotence, token rotation order, and that no secret reaches output, state or log; they do not prove the live APIs still answer in these shapes.

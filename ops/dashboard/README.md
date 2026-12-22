@@ -39,7 +39,7 @@ A row applies from its day until the next row; its keys are the health log's nut
 - `weeks`: one per week, with `daysElapsed`, `daysLogged`, food `totals` over the logged days, `targets`, workout count and duration, and average sleep and burn. A day with no food log is unknown, not zero, so it is left out of sums and averages.
 - `meals`: today's food entries with their items, totals, and `energy` (the same split by macro as a day's). `timeline`: today's running total after each meal.
 - `review`: when `--weekly-reviews` names a directory holding `<YYYY-Wnn>/review.md`, the bullets under `## Priorities` and, under `## Open items carried forward`, each plain line as a group with the bullets after it. A bullet wholly in parentheses is a placeholder and is dropped.
-- `sources`: for meals, sleep, calories burned, workouts and weight, whether the log has any (`live`, with the latest time), whether its importer has ever run (`waiting`), or neither (`not_connected` when an importer exists for it, `empty` when none does).
+- `sources`: for meals, sleep, calories burned, workouts and weight, whether the log has any, whoever wrote it (`live`, with the latest time), whether any of its importers has ever run (`waiting`), or neither (`not_connected` when an importer exists for it, `empty` when none does). Sleep, calories burned and weight list Oura or Withings and Apple Health; workouts list Apple Health alone; an importer has run when its state file in `operations/state/health/` exists. `importer` names the one that wrote the latest data, else one that has run, else the first listed.
 
 ## What the instance supplies
 

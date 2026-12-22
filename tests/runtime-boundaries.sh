@@ -85,6 +85,9 @@ for lib in "$FRAMEWORK"/ops/lib/*.py; do [ -f "$DEPENDENCY_BUILD/framework/ops/l
 # The dashboard job imports ../health, so both ship.
 [ -f "$DEPENDENCY_BUILD/framework/ops/dashboard/dashboard.py" ]
 [ -f "$DEPENDENCY_BUILD/framework/ops/health/health.py" ]
+# Capture intake hands an Apple Health document to ops/health/apple_health.py in the runtime copy, which imports oauth.py's state writer.
+[ -f "$DEPENDENCY_BUILD/framework/ops/health/apple_health.py" ]
+[ -f "$DEPENDENCY_BUILD/framework/ops/health/oauth.py" ]
 # The instance installer builds its signed service app and renders its jobs from the runtime copy.
 [ -x "$DEPENDENCY_BUILD/framework/surfaces/macos/service-app/build.sh" ]
 [ -f "$DEPENDENCY_BUILD/framework/surfaces/macos/service-app/launcher.c" ]

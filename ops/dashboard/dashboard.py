@@ -27,10 +27,11 @@ MACROS = health.REQUIRED_NUTRIENTS
 # Energy per gram, the general (Atwater) factors. A stack of these is how the page splits a day's calories by
 # macro; it can differ a little from the logged kcal, which comes from labels and estimates.
 KCAL_PER_GRAM = {"proteinG": 4, "carbsG": 4, "fatG": 9, "alcoholG": 7}
-# What each number on the page depends on, and which importer's sync state says it has ever run.
-SOURCES = (("food", "Meals", ("food",), None), ("sleep", "Sleep", ("sleep",), "oura"),
-           ("burn", "Calories burned", ("activity",), "oura"), ("workout", "Workouts", ("workout",), None),
-           ("weight", "Weight", ("weight",), "withings"))
+# What each number on the page depends on, and which importers' sync state says one has ever run. Apple Health
+# is every body source at once: what Oura, Withings and the Apple Watch write to it arrives through one importer.
+SOURCES = (("food", "Meals", ("food",), ()), ("sleep", "Sleep", ("sleep",), ("oura", "apple_health")),
+           ("burn", "Calories burned", ("activity",), ("oura", "apple_health")), ("workout", "Workouts", ("workout",), ("apple_health",)),
+           ("weight", "Weight", ("weight",), ("withings", "apple_health")))
 
 
 class DashboardError(Exception):
@@ -158,11 +159,16 @@ def explore_row(entry: dict, zone: ZoneInfo) -> dict:
 
 
 def source_rows(entries: list[dict], root: Path) -> list[dict]:
+    """A source is live when the log has data for it, whoever wrote it; waiting once any of its importers has run."""
     rows = []
-    for key, label, domains, importer in SOURCES:
-        last = max((e["occurredAt"] for e in entries if e["domain"] in domains), default=None)
-        synced = bool(importer) and (root / "operations" / "state" / "health" / f"{importer}.json").is_file()
-        state = "live" if last else ("waiting" if synced else ("not_connected" if importer else "empty"))
+    for key, label, domains, importers in SOURCES:
+        mine = [e for e in entries if e["domain"] in domains]
+        last = max((e["occurredAt"] for e in mine), default=None)
+        ran = next((name for name in importers if (root / "operations" / "state" / "health" / f"{name}.json").is_file()), None)
+        wrote = max(mine, key=lambda e: e["occurredAt"])["source"] if mine else None
+        state = "live" if last else ("waiting" if ran else ("not_connected" if importers else "empty"))
+        # The importer named is the one that supplied the data, else one that has run, else the one to connect first.
+        importer = wrote if wrote in importers else ran or (importers[0] if importers else None)
         rows.append({"id": key, "label": label, "state": state, "lastAt": last, "importer": importer})
     return rows
 

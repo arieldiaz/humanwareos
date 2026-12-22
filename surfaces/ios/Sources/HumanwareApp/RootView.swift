@@ -9,6 +9,7 @@ public struct RootView: View {
     @State private var center: CaptureCenter
     @State private var threads: ThreadsModel
     @State private var dashboard: DashboardModel
+    @State private var health: HealthSync
     @State private var player = RecordingPlayer()
     @State private var tab = Tab.home
     /// A quick action on its way to the Actions screen.
@@ -28,6 +29,7 @@ public struct RootView: View {
         _center = State(initialValue: center)
         _threads = State(initialValue: ThreadsModel(endpoint: environment.configuration.threadsURL, cache: environment.threadCache))
         _dashboard = State(initialValue: DashboardModel(endpoint: environment.configuration.dashboardURL, cache: environment.dashboardCache))
+        _health = State(initialValue: HealthSync(center: center))
         helm = environment.configuration.todayURL
     }
 
@@ -43,7 +45,7 @@ public struct RootView: View {
         }
         // A sheet asked for while another is closing is dropped, so an action that arrives over Settings waits for the close.
         .sheet(isPresented: $showingSettings, onDismiss: { if let next = deferred { deferred = nil; action = next } }) {
-            SettingsView(center: center, dashboard: dashboard, player: player)
+            SettingsView(center: center, dashboard: dashboard, health: health, player: player)
         }
         .onChange(of: center.recorder.isRecording, initial: true) { _, recording in
             if recording { tab = .actions }
@@ -69,6 +71,8 @@ public struct RootView: View {
             guard phase == .active else { return }
             center.handOverRecordings(now: true)
             Task { await dashboard.load() }
+            // Apple Health, when the permission was asked and the last read is over half an hour old.
+            Task { await health.syncIfDue() }
         }
     }
 }

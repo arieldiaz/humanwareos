@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {DEVICE_CAPTURE_PATH, Devices, pairingNotice} from './devices.mjs';
-import {SlackPoster, Store, VoiceIntake, audioGuard, ollamaFormatter, ollamaSummarizer, sentMessage} from './intake.mjs';
+import {SlackPoster, Store, VoiceIntake, audioGuard, healthImporter, ollamaFormatter, ollamaSummarizer, sentMessage} from './intake.mjs';
 import {isMainModule} from './shortcut.mjs';
 import {whisperCppTranscriber} from './transcriber.mjs';
 
@@ -324,7 +324,8 @@ if (isMainModule(import.meta.url, process.argv[1])) {
   const slack = new SlackPoster({channel, token, userToken, call: slackApi});
   const intake = new VoiceIntake({store, config, slack, gateway: gatewayCall, requestsDir: join(stateDir, 'requests'),
     evidenceRoot: config.evidenceRoot ?? join(data, 'evidence/voice/captures'),
-    transcribe: whisperCppTranscriber(config.transcriber), summarize: ollamaSummarizer(config.summary), format: ollamaFormatter(config.summary), guard: audioGuard(config.audioGuard)});
+    transcribe: whisperCppTranscriber(config.transcriber), summarize: ollamaSummarizer(config.summary), format: ollamaFormatter(config.summary), guard: audioGuard(config.audioGuard),
+    importHealth: healthImporter({timeZone: config.timeZone, dataRoot: data})});
   const tick = async () => { try { await slack.verify(); intake.ready = true; await intake.drain(); } catch { intake.ready = false; } };
   const spoolDir = config.spoolDir ?? join(stateDir, 'spool');
   await clearSpool(spoolDir);
