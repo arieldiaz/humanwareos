@@ -92,14 +92,14 @@ body.d-app .d-head { max-width: 860px; }
 .d-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .d-note:empty { display: none; }
 
-/* Settings: one row for each source of the numbers. */
+/* Settings: one row for each integration. */
 .d-section { font: 700 13px/1.3 var(--os-font); color: var(--muted); margin: 18px 0 6px; }
-.d-sources { width: 100%; max-width: 620px; border-collapse: collapse; font-size: 14px; }
-.d-sources th, .d-sources td { padding: 9px 12px 9px 0; text-align: left; border-top: 1px solid var(--line); vertical-align: baseline; }
-.d-sources thead th { border-top: 0; padding-top: 0; font-size: 12px; font-weight: 400; color: var(--muted); }
-.d-sources tbody th { font-weight: 600; }
-.d-sources td { color: var(--muted); font-variant-numeric: tabular-nums; }
-.d-sources tr[data-state="live"] td:first-of-type { color: var(--ink); }
+.d-integrations { width: 100%; max-width: 760px; border-collapse: collapse; font-size: 14px; }
+.d-integrations th, .d-integrations td { padding: 9px 12px 9px 0; text-align: left; border-top: 1px solid var(--line); vertical-align: baseline; }
+.d-integrations thead th { border-top: 0; padding-top: 0; font-size: 12px; font-weight: 400; color: var(--muted); }
+.d-integrations tbody th { font-weight: 600; }
+.d-integrations td { color: var(--muted); font-variant-numeric: tabular-nums; }
+.d-integrations tr[data-state="live"] td:first-of-type, .d-integrations tr[data-state="connected"] td:first-of-type { color: var(--ink); }
 .d-root .d-note .d-status { white-space: normal; }
 
 /* The bottom menu, the same three as the Helm app. */

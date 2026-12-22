@@ -19,8 +19,10 @@ import Testing
       {"day":"2026-03-05","future":true,"official":true,"food":{"count":0,"totals":{"kcal":0,"proteinG":0,"carbsG":0,"fatG":0},
         "energy":{"proteinG":0,"carbsG":0,"fatG":0}},"targets":{"proteinG":120},"targetEnergy":{"proteinG":480},"burn":null}
      ],
-     "sources":[{"id":"food","label":"Meals","state":"live","lastAt":"2026-03-04T08:00:00-08:00","importer":null},
-                {"id":"burn","label":"Calories burned","state":"not_connected","lastAt":null,"importer":"oura"}]}
+     "integrations":[{"id":"apple_health","name":"Apple Health","state":"connected","lastAt":"2026-03-04T08:00:00-08:00","supplies":["calories burned and steps"],"through":null},
+                {"id":"oura","name":"Oura","state":"live","lastAt":"2026-03-03T22:30:00-08:00","supplies":["sleep"],"through":"Apple Health"},
+                {"id":"broken"},
+                {"id":"withings","name":"Withings","state":"no_data","lastAt":null,"supplies":["weight"],"through":"Apple Health"}]}
     """#
 
     @Test func decodesDaysWithProteinFirstAndSkipsABrokenDay() throws {
@@ -52,14 +54,15 @@ import Testing
         #expect(monday.proteinTargetGrams == nil && monday.proteinTargetCalories == nil)
     }
 
-    @Test func readsEachSourceWithItsStateItsImporterAndItsLastData() throws {
-        let sources = try DashboardSnapshot.decode(Data(Self.feed.utf8)).sources
-        #expect(sources.map(\.id) == ["food", "burn"])
-        #expect(sources[0].label == "Meals" && sources[0].state == "live" && sources[0].importer == nil)
-        #expect(sources[0].lastAt == Date(timeIntervalSince1970: 1_772_640_000))
-        #expect(sources[1].state == "not_connected" && sources[1].importer == "oura" && sources[1].lastAt == nil)
-        let bare = Self.feed.replacingOccurrences(of: #""label":"Calories burned","#, with: "")
-        #expect(try DashboardSnapshot.decode(Data(bare.utf8)).sources[1].label == "Burn")
+    @Test func readsEachIntegrationWithItsStateWhatItSuppliesAndItsLatestData() throws {
+        let rows = try DashboardSnapshot.decode(Data(Self.feed.utf8)).integrations
+        #expect(rows.map(\.id) == ["apple_health", "oura", "withings"])
+        #expect(rows[0].name == "Apple Health" && rows[0].state == "connected" && rows[0].through == nil)
+        #expect(rows[0].lastAt == Date(timeIntervalSince1970: 1_772_640_000))
+        #expect(rows[1].state == "live" && rows[1].supplies == ["sleep"] && rows[1].through == "Apple Health")
+        #expect(rows[2].state == "no_data" && rows[2].lastAt == nil && rows[2].supplies == ["weight"])
+        let older = Self.feed.replacingOccurrences(of: #""integrations":"#, with: #""sources":"#)
+        #expect(try DashboardSnapshot.decode(Data(older.utf8)).integrations.isEmpty)
     }
 
     @Test func readsWhenTheFeedWasBuilt() throws {

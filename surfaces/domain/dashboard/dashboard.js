@@ -1,5 +1,5 @@
 // The dashboard's home: the week's number, one chart, and the macros in grams under it. Captures are on
-// the Actions page and the sources' status in Settings. The chart's axis is calories, fixed at 2,000 until a day or its burn goes higher: each
+// the Actions page and the integrations in Settings. The chart's axis is calories, fixed at 2,000 until a day or its burn goes higher: each
 // day is the calories as logged, stacked by macro with protein at the bottom and the day's protein in
 // grams written on that segment. A thin red line is the protein target (its grams at 4 kcal each),
 // and a dotted dark line what a day burned, so the gap above a bar is the deficit.
@@ -50,7 +50,8 @@ function weekChart(days) {
       ...shown.map(([key, label]) => [`${label} g`, `d-m-${key}`, (day) => (day.food.count ? whole(day.food.totals[key] ?? 0) : null)]),
       // Burned and the delta (eaten minus burned) join the table once a source supplies calories burned.
       ...(anyBurn ? [
-        ['Burned', 'd-key-burn', (day) => (day.burn?.totalCalories ? whole(day.burn.totalCalories) : null)],
+        // A day still under way, or one the watch came off, carries the typical resting day: marked as about.
+        ['Burned', 'd-key-burn', (day) => (day.burn?.totalCalories ? `${day.burn.estimated ? '~' : ''}${whole(day.burn.totalCalories)}` : null)],
         ['Delta', null, (day) => (day.food.count && day.burn?.totalCalories ? signed((day.food.totals.kcal ?? 0) - day.burn.totalCalories) : null)],
       ] : []),
     ]));
