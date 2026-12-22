@@ -124,6 +124,22 @@ class Dashboard(unittest.TestCase):
         (state / "oura.json").write_text("{}")
         self.assertEqual(states()["sleep"], "waiting")
 
+    def test_explore_includes_earlier_food_without_capture_details_or_superseded_rows(self):
+        event = self.log("food", "meal", "2026-03-01T10:00:00-08:00",
+                         {"title": "Previous", "items": [EGGS]})
+        with health.Log(self.root, ZONE, WEDNESDAY) as log:
+            log.revise(event["id"], {"note": "omit", "payload": {"title": "Updated", "thread": "omit",
+                                                                 "items": [{**SHAKE, "opaque": "omit"}]}})
+        doc = self.build()
+        self.assertEqual(doc["meals"], [])
+        row, = doc["mealHistory"]
+        self.assertEqual((row["id"], row["day"], row["title"]), (event["id"], "2026-03-01", "Updated"))
+        self.assertNotIn("omit", json.dumps(row))
+        self.assertEqual(row["totals"], next(d for d in doc["days"] if d["day"] == row["day"])["food"]["totals"])
+        with health.Log(self.root, ZONE, WEDNESDAY) as log:
+            log.remove(event["id"])
+        self.assertEqual(self.build()["mealHistory"], [])
+
     def test_private_entries_never_reach_the_file(self):
         with health.Log(self.root, ZONE, WEDNESDAY) as log:
             log.add({"domain": "food", "type": "meal", "occurredAt": "2026-03-04T08:00:00-08:00", "source": "agent",

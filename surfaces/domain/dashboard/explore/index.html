@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex,nofollow">
+<title>Explore · Meals</title>
+<link rel="stylesheet" href="/os-shell.css">
+<link rel="stylesheet" href="explore.css">
+</head>
+<body>
+<main>
+  <div class="topbar"><a href="/dashboard/">Dashboard</a> <button id="refresh">Refresh</button></div>
+  <div class="bar"><strong>Meals</strong><span id="fresh" role="status">Loading…</span><span class="push"></span>
+    <button id="reset">Reset</button><button id="csv" disabled>Export CSV</button>
+  </div>
+  <fieldset id="tools" disabled>
+    <legend>Meal filters</legend>
+    <div class="bar">
+      <button id="prev" aria-label="Previous period">‹</button>
+      <select id="period" aria-label="Period">
+        <option value="all">All dates</option><option value="day">Day</option><option value="week">Week</option>
+        <option value="month">Month</option><option value="quarter">Quarter</option><option value="year">Year</option>
+        <option value="custom">Custom</option>
+      </select>
+      <button id="next" aria-label="Next period">›</button>
+      <input type="date" id="from" aria-label="From"><span>to</span><input type="date" id="to" aria-label="Through">
+      <button id="today">Today</button>
+      <label><input type="checkbox" id="trials"> Include trials</label>
+      <span class="push"></span><input type="search" id="search" placeholder="Find meal or ingredient  /" aria-label="Search meals and ingredients">
+    </div>
+    <div class="bar">
+      <select id="kind" aria-label="Kind"></select>
+      <select id="confidence" aria-label="Confidence"></select>
+      <select id="metric" aria-label="Nutrient"></select>
+      <select id="op" aria-label="Comparison"><option value="gte">≥</option><option value="lte">≤</option><option value="eq">=</option></select>
+      <input type="number" id="amount" min="0" step="any" placeholder="Value" aria-label="Threshold">
+      <span class="push"></span>
+      <label>Group by <select id="group">
+        <option value="">None</option><option value="day">Day</option><option value="week">Week</option>
+        <option value="month">Month</option><option value="quarter">Quarter</option><option value="year">Year</option>
+        <option value="weekday">Weekday</option><option value="kind">Kind</option><option value="confidence">Confidence</option>
+      </select></label>
+      <select id="agg" aria-label="Aggregate"><option value="sum">Sum</option><option value="avg">Avg / logged day</option><option value="entry">Avg / entry</option></select>
+      <button id="cols">Columns</button>
+    </div>
+  </fieldset>
+  <div class="bar info" id="count" role="status"></div>
+  <div id="grid" tabindex="0" role="region" aria-label="Meal results"><table><thead></thead><tbody></tbody><tfoot></tfoot></table></div>
+  <p id="hint">Select a row to inspect it. A dash means not reported. Averages count only matching entries or days reporting that nutrient.</p>
+  <dialog id="sheet" aria-labelledby="detailsTitle"><div class="bar"><strong id="detailsTitle"></strong><span class="push"></span><button id="close">Close</button></div><div id="details"></div></dialog>
+</main>
+<script src="/os-shell.js"></script>
+<script type="module" src="explore.js"></script>
+</body></html>
