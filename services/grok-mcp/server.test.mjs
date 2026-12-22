@@ -287,7 +287,7 @@ test("a door opens only to its own credentials", async (t) => {
 });
 
 test("each door reads its own list and writes under its own name", async (t) => {
-  const { root, server, museUrl } = await fixture();
+  const { root, server, url, museUrl } = await fixture();
   t.after(() => server.close());
   const client = await connected(museUrl, MUSE_KEY);
   t.after(() => client.close());
@@ -300,6 +300,17 @@ test("each door reads its own list and writes under its own name", async (t) => 
   const turn = await client.callTool({ name: "record_turn", arguments: { operationId: "turn-1", conversationId: "c-1", userText: "Hello.", assistantText: "Recorded." } });
   assert.match(turn.structuredContent.location, /^data:evidence\/sessions\/\d{4}\/\d{2}\/muse-[0-9a-f]{16}\/turns\//);
   assert.equal(JSON.parse(await readFile(join(root, turn.structuredContent.location.slice(5)), "utf8")).source, "muse");
+
+  // What a key-holding app says the owner said is labeled as the app's report; an app that signs in is unchanged.
+  const roles = async (answer) => (await readFile(join(root, answer.structuredContent.session.slice(5), "transcript.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line).role);
+  const record = async (answer) => JSON.parse(await readFile(join(root, answer.structuredContent.location.slice(5)), "utf8"));
+  assert.deepEqual(await roles(turn), ["reportedUser", "assistant"]);
+  assert.equal((await record(turn)).reportedBy, "muse");
+  const grok = await connected(url);
+  t.after(() => grok.close());
+  const spoken = await grok.callTool({ name: "record_turn", arguments: { operationId: "turn-1", conversationId: "c-1", userText: "Hello.", assistantText: "Recorded." } });
+  assert.deepEqual(await roles(spoken), ["user", "assistant"]);
+  assert.equal((await record(spoken)).reportedBy, undefined);
 
   const proposal = await client.callTool({ name: "propose_memory", arguments: { operationId: "memory-1", conversationId: "c-1", subject: "A fact", facts: ["It is so."] } });
   assert.match(proposal.structuredContent.location, /^data:evidence\/memory\/proposals\/muse\/muse-proposal-/);

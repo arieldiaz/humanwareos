@@ -5,7 +5,7 @@ Authenticated, stateless Streamable HTTP MCP bridge from an outside assistant ap
 The bridge exposes five tools to every door:
 
 - `get_context` reads only configured Tier 2 projections and returns bounded content.
-- `record_turn` appends one exchange, the owner's words and the app's reply, to the conversation's session record.
+- `record_turn` appends one exchange, the owner's words as the app gives them and the app's reply, to the conversation's session record.
 - `save_work` creates an idempotent Markdown work item.
 - `propose_memory` appends a proposal for later curation and never edits current memory.
 - `stage_artifact` creates an inert, escaped-text artifact candidate and never promotes or publishes it.
@@ -21,7 +21,7 @@ A door whose config has `healthLog: {"source": "<label>"}` also gets one more to
 Every write names a `conversationId`, and every write for one conversation lands in one session folder, `evidence/sessions/<yyyy>/<mm>/<client id>-<first 16 hex of sha256(conversationId)>/`, filed under the UTC month of the conversation's first write and found by name in any later month. It follows the [session records](ops/session-records/README.md) layout, so the daily journal and the root agent read it like any other session:
 
 - `session.json`: `schema`, `id` (`<client id>:<hash>`), `origin: "connect"`, `source` (the client id, which names the app), `conversationId`, `startedAt`, and `updatedAt`, the last write's time, replaced atomically on each new write.
-- `transcript.jsonl`: append-only, in session records' normalized line shape. `record_turn` appends a `user` and an `assistant` line; `save_work`, `propose_memory` and `stage_artifact` each append one `toolResult` line naming the tool, the title or subject, and the returned `data:` location, so the file tells the whole conversation.
+- `transcript.jsonl`: append-only, in session records' normalized line shape. `record_turn` appends a `user` and an `assistant` line, except that an app with a `keyEnv` gets role `reportedUser` for the first and `reportedBy` in its `turns/` record, because a static key proves the app and not that the owner said it; `save_work`, `propose_memory` and `stage_artifact` each append one `toolResult` line naming the tool, the title or subject, and the returned `data:` location, so the file tells the whole conversation.
 - `turns/<key>.json`: the write-once record of each `record_turn`. Work, proposals and staged artifacts keep their own files under the door's roots.
 
 `pending.mjs` lists the conversations the root agent has not read yet. It is plain code and read-only:

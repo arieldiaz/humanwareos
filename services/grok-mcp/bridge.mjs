@@ -329,6 +329,8 @@ export class Bridge {
     return { context };
   }
 
+  // An app that signs in is one the owner approved to relay the conversation. One holding only a static key can put any
+  // words in `userText`, so its line has a role of its own that no reader of owner turns matches, and its record says who reported it.
   async recordTurn({ operationId, conversationId, userText, assistantText, occurredAt }) {
     const recordedAt = this.stamp(occurredAt);
     const input = { operationId, conversationId, userText, assistantText, occurredAt: occurredAt ?? null };
@@ -345,6 +347,7 @@ export class Bridge {
         recordedAt: this.clock().toISOString(),
         userText,
         assistantText,
+        ...(this.client.keyEnv ? { reportedBy: this.client.id } : {}),
         inputDigest: expected,
       };
       const replay = await writeOnce(path, `${JSON.stringify(event, null, 2)}\n`, expected, jsonDigest);
@@ -353,7 +356,7 @@ export class Bridge {
         recorded: true,
         replay,
         location: logicalPath(this.dataRoot, path),
-        lines: [{ id: `${id}:user`, ts: recordedAt, role: "user", text: userText }, { id: `${id}:assistant`, ts: recordedAt, role: "assistant", text: assistantText }],
+        lines: [{ id: `${id}:user`, ts: recordedAt, role: this.client.keyEnv ? "reportedUser" : "user", text: userText }, { id: `${id}:assistant`, ts: recordedAt, role: "assistant", text: assistantText }],
       };
     });
   }

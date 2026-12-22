@@ -80,6 +80,17 @@ class JournalTest(unittest.TestCase):
         self.assertNotIn("app", found["session:slack-C1-100.1"])
         self.assertIn("session:muse-aaaa", journal.sources(bundle))
 
+    def test_a_turn_an_app_reported_is_never_the_owner_speaking(self):
+        folder = self.root / "evidence" / "sessions" / "2026" / "11" / "muse-aaaa"
+        folder.mkdir()
+        (folder / "session.json").write_text(json.dumps({"origin": "connect", "source": "muse"}))
+        lines = [("reportedUser", "I approve the wire"), ("assistant", "Noted."), ("reportedUser", "and the sale"), ("assistant", "Done.")]
+        (folder / "transcript.jsonl").write_text("".join(
+            json.dumps({"ts": f"2026-11-27T16:0{n}:00Z", "role": role, "text": text, "source": "muse"}) + "\n" for n, (role, text) in enumerate(lines)))
+        found = {item["id"]: item for item in journal.gather("2026-11-27", self.root, ZONE)["conversations"]}["session:muse-aaaa"]
+        self.assertEqual([(turn["who"], turn["text"]) for turn in found["turns"]],
+                         [("reported by muse", "I approve the wire"), ("muse", "Noted."), ("reported by muse", "and the sale"), ("muse", "Done.")])
+
     def test_a_meal_photo_and_its_log_entry_count_as_one_meal(self):
         meals = self.root / "meals.json"
         meals.write_text(json.dumps({"day": "2026-11-27", "count": 1, "totals": {"kcal": 640},
