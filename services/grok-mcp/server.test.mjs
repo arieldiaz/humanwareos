@@ -556,6 +556,130 @@ test("a connector's captures are capped by the hour, even when sent at once, and
   assert.equal((await send(99)).structuredContent?.status, "accepted", "the hour rolls");
 });
 
+// A stand-in for the health writer that records what the bridge sends it; the real one is exercised below.
+async function fakeHealthWriter(t, root) {
+  const runtime = join(root, "fake-runtime");
+  await mkdir(join(runtime, "framework/ops/health"), { recursive: true });
+  const calls = join(root, "writer-calls.jsonl");
+  await writeFile(join(runtime, "framework/ops/health/health.py"), [
+    "import json, os, sys",
+    `open(${JSON.stringify(calls)}, "a").write(json.dumps({"argv": sys.argv[1:], "event": json.load(sys.stdin)}) + "\\n")`,
+    'print(json.dumps({"status": "created", "entry": {"id": "meal-fake"}}))',
+  ].join("\n"));
+  process.env.HUMANWARE_RUNTIME_ROOT = runtime;
+  t.after(() => { delete process.env.HUMANWARE_RUNTIME_ROOT; });
+  return () => execFileSync("sh", ["-c", `cat "${calls}" 2>/dev/null || true`], { encoding: "utf8" }).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+}
+
+const MUSE_MEAL = { title: "Eggs and toast", confidence: "medium", assumptions: "one teaspoon of butter", items: [
+  { name: "Scrambled eggs", amount: "2 large", kcal: 180, proteinG: 12.6, carbsG: 1.2, fatG: 13.4, sodiumMg: 190 },
+  { name: "Sourdough toast", amount: "1 slice", kcal: 120, proteinG: 4, carbsG: 23, fatG: 1 }] };
+const hourAgo = () => new Date(Date.now() - 3_600_000).toISOString();
+
+test("a Muse meal capture is written once to the health writer as Muse's report, and a bad one writes nothing", async (t) => {
+  const { root, server, museUrl, url } = await fixture({ capture: true });
+  t.after(() => server.close());
+  const writes = await fakeHealthWriter(t, root);
+  const muse = await connected(museUrl, MUSE_KEY);
+  const grok = await connected(url);
+  t.after(() => Promise.all([muse.close(), grok.close()]));
+  const capturedAt = hourAgo();
+  const send = (changes = {}, meal = MUSE_MEAL) => muse.callTool({ name: "capture", arguments: { context: "meal", capturedAt, note: "breakfast", meal, ...changes } });
+
+  const first = await send();
+  assert.deepEqual(first.structuredContent.meal, { id: "meal-fake", status: "created" }, first.content[0].text);
+  const [call] = writes();
+  assert.deepEqual(call.argv, ["add"]);
+  assert.equal(call.event.source, "muse");
+  assert.equal(call.event.externalId, first.structuredContent.captureId);
+  assert.deepEqual([call.event.domain, call.event.type, call.event.occurredAt], ["food", "meal", capturedAt]);
+  assert.equal(call.event.payload.model, "Muse (reported)");
+  assert.equal(call.event.payload.items.length, 2);
+  assert.equal("source" in call.event.payload || "externalId" in call.event.payload, false, "provenance comes from the bridge, not the caller");
+
+  await send();
+  assert.equal(writes().length, 2, "a retry reaches the writer with the same key, which answers exists");
+  assert.equal(writes()[1].event.externalId, call.event.externalId);
+
+  const bad = [
+    [{}, { ...MUSE_MEAL, items: [] }], [{}, { ...MUSE_MEAL, confidence: "certain" }], [{}, { ...MUSE_MEAL, extra: 1 }],
+    [{}, { ...MUSE_MEAL, title: "" }], [{}, { ...MUSE_MEAL, items: [{ name: "x", kcal: -1, proteinG: 0, carbsG: 0, fatG: 0 }] }],
+    [{}, { ...MUSE_MEAL, items: [{ name: "x", kcal: 20_000, proteinG: 0, carbsG: 0, fatG: 0 }] }],
+    [{}, { ...MUSE_MEAL, items: [{ name: "x", kcal: "100", proteinG: 0, carbsG: 0, fatG: 0 }] }],
+    [{}, { ...MUSE_MEAL, items: [{ name: "x", kcal: 100, proteinG: 0, carbsG: 0 }] }],
+    [{}, { ...MUSE_MEAL, items: [{ name: "x", kcal: 100, proteinG: 0, carbsG: 0, fatG: 0, food: "mine", parts: [] }] }],
+    [{}, { ...MUSE_MEAL, items: Array.from({ length: 41 }, () => MUSE_MEAL.items[0]) }],
+    [{ context: "journal" }, MUSE_MEAL], [{ capturedAt: new Date(Date.now() + 3_600_000).toISOString() }, MUSE_MEAL],
+    [{ capturedAt: new Date(Date.now() - 400 * 86_400_000).toISOString() }, MUSE_MEAL],
+  ];
+  for (const [changes, meal] of bad) assert.ok((await send(changes, meal)).isError, JSON.stringify(changes) + JSON.stringify(meal).slice(0, 80));
+  assert.equal(writes().length, 2, "no invalid meal reached the writer");
+  const store = new Store(join(root, "working/projects/voice-intake/captures.sqlite3"));
+  t.after(() => store.close());
+  assert.equal(store.open().length, 1, "and none left a capture behind");
+
+  assert.equal((await send({ meal: undefined, note: "plain" })).structuredContent.meal, undefined, "a capture with no meal never calls the writer");
+  assert.equal(writes().length, 2);
+  assert.ok((await grok.listTools()).tools.every((tool) => tool.name !== "capture"), "only a capture door takes a meal");
+});
+
+test("a meal over the hourly cap is refused with its capture and is not written", async (t) => {
+  const { root, server, museUrl } = await fixture({ capture: true });
+  t.after(() => server.close());
+  const writes = await fakeHealthWriter(t, root);
+  const muse = await connected(museUrl, MUSE_KEY);
+  t.after(() => muse.close());
+  const capturedAt = hourAgo();
+  const send = (n) => muse.callTool({ name: "capture", arguments: { context: "meal", capturedAt, note: `meal ${n}`, meal: MUSE_MEAL } });
+  const answers = await Promise.all(Array.from({ length: 33 }, (_, n) => send(n)));
+  assert.equal(answers.filter((answer) => !answer.isError).length, 30);
+  for (const answer of answers.filter((answer) => answer.isError)) assert.match(answer.content[0].text, /^capture limit reached: 30 an hour/);
+  assert.equal(writes().length, 30);
+});
+
+test("a meal the writer refuses is reported with the capture id, without paths, and a retry logs it once", async (t) => {
+  const { root, server, museUrl } = await fixture({ capture: true });
+  t.after(() => server.close());
+  process.env.HUMANWARE_RUNTIME_ROOT = join(root, "absent");
+  t.after(() => { delete process.env.HUMANWARE_RUNTIME_ROOT; });
+  const muse = await connected(museUrl, MUSE_KEY);
+  t.after(() => muse.close());
+  const arguments_ = { context: "meal", capturedAt: hourAgo(), note: "lunch", meal: MUSE_MEAL };
+  const failed = await muse.callTool({ name: "capture", arguments: arguments_ });
+  assert.ok(failed.isError);
+  assert.match(failed.content[0].text, /^capture [0-9a-f-]+ is saved but its meal was not logged: the health log could not be written; retry unchanged$/);
+  assert.equal(failed.content[0].text.includes(root), false);
+});
+
+test("the real health writer files a Muse meal as a food event the meal log reads, once", async (t) => {
+  const { root, server, museUrl } = await fixture({ capture: true });
+  t.after(() => server.close());
+  delete process.env.HUMANWARE_RUNTIME_ROOT;
+  const muse = await connected(museUrl, MUSE_KEY);
+  t.after(() => muse.close());
+  const arguments_ = { context: "meal", capturedAt: hourAgo(), note: "dinner", meal: { ...MUSE_MEAL, kind: "snack" } };
+  const [one, two] = [await muse.callTool({ name: "capture", arguments: arguments_ }), await muse.callTool({ name: "capture", arguments: arguments_ })];
+  assert.equal(one.structuredContent.meal.status, "created", one.content[0].text);
+  assert.equal(two.structuredContent.meal.status, "exists");
+  assert.equal(two.structuredContent.meal.id, one.structuredContent.meal.id);
+  const [stored, ...rest] = healthLines(root);
+  assert.equal(rest.length, 0);
+  assert.deepEqual([stored.domain, stored.type, stored.source, stored.externalId], ["food", "snack", "muse", one.structuredContent.captureId]);
+  const day = JSON.parse(execFileSync("/usr/bin/python3", [new URL("../../ops/meals/meals.py", import.meta.url).pathname, "--tz", "UTC", "day", stored.day],
+    { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HUMANWARE_DATA_ROOT: root } }));
+  assert.equal(day.count, 1);
+  assert.equal(day.entries[0].title, "Eggs and toast");
+  assert.equal(day.totals.kcal, 300);
+  assert.equal(day.entries[0].estimator.model, "Muse (reported)");
+});
+
+test("a capture door's id is its meal source, so no other door may share it", () => {
+  const shared = testConfig();
+  shared.clients[1].capture = true;
+  shared.clients[0].healthLog = { source: "muse" };
+  assert.throws(() => validateConfig(shared), /duplicate client healthSource: muse/);
+});
+
 test("a key-holding app's oversize batch is refused before any call runs", async (t) => {
   const { root, server, url, museUrl } = await fixture({ capture: true });
   t.after(() => server.close());
