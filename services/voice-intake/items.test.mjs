@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {BROOKLYN, JPEG, M4A, NOW, PDF, captureForm, fixture, itemForm} from './fixture.mjs';
-import {Store, firstTitle, itemType, livMessage, normalizeCapture, sentMessage, transcriptText} from './intake.mjs';
+import {REPLY_RULE, Store, firstTitle, itemType, livMessage, normalizeCapture, sentMessage, transcriptText} from './intake.mjs';
 import {audioHandler, captureHandler} from './server.mjs';
 
 // Photo, file, link and note captures: what an app or a share sheet sends
@@ -88,7 +88,7 @@ test('a photo with a note becomes one thread: titled by the note, linked not att
   assert.deepEqual(posts.map(post => post.part), ['root', 'transcript'], 'one root and one reply, however many uploads');
   assert.equal(posts[0].text, 'File this pharmacy receipt under health');
   assert.deepEqual(updates, [{channelId: 'C0INBOX', ts: '1793.1', text: 'File pharmacy receipt'}]);
-  assert.equal(posts[1].text, `📱 · Brooklyn, NY\n\nFile this pharmacy receipt under health\n\n<https://os.example.test/voice-intake/item/${first.captureId}|🖼️ Original photo>`);
+  assert.equal(posts[1].text, `📱 · Brooklyn, NY\n\nFile this pharmacy receipt under health\n\n<https://os.example.test/voice-intake/item/${first.captureId}|🖼️ Original photo>\n${REPLY_RULE}`);
   assert.ok(!posts[1].text.includes('Shortcut'), 'an app is never told about Shortcut builds');
   assert.equal(calls.length, 1);
   assert.equal(calls[0][1].idempotencyKey, `voice-intake:${first.captureId}`);
@@ -110,9 +110,9 @@ test('an item without a note is titled by what it is and never held as empty', a
   assert.deepEqual(posts.filter(post => post.part === 'root').map(post => post.text), ['Photo', 'Lease &lt;2027&gt;.pdf', 'example.com/guides/tomatoes']);
   assert.equal(updates.length, 0, 'there are no words to summarize');
   const replies = posts.filter(post => post.part === 'transcript').map(post => post.text);
-  assert.equal(replies[0], `📱\n\n<https://os.example.test/voice-intake/item/${photo.captureId}|🖼️ Original photo>`);
-  assert.equal(replies[1], `📱\n\n<https://os.example.test/voice-intake/item/${file.captureId}|📎 Lease &lt;2027&gt;.pdf>`);
-  assert.equal(replies[2], '📱\n\n<https://www.example.com/guides/tomatoes/?utm=1#top>');
+  assert.equal(replies[0], `📱\n\n<https://os.example.test/voice-intake/item/${photo.captureId}|🖼️ Original photo>\n${REPLY_RULE}`);
+  assert.equal(replies[1], `📱\n\n<https://os.example.test/voice-intake/item/${file.captureId}|📎 Lease &lt;2027&gt;.pdf>\n${REPLY_RULE}`);
+  assert.equal(replies[2], `📱\n\n<https://www.example.com/guides/tomatoes/?utm=1#top>\n\n${REPLY_RULE}`);
   assert.match(calls[1][1].message, /^Owner file capture\.[^]*With an empty transcript, do the most useful thing the file itself calls for/);
   assert.match(calls[2][1].message, /^Owner link capture\.[^]*sent a link with it, named in `url`/);
   assert.deepEqual([request(intake, link.captureId).url, request(intake, link.captureId).itemUrl, request(intake, link.captureId).transcript], ['https://www.example.com/guides/tomatoes/?utm=1#top', null, '']);
@@ -126,8 +126,8 @@ test('a link with a note and a typed note read as the owner wrote them', async (
   await intake.drain();
   await intake.idle();
   assert.equal(posts[0].text, 'Summarize this &amp; file it');
-  assert.equal(posts[1].text, '📱\n\n<https://example.com/a%7Cb>\n\nSummarize this &amp; file it', 'a pipe cannot relabel the link');
-  assert.equal(posts[3].text, '💻\n\nCall the plumber &lt;tomorrow&gt;', 'typed words carry no tail');
+  assert.equal(posts[1].text, `📱\n\n<https://example.com/a%7Cb>\n\nSummarize this &amp; file it\n\n${REPLY_RULE}`, 'a pipe cannot relabel the link');
+  assert.equal(posts[3].text, `💻\n\nCall the plumber &lt;tomorrow&gt;\n\n${REPLY_RULE}`, 'typed words carry only the closing rule');
   const row = intake.store.get(note.captureId);
   assert.deepEqual([row.kind, row.transcript, row.note, readFileSync(row.evidence_path, 'utf8')], ['note', 'Call the plumber <tomorrow>', null, 'Call the plumber <tomorrow>']);
   assert.match(calls[1][1].message, /^Owner text capture\./);
