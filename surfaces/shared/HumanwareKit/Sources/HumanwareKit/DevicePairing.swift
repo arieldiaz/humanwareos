@@ -13,11 +13,11 @@ public enum DeviceSignature {
     public static let signatureHeader = "X-Humanware-Signature"
     public static let capturePath = "/device/capture"
 
-    /// The canonical request: version, method, path, device id, content type,
-    /// body length and lowercase hex SHA-256 of the body, one per line.
-    public static func canonical(method: String, path: String, deviceId: String, contentType: String,
-                                 contentLength: Int, digest: String) -> String {
-        [version, method, path, deviceId, contentType, String(contentLength), digest].joined(separator: "\n")
+    /// The canonical request: version, method, path, device id, content type
+    /// and lowercase hex SHA-256 of the body, one per line. The digest binds
+    /// the body, so its length is not signed and a proxy may re-frame it.
+    public static func canonical(method: String, path: String, deviceId: String, contentType: String, digest: String) -> String {
+        [version, method, path, deviceId, contentType, digest].joined(separator: "\n")
     }
 
     /// What a device signs when it pairs, proving it holds the key it registers.
@@ -25,17 +25,15 @@ public enum DeviceSignature {
         [pairingVersion, ticket, publicKey].joined(separator: "\n")
     }
 
-    /// SHA-256 and length of a file, read in 1 MiB pieces.
-    public static func digest(of file: URL) throws -> (hex: String, length: Int) {
+    /// Lowercase hex SHA-256 of a file, read in 1 MiB pieces.
+    public static func digest(of file: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         var hash = SHA256()
-        var length = 0
         while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
             hash.update(data: chunk)
-            length += chunk.count
         }
-        return (hash.finalize().map { String(format: "%02x", $0) }.joined(), length)
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -99,45 +97,70 @@ public struct PairedDevice: Codable, Sendable, Equatable {
         self.key = key
     }
 
-    public var captureHost: String { captureURL.host ?? captureURL.absoluteString }
+    public var captureHost: String { PairingLink.hostAndPort(captureURL) }
 }
 
-/// A pairing request: the private domain's pairing address and a one-time
-/// ticket, from the Devices page's link (on a Mac) or, later, its QR code.
-/// Anyone can make such a link, so it decides nothing by itself: the app shows
-/// `origin` and pairs only when the owner confirms.
+/// A pairing request: the private domain's pairing address, the capture
+/// address this device will send to, and a one-time ticket, from the Devices
+/// page's link (on a Mac) or, later, its QR code. Anyone can make such a link,
+/// so it decides nothing by itself: the app names both hosts and pairs only
+/// when the owner confirms.
 public struct PairingLink: Sendable, Equatable {
     public let endpoint: URL
+    public let captureURL: URL
     public let ticket: String
 
-    /// The host (and any port) the owner is asked to confirm.
-    public var origin: String { endpoint.host.map { host in endpoint.port.map { "\(host):\($0)" } ?? host } ?? "" }
+    /// The private host (and any port) the owner is asked to pair with.
+    public var origin: String { Self.hostAndPort(endpoint) }
+    /// The host (and any port) this device's captures will go to.
+    public var captureHost: String { Self.hostAndPort(captureURL) }
 
     public enum Failure: Error, Equatable, Sendable {
         /// Not a pairing link at all.
         case unreadable
-        /// The pairing address is not https, or carries a user name or password.
+        /// An address is not https, or carries a user name or password.
         case notHTTPS
+        /// An address's host has anything but ASCII letters, digits, dots and hyphens.
+        case invalidHost
     }
 
-    /// Reads `<scheme>://pair?url=<https pairing address>&ticket=<ticket>`.
+    /// Reads `<scheme>://pair?url=<https pairing address>&capture=<https capture address>&ticket=<ticket>`.
     public static func parse(_ url: URL) throws -> PairingLink {
         guard url.host == "pair", let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let address = items.first(where: { $0.name == "url" })?.value,
+              let capture = items.first(where: { $0.name == "capture" })?.value,
               let ticket = items.first(where: { $0.name == "ticket" })?.value,
-              ticket.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
-              let endpoint = URLComponents(string: address)
+              ticket.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil
         else { throw Failure.unreadable }
-        guard endpoint.scheme?.lowercased() == "https", let host = endpoint.host, !host.isEmpty,
-              endpoint.user == nil, endpoint.password == nil, endpoint.fragment == nil, let resolved = endpoint.url
+        return PairingLink(endpoint: try https(address), captureURL: try https(capture), ticket: ticket)
+    }
+
+    /// An https address with a plain host, checked before any percent-decoding,
+    /// so an encoded or control character can never reach the question.
+    static func https(_ address: String) throws -> URL {
+        // Foundation would turn a Unicode host into punycode; the address must already be printable ASCII.
+        guard address.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }) else { throw Failure.invalidHost }
+        guard let parts = URLComponents(string: address) else { throw Failure.unreadable }
+        guard parts.scheme?.lowercased() == "https", parts.user == nil, parts.password == nil, parts.fragment == nil,
+              let host = parts.encodedHost, !host.isEmpty
         else { throw Failure.notHTTPS }
-        return PairingLink(endpoint: resolved, ticket: ticket)
+        guard host.range(of: "^[A-Za-z0-9.-]+$", options: .regularExpression) != nil, let url = parts.url else { throw Failure.invalidHost }
+        return url
+    }
+
+    /// The host as written, never decoded: a punycode name is shown as punycode, so no lookalike reaches the question.
+    static func hostAndPort(_ url: URL) -> String {
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let host = components?.encodedHost ?? ""
+        return components?.port.map { "\(host):\($0)" } ?? host
     }
 }
 
 public enum PairingError: Error, Equatable, Sendable {
     /// The service refused the ticket: used, expired or unknown.
     case ticketRefused
+    /// The service could not tell the owner about the pairing, so it undid it.
+    case unconfirmed
     /// The service refused the request for another reason, in its own words.
     case refused(String)
     /// The service answered with something that is not a pairing.
@@ -151,7 +174,8 @@ public enum Pairing {
     /// Registers `key` with the private domain under the link's ticket and
     /// returns the pairing to store. Only the public key and a proof that this
     /// device holds the private key are sent. The pairing address is never
-    /// followed elsewhere: an answer from any other address is refused.
+    /// followed elsewhere: an answer from any other address is refused, and so
+    /// is one naming a capture address other than the one the owner confirmed.
     public static func pair(_ link: PairingLink, device: CaptureDevice, key: DeviceKey,
                             transport: PairingTransport = Pairing.urlSession) async throws -> PairedDevice {
         let publicKey = try key.publicKey()
@@ -171,12 +195,13 @@ public enum Pairing {
         let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard http.statusCode == 201 else {
             if http.statusCode == 403, reply?["error"] as? String == "invalid_ticket" { throw PairingError.ticketRefused }
+            if reply?["error"] as? String == "pairing_unconfirmed" { throw PairingError.unconfirmed }
             throw PairingError.refused(reply?["error"] as? String ?? "HTTP \(http.statusCode)")
         }
         guard let deviceId = reply?["deviceId"] as? String,
               deviceId.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
-              let address = reply?["captureUrl"] as? String, let captureURL = URL(string: address),
-              captureURL.scheme?.lowercased() == "https", captureURL.host?.isEmpty == false, captureURL.user == nil
+              let address = reply?["captureUrl"] as? String, let captureURL = try? PairingLink.https(address),
+              captureURL == link.captureURL
         else { throw PairingError.invalidResponse }
         return PairedDevice(deviceId: deviceId, captureURL: captureURL, pairedWith: link.origin, name: device.name, key: key)
     }
@@ -231,11 +256,10 @@ public struct PairedCredentials: CaptureCredentialProvider {
 
     public func sign(_ request: inout URLRequest, bodyFile: URL) throws {
         guard let device = try store.load() else { throw CaptureError.notEnrolled }
-        let (digest, length) = try DeviceSignature.digest(of: bodyFile)
+        let digest = try DeviceSignature.digest(of: bodyFile)
         let canonical = DeviceSignature.canonical(
             method: request.httpMethod ?? "POST", path: request.url?.path ?? DeviceSignature.capturePath,
-            deviceId: device.deviceId, contentType: request.value(forHTTPHeaderField: "Content-Type") ?? "",
-            contentLength: length, digest: digest)
+            deviceId: device.deviceId, contentType: request.value(forHTTPHeaderField: "Content-Type") ?? "", digest: digest)
         request.setValue(device.deviceId, forHTTPHeaderField: DeviceSignature.deviceHeader)
         request.setValue(digest, forHTTPHeaderField: DeviceSignature.digestHeader)
         request.setValue(try device.key.sign(canonical).base64EncodedString(), forHTTPHeaderField: DeviceSignature.signatureHeader)

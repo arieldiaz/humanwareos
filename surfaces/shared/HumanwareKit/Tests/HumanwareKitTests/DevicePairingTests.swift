@@ -49,8 +49,8 @@ private func verify(_ signature: String?, _ message: String?, publicKey: String)
         #expect(request.value(forHTTPHeaderField: DeviceSignature.deviceHeader) == deviceId)
         #expect(request.value(forHTTPHeaderField: DeviceSignature.digestHeader) == digest)
         let canonical = DeviceSignature.canonical(method: "POST", path: "/device/capture", deviceId: deviceId,
-                                                  contentType: "multipart/form-data; boundary=HumanwareKit-FIXTURE",
-                                                  contentLength: body.count, digest: digest)
+                                                  contentType: "multipart/form-data; boundary=HumanwareKit-FIXTURE", digest: digest)
+        #expect(canonical.components(separatedBy: "\n").count == 6, "the body's length is not signed")
         #expect(try verify(request.value(forHTTPHeaderField: DeviceSignature.signatureHeader), canonical, publicKey: try key.publicKey()))
         #expect(request.value(forHTTPHeaderField: "CF-Access-Client-Id") == nil)
     }
@@ -82,9 +82,9 @@ private func verify(_ signature: String?, _ message: String?, publicKey: String)
         defer { try? FileManager.default.removeItem(at: rebuilt) }
         try fixed.write(payloadFile: nil, to: rebuilt)
         #expect(try Data(contentsOf: rebuilt) == body, "the kit still writes the fixture's body")
-        let (digest, length) = try DeviceSignature.digest(of: rebuilt)
+        let digest = try DeviceSignature.digest(of: rebuilt)
         let canonical = DeviceSignature.canonical(method: "POST", path: DeviceSignature.capturePath, deviceId: deviceId,
-                                                  contentType: fixed.contentType, contentLength: length, digest: digest)
+                                                  contentType: fixed.contentType, digest: digest)
         #expect(canonical == fixture["canonical"] as? String)
         #expect(headers[DeviceSignature.digestHeader] == digest)
         #expect(try verify(headers[DeviceSignature.signatureHeader], canonical, publicKey: publicKey))
@@ -103,13 +103,11 @@ private func verify(_ signature: String?, _ message: String?, publicKey: String)
         let pairing = DeviceSignature.canonicalPairing(ticket: ticket, publicKey: publicKey)
         let digest = try #require(request.value(forHTTPHeaderField: DeviceSignature.digestHeader))
         let contentType = try #require(request.value(forHTTPHeaderField: "Content-Type"))
-        let length = body.count
         let fixture: [String: Any] = [
             "about": "A throwaway key's public half, and a capture and pairing proof HumanwareKit signed with it. Written by DevicePairingTests.writeFixture; verified by devices.test.mjs.",
             "deviceId": deviceId, "publicKey": publicKey,
             "canonical": DeviceSignature.canonical(method: "POST", path: DeviceSignature.capturePath, deviceId: deviceId,
-                                                   contentType: contentType,
-                                                   contentLength: length, digest: digest),
+                                                   contentType: contentType, digest: digest),
             "headers": [String: String](uniqueKeysWithValues: ["Content-Type", DeviceSignature.deviceHeader, DeviceSignature.digestHeader, DeviceSignature.signatureHeader]
                 .map { ($0, request.value(forHTTPHeaderField: $0) ?? "") }),
             "body": body.base64EncodedString(),
@@ -131,26 +129,51 @@ private func answer(_ status: Int, _ body: [String: String], url: URL? = nil, se
 private final class Box<T>: @unchecked Sendable { var value: T?; init() {} }
 
 @Suite struct PairingTests {
-    private let link = try! PairingLink.parse(URL(string: "humanwareos-mac://pair?url=https%3A%2F%2Fos.example.test%2Fvoice-intake%2Fdevices%2Fpair&ticket=\(ticket)")!)
+    private static let capture = "capture=https%3A%2F%2Fintake.example.test%2Fdevice%2Fcapture"
+    private let link = try! PairingLink.parse(URL(string: "humanwareos-mac://pair?url=https%3A%2F%2Fos.example.test%2Fvoice-intake%2Fdevices%2Fpair&\(Self.capture)&ticket=\(ticket)")!)
 
     @Test func linkIsReadOnlyForHTTPSAndAWellFormedTicket() throws {
         #expect(link.endpoint.absoluteString == "https://os.example.test/voice-intake/devices/pair")
-        #expect(link.origin == "os.example.test")
+        #expect(link.captureURL == endpoint)
+        #expect(link.origin == "os.example.test" && link.captureHost == "intake.example.test")
         #expect(link.ticket == ticket)
-        let port = try PairingLink.parse(URL(string: "humanwareos-mac://pair?url=https://os.example.test:8443/p&ticket=\(ticket)")!)
+        let port = try PairingLink.parse(URL(string: "humanwareos-mac://pair?url=https://os.example.test:8443/p&\(Self.capture)&ticket=\(ticket)")!)
         #expect(port.origin == "os.example.test:8443")
         let cases: [(String, PairingLink.Failure)] = [
-            ("humanwareos-mac://pair?url=http://os.example.test/p&ticket=\(ticket)", .notHTTPS),
-            ("humanwareos-mac://pair?url=https://user:pw@os.example.test/p&ticket=\(ticket)", .notHTTPS),
-            ("humanwareos-mac://pair?url=javascript:alert(1)&ticket=\(ticket)", .notHTTPS),
-            ("humanwareos-mac://pair?url=https:///p&ticket=\(ticket)", .notHTTPS),
-            ("humanwareos-mac://pair?url=https://os.example.test/p&ticket=short", .unreadable),
-            ("humanwareos-mac://pair?url=https://os.example.test/p", .unreadable),
-            ("humanwareos-mac://other?url=https://os.example.test/p&ticket=\(ticket)", .unreadable),
+            ("humanwareos-mac://pair?url=http://os.example.test/p&\(Self.capture)&ticket=\(ticket)", .notHTTPS),
+            ("humanwareos-mac://pair?url=https://user:pw@os.example.test/p&\(Self.capture)&ticket=\(ticket)", .notHTTPS),
+            ("humanwareos-mac://pair?url=javascript:alert(1)&\(Self.capture)&ticket=\(ticket)", .notHTTPS),
+            ("humanwareos-mac://pair?url=https:///p&\(Self.capture)&ticket=\(ticket)", .notHTTPS),
+            ("humanwareos-mac://pair?url=https://os.example.test/p&capture=http://intake.example.test/c&ticket=\(ticket)", .notHTTPS),
+            ("humanwareos-mac://pair?url=https://os.example.test/p&\(Self.capture)&ticket=short", .unreadable),
+            ("humanwareos-mac://pair?url=https://os.example.test/p&ticket=\(ticket)", .unreadable),
+            ("humanwareos-mac://pair?url=https://os.example.test/p&\(Self.capture)", .unreadable),
+            ("humanwareos-mac://other?url=https://os.example.test/p&\(Self.capture)&ticket=\(ticket)", .unreadable),
         ]
         for (text, failure) in cases {
             #expect(throws: failure, "\(text)") { try PairingLink.parse(URL(string: text)!) }
         }
+    }
+
+    /// The host is checked as written, before percent-decoding: nothing but ASCII letters, digits, dots and hyphens.
+    @Test func aHostWithAnythingButLettersDigitsDotsAndHyphensIsRefused() throws {
+        // Each pairing address appears in the link percent-encoded once more, as the page writes it.
+        let hosts = ["os%2Eexample.test", "os.exa%0Ample.test", "os.exa%E2%80%AEmple.test", "os_example.test", "os.ex%20ample.test", "exämple.test"]
+        for host in hosts {
+            let address = "https://\(host)/p".addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+            let text = "humanwareos-mac://pair?url=\(address)&\(Self.capture)&ticket=\(ticket)"
+            guard let url = URL(string: text) else { continue }
+            #expect(throws: (any Error).self, "\(host)") { try PairingLink.parse(url) }
+            #expect((try? PairingLink.parse(url)) == nil)
+        }
+        let encodedCapture = "https://intake%2Eexample.test/c".addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        #expect(throws: PairingLink.Failure.invalidHost) {
+            try PairingLink.parse(URL(string: "humanwareos-mac://pair?url=https://os.example.test/p&capture=\(encodedCapture)&ticket=\(ticket)")!)
+        }
+        #expect(throws: PairingLink.Failure.invalidHost) {
+            try PairingLink.parse(URL(string: "humanwareos-mac://pair?url=https%3A%2F%2Fos%252Eexample.test%2Fp&\(Self.capture)&ticket=\(ticket)")!)
+        }
+        #expect(try PairingLink.parse(URL(string: "humanwareos-mac://pair?url=https://xn--exmple-cua.test/p&\(Self.capture)&ticket=\(ticket)")!).origin == "xn--exmple-cua.test")
     }
 
     @Test func pairingSendsOnlyThePublicKeyAndAProofAndReturnsThePairing() async throws {
@@ -177,6 +200,12 @@ private final class Box<T>: @unchecked Sendable { var value: T?; init() {} }
         }
         await #expect(throws: PairingError.refused("pairing_not_configured")) {
             try await Pairing.pair(link, device: fixtureDevice, key: key, transport: answer(503, ["error": "pairing_not_configured"]))
+        }
+        await #expect(throws: PairingError.unconfirmed, "the service could not tell the owner") {
+            try await Pairing.pair(link, device: fixtureDevice, key: key, transport: answer(503, ["error": "pairing_unconfirmed"]))
+        }
+        await #expect(throws: PairingError.invalidResponse, "a capture address other than the one the owner confirmed") {
+            try await Pairing.pair(link, device: fixtureDevice, key: key, transport: answer(201, ["deviceId": deviceId, "captureUrl": "https://elsewhere.example.test/device/capture"]))
         }
         await #expect(throws: PairingError.invalidResponse, "a capture address that is not https") {
             try await Pairing.pair(link, device: fixtureDevice, key: key, transport: answer(201, ["deviceId": deviceId, "captureUrl": "http://intake.example.test/device/capture"]))

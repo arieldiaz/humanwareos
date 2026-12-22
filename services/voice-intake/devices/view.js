@@ -1,14 +1,22 @@
 // The Devices page's logic, free of the DOM so its tests run in Node.
 
-/** The Mac app's pairing link. The app shows the pairing address's host and asks before it does anything. */
+/** The Mac app's pairing link. The app names both hosts and asks before it does anything. */
 export const MAC_SCHEME = 'humanwareos-mac';
 
-/** `humanwareos-mac://pair?url=<https pairing address>&ticket=<ticket>`, or null for anything but an https address. */
-export function pairingLink(pairUrl, ticket, scheme = MAC_SCHEME) {
+const httpsUrl = (value) => {
   let url;
-  try { url = new URL(pairUrl); } catch { return null; }
-  if (url.protocol !== 'https:' || url.username || url.password || !/^[A-Za-z0-9_-]{43}$/.test(String(ticket))) return null;
-  return `${scheme}://pair?${new URLSearchParams({url: url.href, ticket})}`;
+  try { url = new URL(value); } catch { return null; }
+  return url.protocol === 'https:' && !url.username && !url.password ? url : null;
+};
+
+/**
+ * `humanwareos-mac://pair?url=<https pairing address>&capture=<https capture address>&ticket=<ticket>`,
+ * or null unless both addresses are https and the ticket is well formed.
+ */
+export function pairingLink(pairUrl, ticket, captureUrl, scheme = MAC_SCHEME) {
+  const url = httpsUrl(pairUrl), capture = httpsUrl(captureUrl);
+  if (!url || !capture || !/^[A-Za-z0-9_-]{43}$/.test(String(ticket))) return null;
+  return `${scheme}://pair?${new URLSearchParams({url: url.href, capture: capture.href, ticket})}`;
 }
 
 const when = (iso, locale) => iso ? new Intl.DateTimeFormat(locale, {dateStyle: 'medium', timeStyle: 'short'}).format(new Date(iso)) : null;

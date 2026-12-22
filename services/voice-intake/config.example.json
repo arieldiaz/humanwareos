@@ -4,6 +4,8 @@
   "timeZone": "America/New_York",
   "privateOrigin": "https://os.example.com",
   "captureOrigin": "https://intake.example.com",
+  "devicesPath": "/voice-intake/devices/",
+  "noticeChannel": "ops",
   "audioPath": "/voice-intake/audio/",
   "itemPath": "/voice-intake/item/",
   "contexts": {"works": "max"},

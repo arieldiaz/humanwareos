@@ -6,8 +6,8 @@ import {existsSync, mkdtempSync, readFileSync, readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {Store} from './intake.mjs';
-import {Devices, TICKET_SECONDS, canonicalPairing, canonicalRequest} from './devices.mjs';
+import {SlackPoster, Store} from './intake.mjs';
+import {Devices, TICKET_SECONDS, canonicalPairing, canonicalRequest, pairingNotice} from './devices.mjs';
 import {audioHandler, captureHandler} from './server.mjs';
 import {NOW, captureForm, fixture, itemForm} from './fixture.mjs';
 
@@ -30,16 +30,18 @@ async function serve(handler, run) {
 }
 
 // One service: the capture listener and the private listener over the same ledger.
-async function service(run, {clock, captureOptions = {}, privateOrigin = PRIVATE, captureOrigin = CAPTURE} = {}) {
+// `notify` stands in for the Slack pairing notice; `notices` records what it was given.
+async function service(run, {clock, captureOptions = {}, privateOrigin = PRIVATE, captureOrigin = CAPTURE, notify} = {}) {
   const env = fixture();
   let now = clock ?? NOW.getTime();
   const devices = new Devices(env.intake.store.db, {now: () => new Date(now)});
   const spoolDir = join(env.root, 'spool');
-  const logs = [];
+  const logs = [], notices = [];
   const log = (entry) => logs.push(entry);
+  const announce = notify === null ? undefined : async (paired) => { notices.push(paired); await notify?.(paired, {devices}); };
   await serve(captureHandler(env.intake, {maxBytes: 4096, spoolDir, devices, log, ...captureOptions}), (capture) =>
-    serve(audioHandler(env.intake, {devices, privateOrigin, captureOrigin, log}), (manage) =>
-      run({...env, devices, capture, manage, spoolDir, logs, advance: (ms) => { now += ms; }})));
+    serve(audioHandler(env.intake, {devices, privateOrigin, captureOrigin, notify: announce, log}), (manage) =>
+      run({...env, devices, capture, manage, spoolDir, logs, notices, advance: (ms) => { now += ms; }})));
 }
 
 const ticketFrom = (manage, headers = {}) => fetch(`${manage}/devices/ticket`, {method: 'POST', body: '{}',
@@ -55,12 +57,12 @@ async function pairDevice(manage, {ticket, key = deviceKey(), name = 'Test Mac',
 }
 
 // A capture signed the way HumanwareKit signs one.
-async function signed(form, {id, key}, {path = '/device/capture', contentLength} = {}) {
+async function signed(form, {id, key}, {path = '/device/capture'} = {}) {
   const request = new Request('http://x/', {method: 'POST', body: form});
   const body = Buffer.from(await request.arrayBuffer());
   const contentType = request.headers.get('content-type');
   const digest = sha256(body);
-  const message = canonicalRequest({method: 'POST', path, deviceId: id, contentType, contentLength: contentLength ?? body.length, digest});
+  const message = canonicalRequest({method: 'POST', path, deviceId: id, contentType, digest});
   return {body, headers: {'content-type': contentType, 'x-humanware-device': id, 'x-humanware-content-sha256': digest,
     'x-humanware-signature': sign('sha256', Buffer.from(message), key.privateKey).toString('base64')}};
 }
@@ -90,11 +92,12 @@ const evidenceFiles = (root) => {
 };
 const spooled = (dir) => existsSync(dir) ? readdirSync(dir) : [];
 
-test('a device pairs with a fresh ticket and is listed; the ticket is spent', async () => {
-  await service(async ({manage, devices, logs}) => {
+test('a device pairs with a fresh ticket, is announced, and is listed; the ticket is spent', async () => {
+  await service(async ({manage, devices, logs, notices}) => {
     const issued = await ticketFrom(manage);
     assert.equal(issued.status, 201);
-    const {ticket, expiresAt} = await issued.json();
+    const {ticket, expiresAt, captureUrl} = await issued.json();
+    assert.equal(captureUrl, `${CAPTURE}/device/capture`, 'the page learns the capture address to put in the link');
     assert.match(ticket, /^[A-Za-z0-9_-]{43}$/);
     assert.equal(Date.parse(expiresAt) - NOW.getTime(), TICKET_SECONDS * 1000);
     const {response, body, key} = await pairDevice(manage, {ticket});
@@ -106,6 +109,8 @@ test('a device pairs with a fresh ticket and is listed; the ticket is spent', as
       [[body.deviceId, 'Test Mac', 'Mac15,3', NOW.toISOString(), null, null]]);
     assert.equal(listed.pairing, true);
     assert.equal(devices.get(body.deviceId).public_key, key.publicKey, 'only the public key is stored');
+    assert.deepEqual(notices, [{deviceId: body.deviceId, name: 'Test Mac', model: 'Mac15,3', pairedAt: NOW.toISOString()}], 'one notice per pairing');
+    assert.deepEqual(logs.map(entry => entry.event), ['device_paired']);
     const stored = JSON.stringify(devices.db.prepare('SELECT * FROM pairing_tickets').all());
     assert(!stored.includes(ticket), 'tickets are stored only as digests');
     assert(!JSON.stringify(logs).includes(ticket));
@@ -166,11 +171,56 @@ test('only the private origin\'s own page can ask for a ticket or revoke, and a 
   });
 });
 
-test('pairing is refused when the instance names no capture origin, and the page is told', async () => {
+test('pairing is refused when the instance names no capture origin or has no way to tell the owner, and the page is told', async () => {
+  for (const options of [{captureOrigin: null}, {notify: null}]) {
+    await service(async ({manage}) => {
+      assert.deepEqual([(await ticketFrom(manage)).status], [503]);
+      assert.equal((await (await fetch(`${manage}/devices/list`)).json()).pairing, false);
+    }, options);
+  }
+});
+
+test('a pairing that cannot be announced is undone, and the app is told it could not be confirmed', async () => {
+  await service(async ({manage, capture, devices, logs, notices}) => {
+    const {response, body, key, ticket} = await pairDevice(manage);
+    assert.deepEqual([response.status, body], [503, {error: 'pairing_unconfirmed'}]);
+    assert.equal(notices.length, 1);
+    assert.deepEqual(devices.list(), []);
+    assert.equal(devices.db.prepare('SELECT count(*) AS n FROM paired_devices').get().n, 0, 'the record is removed');
+    assert.deepEqual(logs.map(entry => [entry.event, entry.detail]), [['pairing_unconfirmed', 'slack_down']]);
+    const line = JSON.stringify(logs);
+    assert(!line.includes(ticket) && !line.includes(key.publicKey), 'no ticket or key is logged');
+    const again = await pairDevice(manage, {ticket});
+    assert.equal(again.response.status, 403, 'the ticket stays spent: the owner starts again from the page');
+  }, {notify: async () => { throw new Error('slack_down'); }});
+});
+
+test('a device cannot send while its pairing is being announced', async () => {
+  let attempt;
   await service(async ({manage}) => {
-    assert.deepEqual([(await ticketFrom(manage)).status], [503]);
-    assert.equal((await (await fetch(`${manage}/devices/list`)).json()).pairing, false);
-  }, {captureOrigin: null});
+    const {response} = await pairDevice(manage);
+    assert.equal(response.status, 201);
+    assert.equal(attempt, 'unknown_device', 'unconfirmed, it is not a paired device yet');
+  }, {notify: async (paired, {devices}) => { attempt = devices.authenticate({method: 'POST', url: '/device/capture', headers: {
+    'x-humanware-device': paired.deviceId, 'x-humanware-content-sha256': 'a'.repeat(64), 'x-humanware-signature': 'A'.repeat(20), 'content-type': 'text/plain'}}, {maxBytes: 10}).reason; }});
+});
+
+test('the pairing notice is plain text naming the device, the time and the Devices page, and mentions no one', () => {
+  const text = pairingNotice({name: 'Test <!channel> Mac', model: 'Mac15,3', pairedAt: '2026-12-21T23:30:00Z'},
+    {devicesUrl: 'https://os.example.test/voice-intake/devices/', timeZone: 'America/New_York'});
+  assert.equal(text, 'A device was paired to send captures: Test &lt;!channel&gt; Mac (Mac15,3), Dec 21, 2026, 6:30 PM EST. '
+    + 'If you did not pair it, revoke it on the Devices page: <https://os.example.test/voice-intake/devices/|Devices>');
+  assert.doesNotMatch(text, /<@|<!/);
+});
+
+test('the notice is one bot post to the given channel with no capture metadata, and must be confirmed', async () => {
+  const calls = [];
+  const poster = new SlackPoster({channel: {channelId: 'C0INBOX', name: 'inbox'}, token: 'bot-token', userToken: 'user-token',
+    call: async (method, token, body) => { calls.push([method, token, body]); return {ts: '1.2', channel: body.channel}; }});
+  assert.deepEqual(await poster.notice('C0OPS', 'hello'), {channelId: 'C0OPS', ts: '1.2'});
+  assert.deepEqual(calls, [['chat.postMessage', 'bot-token', {channel: 'C0OPS', text: 'hello', unfurl_links: false, unfurl_media: false}]]);
+  poster.call = async () => ({ok: true});
+  await assert.rejects(poster.notice('C0OPS', 'hello'), /slack_confirmation_missing/);
 });
 
 test('the public capture listener answers no pairing or device-management route', async () => {
@@ -214,6 +264,26 @@ test('end to end: a paired device signs a capture as the kit does, and it is acc
     await intake.drain();
     assert.equal(calls.filter(([method]) => method === 'agent').length, 1);
     assert.deepEqual(logs.map(entry => entry.event), ['device_paired'], 'pairing is logged, an accepted capture is not');
+  });
+});
+
+test('a paired capture is named as the device was paired, whatever its form claims, and its id is stable', async () => {
+  await service(async ({manage, capture, intake, root, posts}) => {
+    const {body: paired, key} = await pairDevice(manage, {name: 'Paired Mac', model: 'Mac15,3'});
+    const device = {id: paired.deviceId, key};
+    const claimed = await postSigned(capture, await signed(itemForm({audio: null, note: 'same words', deviceName: 'Someone Else', deviceModel: 'iPhone'}), device));
+    assert.equal(claimed.status, 202);
+    const row = intake.store.get(claimed.body.captureId);
+    assert.deepEqual([row.device_name, row.device_model, row.device_id], ['Paired Mac', 'Mac15,3', device.id]);
+    const record = JSON.parse(readFileSync(evidenceFiles(root).find(f => f.endsWith('.json')), 'utf8'));
+    assert.deepEqual([record.deviceName, record.deviceModel], ['Paired Mac', 'Mac15,3']);
+    await intake.drain();
+    assert.match(posts.find(post => post.part === 'transcript').text, /^💻/, 'the Slack device line uses the paired model');
+    const request = JSON.parse(readFileSync(join(root, 'requests', claimed.body.captureId, 'request.json'), 'utf8'));
+    assert.deepEqual(request.device, {name: 'Paired Mac', model: 'Mac15,3'});
+    // The same content from the same device is the same capture, whatever name the form carries.
+    const renamed = await postSigned(capture, await signed(itemForm({audio: null, note: 'same words', deviceName: 'Another Name', deviceModel: 'iPad'}), device));
+    assert.deepEqual([renamed.status, renamed.body.status, renamed.body.captureId], [200, 'duplicate', claimed.body.captureId]);
   });
 });
 
@@ -293,7 +363,7 @@ test('a body that does not match its signature is refused after it is read and l
     const answer = await postSigned(capture, {body: tampered, headers: request.headers});
     assert.deepEqual([answer.status, answer.body.error], [400, 'body_mismatch']);
     const longer = await postSigned(capture, {body: Buffer.concat([request.body, Buffer.from('x')]), headers: request.headers});
-    assert.equal(longer.status, 401, 'a different length is a different signed request');
+    assert.deepEqual([longer.status, longer.body.error], [400, 'body_mismatch'], 'a longer body has another digest');
     assert.deepEqual(spooled(spoolDir), []);
     assert.deepEqual(evidenceFiles(root), []);
     assert.equal(intake.store.db.prepare('SELECT count(*) AS n FROM voice_captures').get().n, 0);
@@ -315,39 +385,70 @@ test('revoking a device on the Devices page refuses its next request', async () 
   });
 });
 
-test('size and rate bounds: a declared length over the limit, no length, repeated failures, and too many uploads at once', async () => {
-  await service(async ({manage, capture, spoolDir}) => {
+// Sends the first bytes of a signed body and holds the rest; returns a function that finishes it.
+function hold(base, {body, headers}) {
+  const request = http.request(`${base}/device/capture`, {method: 'POST', headers: {...headers, 'content-length': String(body.length)}});
+  request.on('error', () => {});
+  request.write(body.subarray(0, 10));
+  const answered = new Promise(resolve => request.on('response', (response) => { response.resume(); resolve(response.statusCode); }));
+  return async () => { request.end(body.subarray(10)); return answered; };
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+
+test('size bounds: a declared length over the limit is refused before the body, an undeclared one is counted, and none is required', async () => {
+  await service(async ({manage, capture, spoolDir, intake}) => {
     const {body: paired, key} = await pairDevice(manage);
     const device = {id: paired.deviceId, key};
     const good = await signed(itemForm({audio: null, note: 'hello'}), device);
     assert.deepEqual([(await partial(capture, good.headers, {declared: 4096 + 64 * 1024 + 1})).status], [413], 'over the limit before any body');
+    // A body sent without Content-Length (chunked) is accepted: the signature binds its digest, not its framing.
     const chunked = await new Promise((resolve) => {
-      const request = http.request(`${capture}/device/capture`, {method: 'POST', headers: {...good.headers, 'transfer-encoding': 'chunked'}}, (response) => { response.resume(); resolve(response.statusCode); });
-      request.write('x');
+      const request = http.request(`${capture}/device/capture`, {method: 'POST', headers: {...good.headers, 'transfer-encoding': 'chunked'}}, (response) => {
+        const chunks = []; response.on('data', c => chunks.push(c)); response.on('end', () => resolve([response.statusCode, JSON.parse(Buffer.concat(chunks)).status]));
+      });
+      request.write(good.body.subarray(0, 20)); request.end(good.body.subarray(20));
     });
-    assert.equal(chunked, 411, 'a body of unstated length is refused');
-    // Twenty failures for one device id in a minute, then its requests are refused without verifying.
-    const wrong = await signed(itemForm({audio: null, note: 'hello'}), {id: device.id, key: deviceKey()});
-    for (let i = 0; i < 20; i += 1) assert.equal((await partial(capture, wrong.headers)).status, 401);
-    assert.equal((await partial(capture, wrong.headers)).status, 429);
+    assert.deepEqual(chunked, [202, 'accepted']);
+    const big = await signed(itemForm({audio: null, note: 'x'.repeat(4096 + 64 * 1024)}), device);
+    const tooLong = await new Promise((resolve) => {
+      const request = http.request(`${capture}/device/capture`, {method: 'POST', headers: {...big.headers, 'transfer-encoding': 'chunked'}}, (response) => { response.resume(); resolve(response.statusCode); });
+      request.on('error', () => {});
+      request.end(big.body);
+    });
+    assert.equal(tooLong, 413, 'received bytes still count against the limit');
     assert.deepEqual(spooled(spoolDir), []);
-  }, {captureOptions: {deviceFailureLimit: 20}});
+    assert.equal(intake.store.db.prepare('SELECT count(*) AS n FROM voice_captures').get().n, 1);
+  });
+});
 
+test('forged requests never lock out the real device: there is no failure limit, and a valid signature always passes', async () => {
   await service(async ({manage, capture}) => {
     const {body: paired, key} = await pairDevice(manage);
     const device = {id: paired.deviceId, key};
-    const slow = await signed(itemForm({audio: null, note: 'slow one'}), device);
-    const held = http.request(`${capture}/device/capture`, {method: 'POST', headers: {...slow.headers, 'content-length': String(slow.body.length)}});
-    held.on('error', () => {});
-    held.write(slow.body.subarray(0, 10));
-    await new Promise(resolve => setTimeout(resolve, 50));
-    const second = await postSigned(capture, await signed(itemForm({audio: null, note: 'second'}), device));
-    assert.deepEqual([second.status, second.body.error], [429, 'busy']);
-    const done = new Promise(resolve => held.on('response', (response) => { response.resume(); resolve(response.statusCode); }));
-    held.end(slow.body.subarray(10));
-    assert.equal(await done, 202);
-    assert.equal((await postSigned(capture, await signed(itemForm({audio: null, note: 'third'}), device))).status, 202, 'the slot is free again');
-  }, {captureOptions: {maxDeviceUploads: 1}});
+    const forged = await signed(itemForm({audio: null, note: 'hello'}), {id: device.id, key: deviceKey()});
+    for (let i = 0; i < 25; i += 1) assert.equal((await partial(capture, forged.headers)).status, 401);
+    assert.equal((await postSigned(capture, await signed(itemForm({audio: null, note: 'real one'}), device))).status, 202);
+  });
+});
+
+test('one body holds one slot: a replay while the original is still arriving is busy, other bodies are not, and four is the limit', async () => {
+  await service(async ({manage, capture}) => {
+    const {body: paired, key} = await pairDevice(manage);
+    const device = {id: paired.deviceId, key};
+    const recorded = await signed(itemForm({audio: null, note: 'recorded once'}), device);
+    const first = hold(capture, recorded);
+    await settle();
+    const replay = await postSigned(capture, recorded);
+    assert.deepEqual([replay.status, replay.body.error], [429, 'busy'], 'the same body cannot take a second slot');
+    const others = [];
+    for (const note of ['two', 'three', 'four']) { others.push(hold(capture, await signed(itemForm({audio: null, note}), device))); await settle(); }
+    const fifth = await postSigned(capture, await signed(itemForm({audio: null, note: 'five'}), device));
+    assert.deepEqual([fifth.status, fifth.body.error], [429, 'busy'], 'four signed uploads at once');
+    assert.equal(await first(), 202);
+    for (const finish of others) assert.equal(await finish(), 202);
+    const after = await postSigned(capture, recorded);
+    assert.deepEqual([after.status, after.body.status], [200, 'duplicate'], 'once the first is in, a replay is a duplicate');
+  });
 });
 
 test('a ledger from before pairing gains the device tables and column and keeps its rows', () => {
@@ -375,7 +476,7 @@ test('a capture signed by the Swift kit verifies here, byte for byte', async () 
   const body = Buffer.from(fixtureFile.body, 'base64');
   assert.equal(sha256(body), fixtureFile.headers['X-Humanware-Content-SHA256']);
   assert.equal(canonicalRequest({method: 'POST', path: '/device/capture', deviceId: fixtureFile.deviceId, contentType: fixtureFile.headers['Content-Type'],
-    contentLength: body.length, digest: sha256(body)}), fixtureFile.canonical);
+    digest: sha256(body)}), fixtureFile.canonical);
   assert.equal(canonicalPairing({ticket: fixtureFile.pairing.ticket, publicKey: fixtureFile.publicKey}), fixtureFile.pairing.canonical);
   const env = fixture();
   const devices = new Devices(env.intake.store.db, {now: () => NOW});
@@ -385,6 +486,7 @@ test('a capture signed by the Swift kit verifies here, byte for byte', async () 
   env.intake.store.db.prepare('UPDATE pairing_tickets SET hash=? WHERE hash=?').run(sha256(fixtureFile.pairing.ticket), sha256(ticket));
   const {deviceId} = devices.pair({ticket: fixtureFile.pairing.ticket, publicKey: fixtureFile.publicKey, proof: fixtureFile.pairing.proof, name: 'Test Mac', model: 'Mac'});
   assert.ok(deviceId, 'the Swift proof of possession verifies');
+  devices.confirm(deviceId);
   env.intake.store.db.prepare('UPDATE paired_devices SET id=? WHERE id=?').run(fixtureFile.deviceId, deviceId);
   await serve(captureHandler(env.intake, {devices, spoolDir: join(env.root, 'spool'), log: () => {}}), async (capture) => {
     const headers = Object.fromEntries(Object.entries(fixtureFile.headers).map(([k, v]) => [k.toLowerCase(), v]));

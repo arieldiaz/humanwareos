@@ -622,6 +622,13 @@ export class SlackPoster {
     if (!result.ts || result.channel !== this.channel.channelId) throw new Error('slack_confirmation_missing');
     return {channelId: result.channel, ts: result.ts};
   }
+  // One plain bot post outside the intake thread flow (a pairing notice): no
+  // metadata, no reconciliation, and no agent is mentioned, so no turn starts.
+  async notice(channelId, text) {
+    const result = await this.call('chat.postMessage', this.token, {channel: channelId, text, unfurl_links: false, unfurl_media: false});
+    if (!result.ts || result.channel !== channelId) throw new Error('slack_confirmation_missing');
+    return {channelId, ts: result.ts};
+  }
   // Edits a post this poster made, with the token that made it.
   async update({channelId, ts, text}) {
     const result = await this.call('chat.update', this.userToken ?? this.token, {channel: channelId, ts, text});

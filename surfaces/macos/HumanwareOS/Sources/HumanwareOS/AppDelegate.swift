@@ -137,6 +137,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSLog("HumanwareOS: ignored an unreadable pairing link")
             } catch PairingLink.Failure.notHTTPS {
                 PairingPrompt.tell("Pairing refused", "The pairing link did not name an https address, so Helm did not contact it.")
+            } catch PairingLink.Failure.invalidHost {
+                PairingPrompt.tell("Pairing refused", "The pairing link named a host with characters a host name does not have, so Helm did not contact it.")
+            } catch PairingError.unconfirmed {
+                PairingPrompt.tell("Pairing could not be confirmed, try again", "The private domain could not post its notice of this pairing, so it undid it. Click Add this Mac on the Devices page again.")
             } catch PairingError.ticketRefused {
                 PairingPrompt.tell("Pairing link expired", "That link was already used or is too old. Click Add this Mac on the Devices page again.")
             } catch {

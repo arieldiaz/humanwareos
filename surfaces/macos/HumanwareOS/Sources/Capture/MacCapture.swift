@@ -199,7 +199,7 @@ public final class MacCapture {
     // MARK: - Pairing
 
     /// Pairs this Mac from a pairing link, only if the owner says yes to the
-    /// question naming the link's origin (and the pairing it would replace).
+    /// question naming the link's origin, where captures will go, and the pairing it would replace.
     /// The link is untrusted: any web page can open one, so nothing happens
     /// before `confirm` returns true, and a link while another is being
     /// handled is ignored. Returns the new pairing, or nil when declined or
@@ -210,7 +210,7 @@ public final class MacCapture {
         guard !pairingInProgress else { return nil }
         pairingInProgress = true
         defer { pairingInProgress = false }
-        guard await confirm(PairingQuestion(origin: link.origin, replacing: paired)) else { return nil }
+        guard await confirm(PairingQuestion(origin: link.origin, captureHost: link.captureHost, replacing: paired)) else { return nil }
         let key = try makeKey()
         let device = try await Pairing.pair(link, device: device, key: key, transport: transport)
         try pairing.save(device)
@@ -232,19 +232,27 @@ public final class MacCapture {
     }
 }
 
-/// What the owner is asked before this Mac pairs. Its words name the origin
-/// the link came with, and the pairing it would replace, if any.
+/// What the owner is asked before this Mac pairs. Its words name the private
+/// host the link came with, the host captures will be sent to, and the pairing
+/// it would replace, if any. Both hosts are as written in the link, never decoded.
 public struct PairingQuestion: Equatable, Sendable {
     public let origin: String
+    public let captureHost: String
     public let replacing: PairedDevice?
+
+    public init(origin: String, captureHost: String, replacing: PairedDevice?) {
+        self.origin = origin
+        self.captureHost = captureHost
+        self.replacing = replacing
+    }
 
     public var title: String {
         replacing == nil ? "Pair this Mac with \(origin)?" : "Replace this Mac’s pairing with \(origin)?"
     }
 
     public var detail: String {
-        let replace = replacing.map { " It replaces the pairing with \($0.pairedWith), and captures will no longer go to \($0.captureHost)." } ?? ""
-        return "Helm will make a key on this Mac and register it with \(origin), which then decides where this Mac’s notes and audio notes go.\(replace) Pair only if you just clicked Add this Mac on your own private domain."
+        let replace = replacing.map { " This replaces the pairing with \($0.pairedWith), which sends to \($0.captureHost)." } ?? ""
+        return "This Mac’s notes and audio notes will be sent to \(captureHost), signed with a key Helm makes and keeps on this Mac.\(replace) Pair only if you just clicked Add this Mac on your own private domain."
     }
 }
 

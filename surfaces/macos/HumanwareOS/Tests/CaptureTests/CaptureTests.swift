@@ -11,7 +11,7 @@ private let key = try! DeviceKey.generate(secureEnclave: false)
 private let paired = PairedDevice(deviceId: "0123456789abcdef0123456789abcdef", captureURL: URL(string: "https://intake.example.com/device/capture")!,
                                   pairedWith: "os.example.com", name: "Test Mac", key: key)
 private let ticket = String(repeating: "t", count: 43)
-private let link = URL(string: "humanwareos-mac://pair?url=https%3A%2F%2Fos.example.com%2Fvoice-intake%2Fdevices%2Fpair&ticket=\(ticket)")!
+private let link = URL(string: "humanwareos-mac://pair?url=https%3A%2F%2Fos.example.com%2Fvoice-intake%2Fdevices%2Fpair&capture=https%3A%2F%2Fintake.example.com%2Fdevice%2Fcapture&ticket=\(ticket)")!
 
 /// The private domain's pairing endpoint, faked: it counts calls and pairs as `deviceId`.
 private final class FakePairing: @unchecked Sendable {
@@ -34,7 +34,7 @@ private func signatureVerifies(_ upload: URLRequest, _ body: Data, key: DeviceKe
           let signature = upload.value(forHTTPHeaderField: DeviceSignature.signatureHeader).flatMap({ Data(base64Encoded: $0) }),
           let publicKey = Data(base64Encoded: try key.publicKey()) else { return false }
     let canonical = DeviceSignature.canonical(method: "POST", path: "/device/capture", deviceId: deviceId,
-                                              contentType: upload.value(forHTTPHeaderField: "Content-Type") ?? "", contentLength: body.count, digest: digest)
+                                              contentType: upload.value(forHTTPHeaderField: "Content-Type") ?? "", digest: digest)
     return try P256.Signing.PublicKey(derRepresentation: publicKey)
         .isValidSignature(P256.Signing.ECDSASignature(derRepresentation: signature), for: Data(canonical.utf8))
 }
@@ -180,8 +180,9 @@ private final class Harness {
     // Pairing sends what was waiting, signed, to the address the private domain returned.
     var asked: [PairingQuestion] = []
     let device = try #require(try await h.capture.pair(link) { asked.append($0); return true })
-    #expect(asked == [PairingQuestion(origin: "os.example.com", replacing: nil)])
+    #expect(asked == [PairingQuestion(origin: "os.example.com", captureHost: "intake.example.com", replacing: nil)])
     #expect(asked[0].title == "Pair this Mac with os.example.com?")
+    #expect(asked[0].detail == "This Mac’s notes and audio notes will be sent to intake.example.com, signed with a key Helm makes and keeps on this Mac. Pair only if you just clicked Add this Mac on your own private domain.")
     #expect(device.deviceId == "fedcba9876543210fedcba9876543210" && device.pairedWith == "os.example.com")
     #expect(h.store.load() == device && h.capture.paired == device)
     #expect(h.session.uploads.count == 1)
@@ -195,10 +196,12 @@ private final class Harness {
     #expect(try await h.capture.pair(link) { _ in false } == nil)
     #expect(h.service.calls == 0 && h.keys.count == 0 && h.store.load() == nil, "declined: no key, no request, nothing stored")
 
-    let plain = URL(string: "humanwareos-mac://pair?url=http://os.example.com/p&ticket=\(ticket)")!
+    let plain = URL(string: "humanwareos-mac://pair?url=http://os.example.com/p&capture=https://intake.example.com/device/capture&ticket=\(ticket)")!
     var asked = false
     await #expect(throws: PairingLink.Failure.notHTTPS) { try await h.capture.pair(plain) { _ in asked = true; return true } }
-    #expect(!asked && h.service.calls == 0, "a link that is not https is refused without asking")
+    let encoded = URL(string: "humanwareos-mac://pair?url=https%3A%2F%2Fos.example.com%250A.evil.test%2Fp&capture=https://intake.example.com/device/capture&ticket=\(ticket)")!
+    await #expect(throws: PairingLink.Failure.invalidHost) { try await h.capture.pair(encoded) { _ in asked = true; return true } }
+    #expect(!asked && h.service.calls == 0, "a link that is not https, or whose host is not plain, is refused without asking")
 
     // A second link while the owner is being asked is ignored, never queued behind the first.
     var nested: PairedDevice?? = .none
@@ -215,7 +218,7 @@ private final class Harness {
     #expect(try await h.capture.pair(link) { asked = $0; return false } == nil)
     #expect(asked?.replacing == paired)
     #expect(asked?.title == "Replace this Mac’s pairing with os.example.com?")
-    #expect(asked?.detail.contains("intake.example.com") == true)
+    #expect(asked?.detail == "This Mac’s notes and audio notes will be sent to intake.example.com, signed with a key Helm makes and keeps on this Mac. This replaces the pairing with os.example.com, which sends to intake.example.com. Pair only if you just clicked Add this Mac on your own private domain.")
     #expect(h.store.load() == paired && h.capture.paired == paired && h.service.calls == 0)
 }
 
@@ -286,4 +289,17 @@ private final class Harness {
     #expect(MacCapture.clientLabel(info: ["CFBundleShortVersionString": "0.2.9", "CFBundleVersion": "11"]) == "macos/0.2.9 (11)")
     let mac = MacCapture.thisMac()
     #expect(!mac.name.isEmpty && mac.model.lowercased().contains("mac"), "capture intake shows a Mac model as a laptop")
+}
+
+@MainActor @Test func aPairingAnswerNamingAnotherCaptureAddressIsRefusedAndNothingIsStored() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("CaptureTests-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = MemoryPairingStore()
+    let capture = MacCapture(directory: folder, device: CaptureDevice(name: "Test Mac", model: "Mac15,3"), clientLabel: "macos/1.2 (34)",
+                             pairing: store, session: FakeSession(), transport: { request in
+                                 let body = try JSONSerialization.data(withJSONObject: ["deviceId": "fedcba9876543210fedcba9876543210", "captureUrl": "https://elsewhere.example.com/device/capture"])
+                                 return (body, HTTPURLResponse(url: request.url!, statusCode: 201, httpVersion: nil, headerFields: nil)!)
+                             }, makeKey: { key })
+    await #expect(throws: PairingError.invalidResponse) { try await capture.pair(link) { _ in true } }
+    #expect(store.load() == nil && capture.paired == nil)
 }

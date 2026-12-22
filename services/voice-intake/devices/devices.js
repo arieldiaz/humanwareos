@@ -73,9 +73,9 @@ add.addEventListener('click', async () => {
     const response = await post('ticket', {});
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
-    const link = pairingLink(new URL('pair', location.href).href, body.ticket);
+    const link = pairingLink(new URL('pair', location.href).href, body.ticket, body.captureUrl);
     if (!link) throw new Error('this page is not served over https');
-    say('Confirm in Helm. This list shows the Mac once it is paired. If nothing opened, install Helm and try again.');
+    say('Confirm in Helm. This list shows the Mac once it is paired, and a notice of the pairing is posted to Slack. If nothing opened, install Helm and try again.');
     known = new Set(((await load()) ?? []).map((device) => device.id));
     location.href = link;
     watchFor(Date.parse(body.expiresAt));

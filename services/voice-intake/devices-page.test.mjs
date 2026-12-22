@@ -7,14 +7,19 @@ const {MAC_SCHEME, pairingLink, revokeQuestion, rows} = await import('./devices/
 const read = (name) => readFileSync(new URL(`./devices/${name}`, import.meta.url), 'utf8');
 const TICKET = 'A'.repeat(43);
 
-test('the pairing link carries the https pairing address and the ticket, and nothing else', () => {
-  const link = pairingLink('https://os.example.test/voice-intake/devices/pair', TICKET);
-  assert.equal(link, `${MAC_SCHEME}://pair?url=https%3A%2F%2Fos.example.test%2Fvoice-intake%2Fdevices%2Fpair&ticket=${TICKET}`);
+const CAPTURE = 'https://intake.example.test/device/capture';
+
+test('the pairing link carries the https pairing and capture addresses and the ticket, and nothing else', () => {
+  const link = pairingLink('https://os.example.test/voice-intake/devices/pair', TICKET, CAPTURE);
+  assert.equal(link, `${MAC_SCHEME}://pair?url=https%3A%2F%2Fos.example.test%2Fvoice-intake%2Fdevices%2Fpair&capture=https%3A%2F%2Fintake.example.test%2Fdevice%2Fcapture&ticket=${TICKET}`);
   const parsed = new URL(link);
-  assert.deepEqual([parsed.protocol, parsed.host, parsed.searchParams.get('url'), parsed.searchParams.get('ticket')],
-    ['humanwareos-mac:', 'pair', 'https://os.example.test/voice-intake/devices/pair', TICKET]);
-  for (const [url, ticket] of [['http://os.example.test/p', TICKET], ['https://user:pw@os.example.test/p', TICKET], ['not a url', TICKET], ['https://os.example.test/p', 'short'],
-    ['https://os.example.test/p', `${TICKET}&url=https://evil.example`]]) assert.equal(pairingLink(url, ticket), null, `${url} ${ticket}`);
+  assert.deepEqual([parsed.protocol, parsed.host, parsed.searchParams.get('url'), parsed.searchParams.get('capture'), parsed.searchParams.get('ticket')],
+    ['humanwareos-mac:', 'pair', 'https://os.example.test/voice-intake/devices/pair', CAPTURE, TICKET]);
+  for (const [url, ticket, capture] of [['http://os.example.test/p', TICKET, CAPTURE], ['https://user:pw@os.example.test/p', TICKET, CAPTURE], ['not a url', TICKET, CAPTURE],
+    ['https://os.example.test/p', 'short', CAPTURE], ['https://os.example.test/p', `${TICKET}&url=https://evil.example`, CAPTURE],
+    ['https://os.example.test/p', TICKET, 'http://intake.example.test/device/capture'], ['https://os.example.test/p', TICKET, undefined]]) {
+    assert.equal(pairingLink(url, ticket, capture), null, `${url} ${ticket} ${capture}`);
+  }
 });
 
 test('each device row names it, its model, when it paired and last sent, and whether it is revoked', () => {
