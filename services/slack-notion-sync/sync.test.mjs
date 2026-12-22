@@ -60,6 +60,25 @@ test("only repair a managed bot’s own generated Slack session title", async ()
   assert.deepEqual(writes, []);
 });
 
+test("renames OpenClaw's generated thread label to the first post, even on a human's root", async () => {
+  const bots = [{userId: "B", token: "bot"}, {userId: "B2", token: "bot2"}];
+  const writes = [];
+  const repair = (title, {user = "human", participants = ["B"], channelName = "helm", text = "opus 5.6 thought"} = {}) => repairThreadTitle({
+    channelId: "C123", channelName,
+    root: {type: "message", ts: "1.2", thread_ts: "1.2", user, text, agent_session: {title, agent_bot_user_ids: participants}},
+  }, bots, async (...args) => writes.push(args));
+  for (const title of ["Slack thread #helm: opus 5.6 thought", "Slack thread _helm: opus 5.6 thought", "Slack thread #helm", "Slack thread #C123 (assistant root): opus"]) {
+    await repair(title);
+    assert.deepEqual(writes.pop(), ["bot", "agents.sessions.rename", {channel_id: "C123", thread_ts: "1.2", title: "opus 5.6 thought"}]);
+  }
+  await repair("Slack thread #helm: opus 5.6 thought", {user: "B2", participants: ["B", "B2"]});
+  assert.equal(writes.pop()[0], "bot2");
+  for (const title of ["opus 5.6 thought", "Slack thread notes", "Slack thread #other: opus 5.6 thought", "My Slack thread #helm: x"]) await repair(title);
+  await repair("Slack thread #helm: opus 5.6 thought", {participants: ["other"]});
+  await repair("Slack thread #helm: opus 5.6 thought", {text: " "});
+  assert.deepEqual(writes, []);
+});
+
 test("recognizes a runtime entrypoint whose path contains spaces", () => {
   const entrypoint = "/Users/admin/Library/Application Support/HumanwareOS/sync.mjs";
   assert.equal(isMainModule(pathToFileURL(entrypoint).href, entrypoint), true);

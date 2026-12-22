@@ -356,8 +356,13 @@ export async function repairThreadTitle({root, channelId, channelName}, bots, wr
   const key = `slack:channel:${id}:thread:${root.ts}`;
   const generated = [key, `slack:g-${id}`].some(value => session.title === value || session.title === value.replaceAll(":", "_"));
   const room = session.title.match(/^slack[:_][a-z0-9-]+-[#_]([a-z0-9_-]+)$/i);
-  if (!generated && (!room || room[1] !== channelName)) return;
-  const bot = bots.find(b => b.userId === root.user && session.agent_bot_user_ids?.includes(b.userId));
+  // OpenClaw's own panel label: "Slack thread #room[ (assistant root)][: first 80 characters]".
+  const label = session.title.match(/^Slack thread [#_]([a-z0-9_-]+)(?: \(assistant root\))?(?::.*)?$/i);
+  const labelled = label && [channelName, channelId].some(name => name?.toLowerCase() === label[1].toLowerCase());
+  if (!generated && !labelled && (!room || room[1] !== channelName)) return;
+  // A bot-posted root is renamed by its author. A human-posted root takes a participating bot's token, only for the label.
+  const participates = b => session.agent_bot_user_ids?.includes(b.userId);
+  const bot = bots.find(b => b.userId === root.user && participates(b)) ?? (labelled ? bots.find(participates) : undefined);
   if (!bot) return;
   const title = root.text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")
     .replaceAll(";", ",").replace(/\s+/g, " ").trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
