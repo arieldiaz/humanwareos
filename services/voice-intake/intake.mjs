@@ -444,7 +444,8 @@ export function ollamaFormatter({url = 'http://127.0.0.1:11434', model, timeoutM
 
 // Hands one stored Apple Health document to the health log's importer: plain code, no model, no agent. Resolves with the
 // importer's one line of counts; rejects with its last line of standard error, which never carries a value from the document.
-const healthDir = () => process.env.HUMANWARE_RUNTIME_ROOT ? join(process.env.HUMANWARE_RUNTIME_ROOT, 'framework/ops/health/') : fileURLToPath(new URL('../../ops/health/', import.meta.url));
+// Resolved on each use through the runtime's stable reference when the service has one: a deploy may prune the build this process started in.
+export const healthDir = () => process.env.HUMANWARE_RUNTIME_ROOT ? join(process.env.HUMANWARE_RUNTIME_ROOT, 'framework/ops/health/') : fileURLToPath(new URL('../../ops/health/', import.meta.url));
 export function healthImporter({python = '/usr/bin/python3', script = `${healthDir()}apple_health.py`, timeZone, dataRoot = process.env.HUMANWARE_DATA_ROOT, timeoutMs = 120_000} = {}) {
   return async (path) => {
     try {

@@ -8,6 +8,7 @@ import { toNodeHandler, hostHeaderValidation, originValidation } from "@modelcon
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
+import { Store, VoiceIntake, itemType } from "../voice-intake/intake.mjs";
 import { Bridge, validateConfig } from "./bridge.mjs";
 
 const RUNTIME_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -134,7 +135,6 @@ export function buildMcpServer(bridge) {
     }, tool(async ({ context, capturedAt, note, photoBase64, place, latitude, longitude }) => {
       if (!note && !photoBase64) throw new Error("photo or note required");
       if ((latitude == null) !== (longitude == null)) throw new Error("send both coordinates");
-      const { Store, VoiceIntake, itemType } = await import("../voice-intake/intake.mjs");
       const source = "mcp:" + bridge.client.id;
       const form = new FormData();
       const fields = { context, capturedAt, note, locationName: place, latitude, longitude,

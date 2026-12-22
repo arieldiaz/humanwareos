@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, writeFile, symlink } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile, symlink } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -56,6 +57,14 @@ async function fixture({ keys = { muse: MUSE_KEY }, healthLog, capture } = {}) {
   const url = new URL(`http://127.0.0.1:${address.port}/grok`);
   const museUrl = new URL(`http://127.0.0.1:${address.port}/muse`);
   return { root, server, url, museUrl, config };
+}
+
+async function freePort() {
+  const probe = createServer();
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
 }
 
 async function grokTokens(origin) {
@@ -432,6 +441,49 @@ test("CLI starts through a stable runtime symlink", { timeout: 10000 }, async (t
       if (output.includes("grok-mcp listening on")) resolve();
     });
   });
+});
+
+test("a running bridge outlives the build it started from", { timeout: 20000 }, async (t) => {
+  // The runtime layout: builds side by side, `current` pointing at one, the service started through `current`.
+  const { root, server, config } = await fixture({ capture: true, healthLog: { source: "grok" } });
+  server.close();
+  const source = new URL("../../", import.meta.url).pathname;
+  const base = await mkdtemp(join(tmpdir(), "humanware-runtime-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const build = async (name) => {
+    for (const part of ["services/grok-mcp", "services/voice-intake", "ops/health"]) await cp(join(source, part), join(base, name, "framework", part), { recursive: true });
+  };
+  await build("build-1");
+  const current = join(base, "current");
+  await symlink(join(base, "build-1"), current);
+  const configPath = join(root, "grok-mcp.json");
+  await mkdir(join(root, "voice-intake"));
+  await writeFile(join(root, "voice-intake/config.json"), "{}");
+  const port = await freePort();
+  await writeFile(configPath, JSON.stringify({ ...config, listen: `127.0.0.1:${port}` }));
+  const child = spawn(process.execPath, [join(current, "framework/services/grok-mcp/server.mjs")], { env: { PATH: process.env.PATH,
+    HUMANWARE_RUNTIME_ROOT: current, HUMANWARE_TIME_ZONE: "America/New_York", GROK_MCP_CONFIG_PATH: configPath, HUMANWARE_DATA_ROOT: root,
+    GROK_MCP_TOKEN: TOKEN, GROK_MCP_OWNER_PASSWORD: OWNER_PASSWORD, MUSE_MCP_KEY: MUSE_KEY,
+  }, stdio: ["ignore", "ignore", "pipe"] });
+  t.after(() => child.kill());
+  await new Promise((resolve, reject) => {
+    child.on("exit", (code) => reject(new Error(`exited ${code}`)));
+    child.stderr.on("data", (chunk) => String(chunk).includes("listening on") && resolve());
+  });
+
+  // A later deploy repoints `current` and prunes the first build before any tool has been used.
+  await build("build-2");
+  await rm(current);
+  await symlink(join(base, "build-2"), current);
+  await rm(join(base, "build-1"), { recursive: true });
+
+  const muse = await connected(new URL(`http://127.0.0.1:${port}/muse`), MUSE_KEY);
+  const grok = await connected(new URL(`http://127.0.0.1:${port}/grok`));
+  t.after(() => Promise.all([muse.close(), grok.close()]));
+  const captured = await muse.callTool({ name: "capture", arguments: { context: "place", capturedAt: "2026-01-02T12:00:00-05:00", note: "The good bakery" } });
+  assert.equal(captured.structuredContent?.status, "accepted", captured.content[0].text);
+  const logged = await grok.callTool({ name: "log_health_event", arguments: { operationId: "meal-1", ...MEAL } });
+  assert.equal(logged.structuredContent?.status, "created", logged.content[0].text);
 });
 
 test("capture is scoped, keeps photo and words together and retries once", async t => {

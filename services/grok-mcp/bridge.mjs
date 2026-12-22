@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+
+import { healthDir } from "../voice-intake/intake.mjs";
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -13,7 +14,6 @@ const MOUNT = /^\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{2,63}$/;
 const RESERVED_ENV = new Set(["GROK_MCP_TOKEN", "GROK_MCP_OWNER_PASSWORD"]);
 const HEALTH_SOURCE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const HEALTH_TOOL = resolve(dirname(fileURLToPath(import.meta.url)), "../../ops/health/health.py");
 const ROOTS = ["workRoot", "memoryProposalRoot", "artifactStageRoot"];
 const SESSION_SCHEMA = "humanware.connect-session.v1";
 
@@ -219,7 +219,7 @@ function healthTool(args, input, dataRoot) {
     // The health writer needs the data root and time zone, never the connector's OAuth or door credentials.
     const env = { HUMANWARE_DATA_ROOT: dataRoot, PATH: "/usr/bin:/bin", PYTHONDONTWRITEBYTECODE: "1" };
     if (process.env.HUMANWARE_TIME_ZONE) env.HUMANWARE_TIME_ZONE = process.env.HUMANWARE_TIME_ZONE;
-    const child = spawn("/usr/bin/python3", [HEALTH_TOOL, ...args], { env, stdio: ["pipe", "pipe", "pipe"], timeout: 20_000 });
+    const child = spawn("/usr/bin/python3", [`${healthDir()}health.py`, ...args], { env, stdio: ["pipe", "pipe", "pipe"], timeout: 20_000 });
     let out = "";
     let err = "";
     child.stdout.on("data", (chunk) => { out += chunk; });
