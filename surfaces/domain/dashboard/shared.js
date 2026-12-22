@@ -1,10 +1,9 @@
-// What the dashboard's pages share: small drawing helpers, the palette choice, and the loop that loads
+// What the dashboard's pages share: small drawing helpers and the loop that loads
 // /dashboard/data.json (built by ops/dashboard/dashboard.py) and says how fresh it is.
 // Every sum arrives computed; the pages only scale and place.
 const DATA_URL = '/dashboard/data.json';
 const REFRESH_MS = 60_000;
 const STALE_MS = 20 * 60_000;
-export const PALETTES = [['helm', 'Helm'], ['bright', 'Bright'], ['deep', 'Deep']];
 // Bottom of a stack first.
 export const MACROS = [['proteinG', 'Protein'], ['carbsG', 'Carbs'], ['fatG', 'Fat'], ['alcoholG', 'Alcohol']];
 
@@ -47,18 +46,6 @@ export function segments(energy, label = () => null) {
   return MACROS.map(([key]) => (energy?.[key] ? el('i', {class: `d-m-${key}`, style: `flex-grow:${energy[key]}`}, label(key)) : null));
 }
 
-// The palette is kept in the browser, so both pages show the one chosen.
-export function applyPalette() {
-  let saved = null;
-  try { saved = localStorage.getItem('dashboard.palette'); } catch { /* no storage */ }
-  document.documentElement.dataset.palette = PALETTES.some(([id]) => id === saved) ? saved : PALETTES[0][0];
-}
-
-export function choosePalette(id) {
-  document.documentElement.dataset.palette = id;
-  try { localStorage.setItem('dashboard.palette', id); } catch { /* private mode: the choice lasts for this visit */ }
-}
-
 // Loads the data now, every minute, and when the page comes back into view; calls `render(data)` on each
 // good load, and keeps the status line honest: current, stale, or unavailable.
 export function startFeed(root, status, render) {
@@ -89,7 +76,6 @@ export function startFeed(root, status, render) {
       report(`Data unavailable: ${error.message}`);
     }
   };
-  applyPalette();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
   setInterval(load, REFRESH_MS);
   load();
