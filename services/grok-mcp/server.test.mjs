@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { cp, mkdtemp, mkdir, readFile, rm, writeFile, symlink } from "node:fs/promises";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -574,4 +574,47 @@ test("a key-holding app's oversize batch is refused before any call runs", async
   const grok = await post(url, TOKEN, JSON.stringify(Array.from({ length: 11 }, (_, id) => ({ jsonrpc: "2.0", id, method: "tools/list" }))));
   assert.equal(grok.status, 200, "an app that signs in keeps its behavior");
   await grok.text();
+});
+
+test("an unexpected failure says nothing about the host", async (t) => {
+  const { root, server, url, museUrl } = await fixture({ capture: true, healthLog: { source: "grok" } });
+  t.after(() => server.close());
+  const muse = await connected(museUrl, MUSE_KEY);
+  const grok = await connected(url);
+  t.after(() => Promise.all([muse.close(), grok.close()]));
+  await rm(join(root, "current/memory/index.md"));
+  await writeFile(join(root, "working"), "a file where a directory belongs");
+  await writeFile(join(root, "evidence"), "likewise");
+  t.mock.method(console, "error", () => {});
+  process.env.HUMANWARE_RUNTIME_ROOT = join(root, "absent");
+  t.after(() => { delete process.env.HUMANWARE_RUNTIME_ROOT; });
+  const turn = { operationId: "o-1", conversationId: "c-1" };
+  const answers = [
+    await muse.callTool({ name: "get_context", arguments: {} }),
+    await muse.callTool({ name: "record_turn", arguments: { ...turn, userText: "a", assistantText: "b" } }),
+    await muse.callTool({ name: "save_work", arguments: { ...turn, title: "a", content: "b" } }),
+    await muse.callTool({ name: "capture", arguments: { context: "general", capturedAt: "2026-01-02T12:00:00-05:00", note: "a" } }),
+    await grok.callTool({ name: "log_health_event", arguments: { operationId: "h-1", ...MEAL } }),
+  ];
+  for (const answer of answers) {
+    assert.equal(answer.isError, true);
+    assert.match(answer.content[0].text, /^(the bridge could not complete this call|the health log could not be written)$/);
+  }
+  const refused = await muse.callTool({ name: "get_context", arguments: { sections: ["nope"] } });
+  assert.equal(refused.content[0].text, "unknown context sections: nope", "a refusal written for the caller still reaches it");
+});
+
+test("a malformed URL is answered 400 and the bridge keeps serving", { timeout: 5000 }, async (t) => {
+  const { server, url } = await fixture();
+  t.after(() => server.close());
+  const status = await new Promise((resolve, reject) => {
+    const socket = connect(Number(url.port), "127.0.0.1", () => socket.write("GET // HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"));
+    t.after(() => socket.destroy());
+    let answer = "";
+    socket.on("data", (chunk) => { answer += chunk; });
+    socket.on("end", () => resolve(answer.split("\r\n")[0]));
+    socket.on("error", reject);
+  });
+  assert.equal(status, "HTTP/1.1 400 Bad Request");
+  assert.equal((await fetch(`${url.origin}/health`)).status, 200);
 });

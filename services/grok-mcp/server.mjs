@@ -9,7 +9,7 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
 import { Store, VoiceIntake, itemType } from "../voice-intake/intake.mjs";
-import { Bridge, validateConfig } from "./bridge.mjs";
+import { Bridge, Refusal, validateConfig } from "./bridge.mjs";
 
 const RUNTIME_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const DEFAULT_CONFIG = resolve(RUNTIME_ROOT, "config/services/grok-mcp.json");
@@ -34,8 +34,8 @@ function tool(handler) {
     try {
       return result(await handler(input));
     } catch (error) {
-      const message = error instanceof Error ? error.message : "bridge operation failed";
-      return { isError: true, content: [{ type: "text", text: message }] };
+      if (!(error instanceof Refusal)) console.error(`grok-mcp tool failed: ${error instanceof Error ? error.message : "unknown error"}`);
+      return { isError: true, content: [{ type: "text", text: error instanceof Refusal ? error.message : "the bridge could not complete this call" }] };
     }
   };
 }
@@ -136,8 +136,8 @@ export function buildMcpServer(bridge) {
         longitude: z.number().min(-180).max(180).optional(),
       },
     }, tool(async ({ context, capturedAt, note, photoBase64, place, latitude, longitude }) => {
-      if (!note && !photoBase64) throw new Error("photo or note required");
-      if ((latitude == null) !== (longitude == null)) throw new Error("send both coordinates");
+      if (!note && !photoBase64) throw new Refusal("photo or note required");
+      if ((latitude == null) !== (longitude == null)) throw new Refusal("send both coordinates");
       const source = "mcp:" + bridge.client.id;
       const form = new FormData();
       const fields = { context, capturedAt, note, locationName: place, latitude, longitude,
@@ -147,7 +147,7 @@ export function buildMcpServer(bridge) {
         const bytes = Buffer.from(photoBase64, "base64");
         const type = itemType(bytes);
         if (bytes.length > MAX_PHOTO || bytes.toString("base64") !== photoBase64 || type?.kind !== "photo") {
-          throw new Error("invalid photo");
+          throw new Refusal("invalid photo");
         }
         form.set("file", new Blob([bytes]), "capture." + type.ext);
       }
@@ -161,8 +161,8 @@ export function buildMcpServer(bridge) {
         const { status, captureId } = await intake.accept(form, { tokenId: source, hourlyLimit: CAPTURES_PER_HOUR });
         return { status, captureId };
       } catch (error) {
-        if (error.status === 429) throw new Error(`capture limit reached: ${CAPTURES_PER_HOUR} an hour; this one was not saved, retry it later`);
-        throw new Error(error.status ? error.message : "capture unavailable");
+        if (error.status === 429) throw new Refusal(`capture limit reached: ${CAPTURES_PER_HOUR} an hour; this one was not saved, retry it later`);
+        throw error.status ? new Refusal(error.message) : error;
       } finally {
         store.db.close();
       }
@@ -341,6 +341,7 @@ export function createBridgeHttpServer({ config, dataRoot, token, ownerPassword,
   const oauthClient = (clientId) => oauthClients.find((client) => client.oauth.clientId === clientId);
 
   const server = createServer(async (req, res) => {
+    if (!URL.canParse(req.url ?? "/", "http://localhost")) return json(res, 400, { error: "malformed URL" });
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
     if (path === "/health" && req.method === "GET") {
       try {
