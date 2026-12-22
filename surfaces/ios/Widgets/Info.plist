@@ -10,6 +10,12 @@
 	<key>CFBundlePackageType</key><string>XPC!</string>
 	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>Humanware</key>
+	<dict>
+		<key>CaptureHost</key><string>$(HW_CAPTURE_HOST)</string>
+		<key>PrivateHost</key><string>$(HW_PRIVATE_HOST)</string>
+		<key>AppGroup</key><string>$(HW_APP_GROUP)</string>
+	</dict>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string>
