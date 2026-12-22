@@ -38,7 +38,7 @@ export {
 const HOME = homedir();
 const STATE_ROOT = process.env.OPENCLAW_STATE_DIR || join(HOME, ".openclaw");
 const FAULT_JOURNAL = `${STATE_ROOT}/run-signature/faults.jsonl`;
-async function recordRunLifecycle({ dataRoot, channel, threadId, status, agent, traceId, sessionKey, runId, recovery }) {
+export async function recordRunLifecycle({ dataRoot, channel, threadId, status, agent, traceId, sessionKey, runId, recovery }) {
   if (!channel || !threadId) return;
   if (!dataRoot) throw new Error("the canonical Humanware data root is unavailable");
   const ts = new Date().toISOString();
@@ -65,9 +65,9 @@ async function recordRunLifecycle({ dataRoot, channel, threadId, status, agent, 
   await noteSessionChange(dataRoot);
 }
 
-// The newest lifecycle record of each thread in the recent ledger.
-async function latestLifecycles(dataRoot, {days = 3, now = new Date()} = {}) {
-  const latest = new Map();
+// Each thread's lifecycle records in the recent ledger, oldest first.
+async function lifecycleRecords(dataRoot, {days = 3, now = new Date()} = {}) {
+  const threads = new Map();
   for (let back = days - 1; back >= 0; back -= 1) {
     const day = new Date(now.getTime() - back * 86_400_000).toISOString().slice(0, 10);
     let text = "";
@@ -77,23 +77,26 @@ async function latestLifecycles(dataRoot, {days = 3, now = new Date()} = {}) {
       if (!line.includes('"lifecycle.set"')) continue;
       let event;
       try { event = JSON.parse(line); } catch { continue; }  // a line torn by a crash is not a record
-      latest.set(event.logicalSessionId, event);
+      if (!threads.has(event.logicalSessionId)) threads.set(event.logicalSessionId, []);
+      threads.get(event.logicalSessionId).push(event);
     }
   }
-  return latest;
+  return threads;
 }
 
 // Threads whose newest lifecycle record in the recent ledger is still working: runs that never recorded an end.
 export async function interruptedRuns(dataRoot, options) {
-  return [...(await latestLifecycles(dataRoot, options)).values()].filter(event => event.details?.lifecycle === "working").map(event => ({
+  return [...(await lifecycleRecords(dataRoot, options)).values()].map(records => records.at(-1)).filter(event => event.details?.lifecycle === "working").map(event => ({
     channel: event.details.channelId, threadId: event.details.threadId, agent: event.agent,
     sessionKey: event.sourceRef?.sessionKey, runId: event.sourceRef?.runId,
   }));
 }
 
-// Whether a thread's newest lifecycle record is its close: nothing has run in it since.
-export async function threadClosed(dataRoot, channel, threadId, options = {days: 2}) {
-  return (await latestLifecycles(dataRoot, options)).get(`slack:${channel}:${threadId}`)?.details?.lifecycle === "closed";
+// Whether a thread's newest lifecycle record is its close: nothing has run in it since. Asked about a run that is
+// starting (`admitted`), whether the ledger also admitted that run before the close: it is not what reopens the thread.
+export async function threadClosed(dataRoot, channel, threadId, {admitted, days = 2, now} = {}) {
+  const records = (await lifecycleRecords(dataRoot, {days, now})).get(`slack:${channel}:${threadId}`) ?? [];
+  return records.at(-1)?.details?.lifecycle === "closed" && (!admitted || records.some(record => record.sourceRef?.runId === admitted));
 }
 
 // The sessions page is built when this file changes: launchd watches it, so no build runs on a timer.

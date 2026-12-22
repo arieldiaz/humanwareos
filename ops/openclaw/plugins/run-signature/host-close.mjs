@@ -180,8 +180,10 @@ export function registerHostClose(api, {
     record: async turn => {
       const dataRoot = dataRootFor(turn.accountId);
       // The close tool can be answered by another process, so the ledger, not this one's memory, says whether
-      // the owner closed the thread during the run. A closed thread stays closed at that run's end.
-      if (turn.status === "act" && await threadClosed(dataRoot, turn.route.channel, turn.route.threadId)) return;
+      // the owner closed the thread during the run. A closed thread stays closed at that run's end and when that
+      // run reports a start again; a run the ledger had not admitted before the close reopens it.
+      if (turn.status !== "closed" && await threadClosed(dataRoot, turn.route.channel, turn.route.threadId,
+        turn.status === "working" ? {admitted: turn.runId} : undefined)) return;
       await recordRunLifecycle({dataRoot, channel: turn.route.channel, threadId: turn.route.threadId, status: turn.status,
         agent: turn.accountId, sessionKey: turn.sessionKey, runId: turn.runId, recovery: turn.recovery});
       if (turn.status === "closed") return;
