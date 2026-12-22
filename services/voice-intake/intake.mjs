@@ -59,6 +59,19 @@ export function itemType(bytes) {
   return null;
 }
 
+// The one JSON a capture may carry: the iPhone app's Apple Health document, under the context `health`, which capture
+// intake hands to ops/health/apple_health.py. Anything else with that context is judged as any other file.
+export const HEALTH = 'health';
+export const MAX_HEALTH_BYTES = 4 * 1024 * 1024;
+export const HEALTH_SCHEMA = /^humanware\.apple-health\/\d+$/;
+export function healthType(bytes) {
+  if (bytes.length > MAX_HEALTH_BYTES || bytes[0] !== 0x7b) return null;
+  try {
+    const document = JSON.parse(bytes.toString('utf8'));
+    return HEALTH_SCHEMA.test(document?.schema) ? {kind: HEALTH, ext: HEALTH, mediaType: 'application/json'} : null;
+  } catch { return null; }
+}
+
 const invalid = (message) => Object.assign(new Error(message), {status: 400});
 const clean = (value) => String(value ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
 const optional = (value) => clean(value).slice(0, 100) || null;
@@ -123,6 +136,7 @@ export async function normalizeCapture(form, {maxBytes, now = new Date(), guard}
   if (typed != null && typeof typed !== 'string') throw invalid('invalid_note');
   let note = typed?.trim() || null;
   if (note?.length > MAX_TEXT_CHARS) throw invalid('note_too_long');
+  const context = /^[a-z0-9-]{1,32}$/.exec(String(form.get('context') ?? '').trim().toLowerCase())?.[0] ?? null;
   const sent = Object.entries({audio, text, file, url}).filter(([, value]) => value != null).map(([name]) => name);
   const part = sent.length === 1 ? sent[0] : !sent.length && note ? 'note' : null;
   if (!part || (note && (part === 'audio' || part === 'text'))) throw invalid('audio_or_text_required');
@@ -142,7 +156,7 @@ export async function normalizeCapture(form, {maxBytes, now = new Date(), guard}
     kind = 'audio';
   } else if (part === 'file') {
     bytes = await attached(file, 'file');
-    const found = itemType(bytes);
+    const found = (context === HEALTH && healthType(bytes)) || itemType(bytes);
     if (!found) throw Object.assign(new Error('unsupported_file'), {status: 415});
     ({kind, ...type} = found);
     fileName = optional(file.name);
@@ -169,7 +183,6 @@ export async function normalizeCapture(form, {maxBytes, now = new Date(), guard}
   }
   const capturedAt = new Date(captured).toISOString();
   const sha256 = sha(bytes);
-  const context = /^[a-z0-9-]{1,32}$/.exec(String(form.get('context') ?? '').trim().toLowerCase())?.[0] ?? null;
   // Location, client and an ordinary context are excluded from the id: a retried upload may carry a fresher fix and is still the same capture.
   // A mark is included: a photo keeps the time it was taken, so the same photo sent to the journal and then as a meal is two captures.
   const id = sha(JSON.stringify([kind, deviceName, deviceModel, capturedAt, sha256, ...(note ? [sha(note)] : []), ...(marked(context) ? [{mark: context}] : [])])).slice(0, 32);
@@ -348,7 +361,8 @@ export function livMessage(requestPath, row = {}, tool = {}) {
 }
 
 // One row per capture id. States: received -> transcribed -> rooted -> posted ->
-// dispatching -> dispatched, and held(reason) when an outcome is failed or unknown.
+// dispatching -> dispatched, and held(reason) when an outcome is failed or unknown. A health document
+// is never posted or dispatched: received -> imported, or held(health_import_failed).
 export class Store {
   constructor(path) {
     mkdirSync(dirname(path), {recursive: true, mode: 0o700});
@@ -394,10 +408,10 @@ export class Store {
     this.db.prepare(`UPDATE voice_captures SET ${keys.map(k => `${k}=?`).join(', ')}, updated_at=? WHERE id=?`)
       .run(...keys.map(k => fields[k] ?? null), new Date().toISOString(), id);
   }
-  open() { return this.db.prepare(`SELECT * FROM voice_captures WHERE state NOT IN ('dispatched', 'held') ORDER BY rowid`).all(); }
+  open() { return this.db.prepare(`SELECT * FROM voice_captures WHERE state NOT IN ('dispatched', 'imported', 'held') ORDER BY rowid`).all(); }
   health() {
     const count = (state) => this.db.prepare('SELECT count(*) AS n FROM voice_captures WHERE state=?').get(state).n;
-    const open = this.db.prepare(`SELECT count(*) AS n FROM voice_captures WHERE state NOT IN ('dispatched', 'held')`).get().n;
+    const open = this.db.prepare(`SELECT count(*) AS n FROM voice_captures WHERE state NOT IN ('dispatched', 'imported', 'held')`).get().n;
     return {sqlite: this.db.prepare('PRAGMA quick_check').get().quick_check === 'ok', open, held: count('held')};
   }
   close() { this.db.close(); }
@@ -432,9 +446,21 @@ export function ollamaFormatter({url = 'http://127.0.0.1:11434', model, timeoutM
   };
 }
 
+// Hands one stored Apple Health document to the health log's importer: plain code, no model, no agent. Resolves with the
+// importer's one line of counts; rejects with its last line of standard error, which never carries a value from the document.
+const healthDir = () => process.env.HUMANWARE_RUNTIME_ROOT ? join(process.env.HUMANWARE_RUNTIME_ROOT, 'framework/ops/health/') : fileURLToPath(new URL('../../ops/health/', import.meta.url));
+export function healthImporter({python = '/usr/bin/python3', script = `${healthDir()}apple_health.py`, timeZone, dataRoot = process.env.HUMANWARE_DATA_ROOT, timeoutMs = 120_000} = {}) {
+  return async (path) => {
+    try {
+      const {stdout} = await exec(python, [script, ...(timeZone ? ['--tz', timeZone] : []), 'import', path], {timeout: timeoutMs, maxBuffer: 1024 * 1024, env: {...process.env, HUMANWARE_DATA_ROOT: dataRoot}});
+      return JSON.parse(stdout.trim().split('\n').pop());
+    } catch (error) { throw new Error(String(error.stderr || error.message).trim().split('\n').pop()); }
+  };
+}
+
 export class VoiceIntake {
-  constructor({store, config, evidenceRoot, requestsDir, transcribe, summarize, format, guard, slack, gateway, now = () => new Date(), log = (entry) => console.error(JSON.stringify(entry))}) {
-    Object.assign(this, {store, config, evidenceRoot, requestsDir, transcribe, summarize, format, guard, slack, gateway, now, log});
+  constructor({store, config, evidenceRoot, requestsDir, transcribe, summarize, format, guard, importHealth, slack, gateway, now = () => new Date(), log = (entry) => console.error(JSON.stringify(entry))}) {
+    Object.assign(this, {store, config, evidenceRoot, requestsDir, transcribe, summarize, format, guard, importHealth, slack, gateway, now, log});
     this.serial = Promise.resolve();
     this.retitles = new Set();
     this.formats = new Set();
@@ -480,8 +506,25 @@ export class VoiceIntake {
     return connector(row) && this.slack.userToken ? this.slack.asBot() : this.slack;
   }
 
+  // A health document posts no root and starts no turn: it is evidence the importer reads. A failure is retried on the
+  // next pass, and held with a reason after `maxAttempts`, which the service's health check reports like any held capture.
+  async importHealthDocument(row) {
+    const started = Date.now();
+    try {
+      if (!this.importHealth) throw new Error('importer_not_configured');
+      const counts = await this.importHealth(row.evidence_path);
+      this.store.update(row.id, {state: 'imported'});
+      this.log({at: this.now().toISOString(), event: 'health_imported', captureId: row.id, importMs: Date.now() - started, counts});
+    } catch (error) {
+      const attempts = row.attempts + 1;
+      this.log({at: this.now().toISOString(), event: 'health_import_failed', captureId: row.id, attempts, detail: String(error.message).slice(0, 200)});
+      this.store.update(row.id, attempts >= (this.config.maxAttempts ?? 5) ? {attempts, state: 'held', reason: 'health_import_failed'} : {attempts});
+    }
+  }
+
   async advance(id) {
     let row = this.store.get(id);
+    if (row.kind === HEALTH) return this.importHealthDocument(row);
     const hold = (reason) => this.store.update(id, {state: 'held', reason});
     const timing = {};
     const timed = async (name, work) => { const started = Date.now(); try { return await work(); } finally { timing[name] = Date.now() - started; } };

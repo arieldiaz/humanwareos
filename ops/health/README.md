@@ -2,7 +2,7 @@
 
 One append-only record of what happened to the owner's body: meals, sleep, readiness, activity, heart, weight, body measurements, blood pressure, workouts, check-ins, sensations, medication, fasts. `health.py` is the only writer. It validates what protects arithmetic and does every sum; an agent or an importer supplies the events. Standard library only.
 
-The [meal log](../meals/README.md) is the food front end of this log, not a second store. [Importers](IMPORTERS.md) bring in Oura and Withings data through the same writer.
+The [meal log](../meals/README.md) is the food front end of this log, not a second store. [Importers](IMPORTERS.md) bring in Apple Health, Oura and Withings data through the same writer.
 
 ## Commands
 
@@ -46,7 +46,7 @@ An event on standard input:
 
 ## Reading
 
-`day` prints the day's standing entries and what they add up to: food totals, the night's sleep, the weights, and blood-pressure sessions (readings within ten minutes of the one before are one session, averaged). `range` prints that summary for each day, empty days included, for at most a year. `query` filters standing entries. All three read straight from the event files, so they are never stale, need no build step, and apply the privacy rule in one place. The SQLite view is for questions these do not answer.
+`day` prints the day's standing entries and what they add up to: food totals, the night's sleep (a night two sources wrote counts once: the source with the most sleep stands), the weights, and blood-pressure sessions (readings within ten minutes of the one before are one session, averaged). `range` prints that summary for each day, empty days included, for at most a year. `query` filters standing entries. All three read straight from the event files, so they are never stale, need no build step, and apply the privacy rule in one place. The SQLite view is for questions these do not answer.
 
 **Private:** an entry whose `privacy` is `private`, or whose domain is `private`, is left out of `day`, `range`, `query`, the meal commands and the index unless `--include-private` is passed on that command. The index never contains private entries and has no flag to.
 

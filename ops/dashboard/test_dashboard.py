@@ -117,14 +117,35 @@ class Dashboard(unittest.TestCase):
         week = document["weeks"][-1]
         self.assertEqual((week["workouts"], week["sleepAverageSeconds"], week["burnAverageCalories"]), ({"count": 1, "durationSeconds": 1800}, 27000, 2650))
 
-    def test_a_source_is_live_with_data_waiting_once_its_importer_has_run_and_otherwise_not_connected(self):
+    def test_a_source_is_live_with_data_waiting_once_an_importer_has_run_and_otherwise_not_connected(self):
         self.log("food", "meal", "2026-03-04T08:00:00-08:00", {"title": "Eggs", "items": [EGGS]})
         states = lambda: {source["id"]: source["state"] for source in self.build()["sources"]}  # noqa: E731
-        self.assertEqual(states(), {"food": "live", "sleep": "not_connected", "burn": "not_connected", "workout": "empty", "weight": "not_connected"})
+        self.assertEqual(states(), {"food": "live", "sleep": "not_connected", "burn": "not_connected", "workout": "not_connected", "weight": "not_connected"})
         state = self.root / "operations" / "state" / "health"
         state.mkdir(parents=True)
         (state / "oura.json").write_text("{}")
-        self.assertEqual(states()["sleep"], "waiting")
+        self.assertEqual(states(), {"food": "live", "sleep": "waiting", "burn": "waiting", "workout": "not_connected", "weight": "not_connected"})
+        (state / "apple_health.json").write_text("{}")
+        self.assertEqual(states(), {"food": "live", "sleep": "waiting", "burn": "waiting", "workout": "waiting", "weight": "waiting"})
+
+    def test_apple_health_alone_connects_sleep_calories_workouts_and_weight(self):
+        state = self.root / "operations" / "state" / "health"
+        state.mkdir(parents=True)
+        (state / "apple_health.json").write_text("{}")
+        rows = {source["id"]: (source["state"], source["importer"]) for source in self.build()["sources"]}
+        self.assertEqual(rows, {"food": ("empty", None), "sleep": ("waiting", "apple_health"), "burn": ("waiting", "apple_health"),
+                                "workout": ("waiting", "apple_health"), "weight": ("waiting", "apple_health")})
+
+    def test_a_source_is_live_whoever_wrote_its_data_and_names_the_importer_that_did(self):
+        self.log("activity", "daily", "2026-03-04T00:00:00-08:00", {"totalCalories": 2322.6, "activeCalories": 612.3, "steps": 9120, "via": "Apple Health"}, "apple_health")
+        self.log("weight", "weigh_in", "2026-03-04T07:00:00-08:00", {"weightKg": 80.5}, "withings")
+        self.log("workout", "session", "2026-03-04T17:00:00-08:00", {"activity": "running", "durationSeconds": 1800}, "apple_health")
+        self.log("sleep", "period", "2026-03-04T06:30:00-08:00", {"sleepType": "long_sleep", "totalSleepSeconds": 27000}, "hand")
+        rows = {source["id"]: (source["state"], source["importer"]) for source in self.build()["sources"]}
+        self.assertEqual(rows, {"food": ("empty", None), "sleep": ("live", "oura"), "burn": ("live", "apple_health"),
+                                "workout": ("live", "apple_health"), "weight": ("live", "withings")})
+        burn = next(day for day in self.build()["days"] if day["day"] == "2026-03-04")["burn"]
+        self.assertEqual(burn, {"totalCalories": 2322.6, "activeCalories": 612.3, "steps": 9120}, "calories burned has data")
 
     def test_explore_includes_earlier_food_without_capture_details_or_superseded_rows(self):
         event = self.log("food", "meal", "2026-03-01T10:00:00-08:00",

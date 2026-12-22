@@ -428,7 +428,11 @@ def food_day(entries: list[dict], day: str) -> dict:
 
 
 def sleep_night(entries: list[dict], day: str) -> dict | None:
-    rows = [e["payload"] for e in entries if e["domain"] == "sleep" and e["type"] == "period" and e["day"] == day]
+    periods = [e for e in entries if e["domain"] == "sleep" and e["type"] == "period" and e["day"] == day]
+    # One night written by two sources (a ring and Apple Health) is still one night: the source with the most sleep stands.
+    asleep = {s: sum(e["payload"].get("totalSleepSeconds", 0) for e in periods if e["source"] == s) for s in sorted({e["source"] for e in periods})}
+    keep = max(asleep, key=asleep.get) if len(asleep) > 1 else None
+    rows = [e["payload"] for e in periods if keep is None or e["source"] == keep]
     score = next((e["payload"].get("score") for e in entries if e["domain"] == "sleep" and e["type"] == "score" and e["day"] == day), None)
     if not rows and score is None:
         return None
