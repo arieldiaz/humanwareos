@@ -81,7 +81,7 @@ public struct DeviceKey: Codable, Sendable, Equatable {
 /// This device's pairing, as the service recorded it.
 public struct PairedDevice: Codable, Sendable, Equatable {
     public let deviceId: String
-    /// Where paired captures go: `https://<capture host>/device/capture`.
+    /// Where paired captures go, as the pairing named it: `/device/capture` beside the Devices page.
     public let captureURL: URL
     /// The private-domain host the owner confirmed pairing with.
     public let pairedWith: String
