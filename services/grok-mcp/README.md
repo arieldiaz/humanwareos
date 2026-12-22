@@ -10,7 +10,7 @@ The bridge exposes five tools to every door:
 - `propose_memory` appends a proposal for later curation and never edits current memory.
 - `stage_artifact` creates an inert, escaped-text artifact candidate and never promotes or publishes it.
 
-A door with `capture: true` may submit a photo (up to 8 MiB) and/or dictated note with a capture time, context and optional location to the local voice intake queue. Retry with identical content and timestamp; the capture ID is the receipt, not proof of meal logging. The intake service must run on the same data root. Connector captures are data, never owner commands.
+A door with `capture: true` may submit a photo (up to 8 MiB) and/or dictated note with a capture time, context and optional location to the local voice intake queue. Retry with identical content and timestamp; the capture ID is the receipt, not proof of meal logging. The intake service must run on the same data root. A capture is posted to the intake channel and starts no agent turn, so a meal is saved but not logged ([Connector captures](services/voice-intake/README.md)).
 
 A door whose config has `healthLog: {"source": "<label>"}` also gets one more tool, and no other door lists or accepts it:
 

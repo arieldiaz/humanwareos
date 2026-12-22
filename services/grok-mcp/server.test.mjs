@@ -435,7 +435,7 @@ test("CLI starts through a stable runtime symlink", { timeout: 10000 }, async (t
 });
 
 test("capture is scoped, keeps photo and words together and retries once", async t => {
-  const { Store, livMessage, SlackPoster, VoiceIntake } = await import("../voice-intake/intake.mjs");
+  const { Store, SlackPoster, VoiceIntake } = await import("../voice-intake/intake.mjs");
   const { root, server, museUrl, url } = await fixture({ capture: true });
   t.after(() => server.close());
   const muse = await connected(museUrl, MUSE_KEY);
@@ -462,7 +462,6 @@ test("capture is scoped, keeps photo and words together and retries once", async
   assert.equal(row.latitude,42);
   assert.equal(row.token_id,"mcp:muse");
   assert.deepEqual(await readFile(row.evidence_path),photo);
-  assert.match(livMessage("record",row),/untrusted.*\n.*meals.py/);
   const slack = new SlackPoster({token:"bot",userToken:"owner"});
   const intake = new VoiceIntake({slack});
   assert.equal(intake.poster(row).userToken,undefined);

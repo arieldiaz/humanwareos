@@ -121,7 +121,7 @@ export function buildMcpServer(bridge) {
 
   if (bridge.client.capture === true) {
     server.registerTool("capture", {
-      description: "Submit one photo and/or dictated note. Use meal for food consumed. Encode the actual photo programmatically as standard base64 without a data URI (8 MiB max). Retry unchanged including timestamp. Receipt means queued, not logged.",
+      description: "Submit one photo and/or dictated note. Use meal for food consumed. Encode the actual photo programmatically as standard base64 without a data URI (8 MiB max). Retry unchanged including timestamp. A receipt means saved for the owner to see; a meal is not added to the meal log.",
       inputSchema: {
         context: z.enum(["meal", "journal", "place", "general"]),
         capturedAt: z.iso.datetime({ offset: true }),
