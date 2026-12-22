@@ -25,8 +25,8 @@ const source = {
 const profiles = {
   profiles: {native: {runtime: "native", model: "openai/model", reasoning: "low"}},
   agents: {
-    liv: {defaultProfile: "native", allowedProfiles: ["native"]},
-    max: {defaultProfile: "native", allowedProfiles: ["native"]},
+    liv: {defaultProfile: "native"},
+    max: {defaultProfile: "native"},
   },
 };
 const slack = {

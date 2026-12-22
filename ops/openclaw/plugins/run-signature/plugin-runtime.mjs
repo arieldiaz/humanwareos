@@ -12,7 +12,7 @@ import {registerWorkThreadTool} from "./work-thread-tool.mjs";
 import {registerHostClose} from "./host-close.mjs";
 import {registerThreadLead} from "./thread-lead.mjs";
 import {registerThreadMode} from "./thread-mode.mjs";
-import {registerSwitchModelTool} from "./switch-model-tool.mjs";
+import {configuredRuntime, registerSwitchModelTool} from "./switch-model-tool.mjs";
 import {installHumanStatusEventBridge} from "./human-status-events.mjs";
 import {resolveSlackChannel, slackRouteFromSessionKey} from "./slack-route.mjs";
 import {setThreadStatusTool} from "./status-command.mjs";
@@ -22,7 +22,7 @@ export {slackRouteFromSessionKey, resolveSlackRuntimeModule, slackApi};
 
 export {closeThreadTool} from "./host-close.mjs";
 export {setThreadStatusTool} from "./status-command.mjs";
-export {allowedModels, applySessionSelection, resolveRequestedModel, switchModelTool} from "./switch-model-tool.mjs";
+export {applySessionSelection, configuredRuntime, knownModels, resolveRequestedModel, switchModelTool} from "./switch-model-tool.mjs";
 
 export {
   resolveModelTile,
@@ -220,7 +220,7 @@ export function resolveSelectedHarness(config, agentId, session = {}) {
   const selected = session.modelOverride ? `${session.providerOverride ?? session.modelProvider ?? ""}/${session.modelOverride}`
     : session.model && session.modelProvider ? `${session.modelProvider}/${session.model}` : undefined;
   const ref = selected ?? (typeof agent?.model === "string" ? agent.model : agent?.model?.primary ?? config?.agents?.defaults?.model?.primary);
-  return (agent?.models?.[ref] ?? config?.agents?.defaults?.models?.[ref])?.agentRuntime?.id;
+  return ref ? configuredRuntime(config, agent, ref) : undefined;
 }
 
 // The session row is what the gateway actually ran this turn with: it is
