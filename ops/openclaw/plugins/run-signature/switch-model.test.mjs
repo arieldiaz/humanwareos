@@ -1,29 +1,35 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {allowedModels, applySessionSelection, resolveRequestedModel, switchModelTool} from './switch-model-tool.mjs';
+import {configuredRuntime, knownModels, applySessionSelection, resolveRequestedModel, switchModelTool} from './switch-model-tool.mjs';
 
-// The shape render-openclaw-runtime-profiles.mjs produces: every allowed model bound to its harness.
+// The shape render-openclaw-runtime-profiles.mjs produces: the instance's aliased models plus one runtime rule per provider.
 const config = {
   agents: {
     defaults: {
-      models: {'openai/gpt-5.6-sol': {alias: 'sol', agentRuntime: {id: 'codex'}}, 'anthropic/claude-fable-5-1': {alias: 'fable', agentRuntime: {id: 'claude-cli'}}, 'openai/gpt-5.6-luna': {alias: 'luna'}},
-      modelPolicy: {allow: ['openai/gpt-5.6-sol', 'anthropic/claude-fable-5-1']},
+      models: {'openai/gpt-5.6-sol': {alias: 'sol'}, 'anthropic/claude-fable-5-1': {alias: 'fable'}, 'openai/gpt-5.6-luna': {alias: 'luna'}, 'openai/*': {agentRuntime: {id: 'codex'}}, 'anthropic/*': {agentRuntime: {id: 'claude-cli'}}},
+      modelPolicy: {},
     },
-    entries: {liv: {models: {'openai/gpt-5.6-sol': {agentRuntime: {id: 'codex'}}, 'anthropic/claude-fable-5-1': {agentRuntime: {id: 'claude-cli'}}}}},
+    entries: {liv: {}},
   },
 };
 const context = {sessionKey: 'agent:liv:slack:channel:c123:thread:1790050400.000001', agentId: 'liv', senderIsOwner: true, assertInvocationCurrent: () => {}};
 
-test('allowed models come from the agent catalog with their aliases and harnesses', () => {
-  assert.deepEqual(allowedModels(config, 'LIV'), [
+test('known models come from the model table with their aliases and the harness of their provider', () => {
+  assert.deepEqual(knownModels(config, 'LIV'), [
     {ref: 'openai/gpt-5.6-sol', alias: 'sol', harness: 'codex'},
     {ref: 'anthropic/claude-fable-5-1', alias: 'fable', harness: 'claude-cli'},
+    {ref: 'openai/gpt-5.6-luna', alias: 'luna', harness: 'codex'},
   ]);
-  const models = allowedModels(config, 'liv');
+  assert.equal(configuredRuntime(config, undefined, 'anthropic/claude-opus-5'), 'claude-cli', 'a model with no entry follows its provider');
+  assert.equal(configuredRuntime(config, undefined, 'ollama/qwen3'), undefined);
+  const exact = {agents: {defaults: {models: {'anthropic/*': {agentRuntime: {id: 'claude-cli'}}, 'anthropic/claude-haiku-5-5': {agentRuntime: {id: 'openclaw'}}}}}};
+  assert.equal(configuredRuntime(exact, undefined, 'anthropic/claude-haiku-5-5'), 'openclaw', 'an exact entry wins');
+  const models = knownModels(config, 'liv');
   assert.equal(resolveRequestedModel(models, 'Fable').ref, 'anthropic/claude-fable-5-1');
   assert.equal(resolveRequestedModel(models, 'anthropic/claude-fable-5-1').alias, 'fable');
   assert.equal(resolveRequestedModel(models, 'gpt-5.6-sol').alias, 'sol');
-  assert.equal(resolveRequestedModel(models, 'luna'), undefined, 'not in the allow list');
+  assert.equal(resolveRequestedModel(models, 'luna').ref, 'openai/gpt-5.6-luna');
+  assert.equal(resolveRequestedModel(models, 'opus'), undefined, 'not aliased; /model takes the exact reference');
   assert.equal(resolveRequestedModel(models, ''), undefined);
 });
 
@@ -45,7 +51,7 @@ test('unknown models and stale invocations are refused without a write', async (
   assert.equal((await switchModelTool({...context, assertInvocationCurrent: () => { throw new Error('stale'); }}, options).execute('c', {model: 'sol'})).isError, true);
   assert.deepEqual(applied, []);
   assert.equal(switchModelTool({agentId: 'liv'}, options), undefined, 'no session, no tool');
-  assert.equal(switchModelTool(context, {config: {}, apply: options.apply}), undefined, 'no catalog, no tool');
+  assert.equal(switchModelTool(context, {config: {}, apply: options.apply}), undefined, 'no model table, no tool');
 });
 
 test('the session entry gets the override fields and loses the stale runtime model', async () => {

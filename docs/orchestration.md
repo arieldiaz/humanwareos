@@ -8,14 +8,14 @@ Budget: 1,100 words. Over it, consolidate.
 
 ## Ownership
 
-This spec owns who does a piece of work: deterministic code, a worker, or the root agent. [channel-runtime.md](docs/channel-runtime.md) owns execution profiles and the allowlist, [data-plane.md](docs/data-plane.md) owns the session ledger, [permission-model.md](docs/permission-model.md) owns authority, and [reply-shape.md](docs/reply-shape.md) owns what reaches the human. Orchestration grants no permission and selects no identity.
+This spec owns who does a piece of work: deterministic code, a worker, or the root agent. [channel-runtime.md](docs/channel-runtime.md) owns execution profiles, [data-plane.md](docs/data-plane.md) owns the session ledger, [permission-model.md](docs/permission-model.md) owns authority, and [reply-shape.md](docs/reply-shape.md) owns what reaches the human. Orchestration grants no permission and selects no identity.
 
 ## The ladder
 
 Every unit of work goes to the lowest rung that can do it correctly.
 
 1. **Code.** Work that needs no judgment runs as a tested function or scheduled job with no model call: watching a pull request or CI, a scheduled check, ledger import, file housekeeping, a routine status read.
-2. **Worker.** Bounded work that needs judgment but not the conversation runs in a child session on the cheapest allowed profile that can do it.
+2. **Worker.** Bounded work that needs judgment but not the conversation runs in a child session on the cheapest enabled profile that can do it.
 3. **Root.** The root agent keeps only what requires the conversation, the human's trust, or a review of someone else's result.
 
 Work smaller than its own brief stays inline: one read, one lookup, one short edit.
@@ -44,7 +44,7 @@ Depth is one level by default. A worker that needs help returns a delegation req
 
 ## Routing
 
-The root may select any enabled profile in the instance allowlist for a worker; no worker model is fixed per identity. Selection runs in this order:
+The root may select any enabled profile for a worker; no worker model is fixed per identity. Selection runs in this order:
 
 1. **Data scope.** Exclude every profile whose harness or provider is outside the task's privacy tier. An external harness never receives data its profile does not cover, however cheap it is.
 2. **Capability.** Choose the least capable class that can do the task: retrieval and summarization, routine implementation and research, or hard design and review.

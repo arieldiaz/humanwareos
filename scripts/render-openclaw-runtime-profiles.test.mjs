@@ -44,9 +44,8 @@ const catalog = {
     liv: {
       defaultProfile: "cursor",
       escalationProfile: "cursor-deep",
-      allowedProfiles: ["native", "cursor", "cursor-deep"],
     },
-    max: {defaultProfile: "native", escalationProfile: "native-deep", allowedProfiles: ["native", "native-deep", "cursor"]},
+    max: {defaultProfile: "native", escalationProfile: "native-deep"},
   },
   profiles: {
     native: {executionMode: "general", runtime: "native", harness: "openclaw", model: "openai/gpt-5.6-sol", reasoning: "medium", fastMode: true},
@@ -71,10 +70,25 @@ test("renders each agent's selected profile into effective OpenClaw config", () 
   assert.equal(rendered.agents.list[0].model.primary, "openai/old");
   assert.deepEqual(rendered.plugins.entries.acpx.config.agents.cursor.args, ["--trust", "--model", "cursor/grok-medium", "acp"]);
   assert.equal(rendered.bindings[0].type, "route");
-  assert.deepEqual(rendered.agents.list[1].models["openai/gpt-5.6-sol"].agentRuntime, {id: "openclaw"});
-  assert.deepEqual(Object.keys(rendered.agents.defaults.models), ["openai/gpt-5.6-sol"]);
-  assert.deepEqual(rendered.agents.defaults.models["openai/gpt-5.6-sol"], {alias: "sol", agentRuntime: {id: "openclaw"}});
-  assert.deepEqual(rendered.agents.defaults.modelPolicy.allow, ["openai/gpt-5.6-sol"]);
+  assert.equal(rendered.agents.list[1].models, undefined);
+  assert.deepEqual(rendered.agents.defaults.models, {...source.agents.defaults.models, "openai/*": {agentRuntime: {id: "openclaw"}}});
+  assert.deepEqual(rendered.agents.defaults.modelPolicy, {});
+});
+
+test("leaves model selection unrestricted and keeps the instance's aliases", () => {
+  const rendered = applyRuntimeProfiles(source, catalog);
+  assert.equal(rendered.agents.defaults.modelPolicy.allow, undefined);
+  assert.deepEqual(rendered.agents.defaults.models["openai/old"], {alias: "retired"});
+  assert.deepEqual(rendered.agents.defaults.models["local/fallback"], {alias: "local"});
+  assert.deepEqual(Object.keys(rendered.agents.defaults.models).filter((key) => key.endsWith("/*")), ["openai/*"]);
+});
+
+test("a provider maps to one runtime and conflicting enabled profiles fail the build", () => {
+  const conflicting = structuredClone(catalog);
+  conflicting.profiles.codex = {executionMode: "workspace", runtime: "app-server", harness: "codex", backend: "codex", model: "openai/gpt-6-astra"};
+  assert.throws(() => applyRuntimeProfiles(source, conflicting), /provider openai maps to conflicting runtimes openclaw \(native\) and codex \(codex\)/);
+  conflicting.profiles.codex.enabled = false;
+  assert.deepEqual(applyRuntimeProfiles(source, conflicting).agents.defaults.models["openai/*"], {agentRuntime: {id: "openclaw"}});
 });
 
 test("keeps the reference instance's orchestrating roots and default worker", () => {
@@ -85,24 +99,24 @@ test("keeps the reference instance's orchestrating roots and default worker", ()
   assert.equal(narrowing.profiles, undefined);
   assert.equal(template.defaultProfile, "codex-medium");
   assert.equal(template.profiles["native-low"].enabled, false);
-  assert.equal(template.agents.liv.allowedProfiles, undefined);
-  assert.deepEqual(template.allowedProfiles, ["codex-low", "codex-medium", "codex-high", "codex-astra-high", "claude-sonnet-high", "claude-fable-high"]);
+  assert.equal(template.allowedProfiles, undefined);
   const [liv, max] = rendered.agents.list;
   assert.deepEqual(liv.runtime, {type: "embedded"});
   assert.equal(liv.model.primary, "anthropic/claude-fable-5-2");
   assert.equal(liv.thinkingDefault, "high");
-  assert.deepEqual(liv.models["anthropic/claude-fable-5-2"].agentRuntime, {id: "claude-cli"});
   assert.deepEqual(liv.subagents, {model: "openai/gpt-5.6-sol", thinking: "medium"});
   assert.deepEqual(max.runtime, {type: "embedded"});
   assert.equal(max.model.primary, "openai/gpt-6-astra");
   assert.equal(max.thinkingDefault, "high");
-  assert.deepEqual(max.models["openai/gpt-6-astra"].agentRuntime, {id: "codex"});
   assert.deepEqual(max.subagents, {model: "openai/gpt-5.6-sol", thinking: "medium"});
   assert.deepEqual(rendered.agents.defaults.model, {primary: "openai/gpt-5.6-sol"});
-  assert.deepEqual(liv.models["openai/gpt-5.6-sol"].agentRuntime, {id: "codex"});
+  assert.equal(liv.models, undefined);
+  assert.deepEqual(rendered.agents.defaults.modelPolicy, {});
+  assert.equal(rendered.agents.defaults.models["anthropic/*"].agentRuntime.id, "claude-cli");
+  assert.equal(rendered.agents.defaults.models["openai/*"].agentRuntime.id, "codex");
 });
 
-test("renders the worker profile over existing sub-agent settings and checks the allowlist", () => {
+test("renders the worker profile over existing sub-agent settings", () => {
   const policy = structuredClone(catalog);
   policy.agents.max.workerProfile = "native-deep";
   const withSubagents = structuredClone(source);
@@ -111,71 +125,28 @@ test("renders the worker profile over existing sub-agent settings and checks the
   assert.deepEqual(rendered.agents.list[1].subagents, {delegationMode: "prefer", model: "openai/gpt-5.6-sol", thinking: "high"});
   assert.equal(rendered.agents.list[0].subagents, undefined);
 
-  policy.agents.max.workerProfile = "cursor-deep";
-  assert.throws(() => applyRuntimeProfiles(source, policy), /agent max cannot delegate to profile cursor-deep/);
-  policy.agents.max.workerProfile = "native-deep";
   delete policy.agents.max.escalationProfile;
   policy.profiles["native-deep"].enabled = false;
   assert.throws(() => applyRuntimeProfiles(source, policy), /agent max cannot delegate to disabled profile native-deep/);
 });
 
-test("agents without their own allowlist inherit the shared one", () => {
-  const policy = structuredClone(catalog);
-  policy.allowedProfiles = ["native", "native-deep"];
-  delete policy.agents.max.allowedProfiles;
-  const rendered = applyRuntimeProfiles(source, policy);
-  assert.deepEqual(Object.keys(rendered.agents.list[1].models), ["openai/gpt-5.6-sol"]);
-  delete policy.allowedProfiles;
-  assert.throws(() => applyRuntimeProfiles(source, policy), /agent max has no allowed profiles/);
-});
-
-test("renders every enabled framework catalog profile", () => {
-  const allowedProfiles = Object.keys(frameworkCatalog.profiles);
+test("renders one runtime per provider from the framework catalog", () => {
   const policy = mergeProfilePolicy(frameworkCatalog, {
     schemaVersion: 2,
     defaultProfile: "codex-low",
     agents: {
-      liv: {defaultProfile: "codex-low", escalationProfile: "codex-high", allowedProfiles},
-      max: {defaultProfile: "codex-low", escalationProfile: "codex-high", allowedProfiles},
+      liv: {defaultProfile: "claude-fable-high", workerProfile: "claude-sonnet-high"},
+      max: {defaultProfile: "codex-astra-high", workerProfile: "codex-medium"},
     },
   });
   const rendered = applyRuntimeProfiles(source, policy);
-  const enabledModels = new Set(allowedProfiles.filter((id) => frameworkCatalog.profiles[id].enabled !== false).map((id) => frameworkCatalog.profiles[id].model));
-  assert.deepEqual(Object.keys(rendered.agents.defaults.models).sort(), [...enabledModels].sort());
-  assert.equal(rendered.agents.defaults.models["anthropic/claude-fable-5-2"].agentRuntime.id, "claude-cli");
-  assert.equal(rendered.agents.defaults.models["openai/gpt-6-astra"].agentRuntime.id, "codex");
-  assert.equal(rendered.agents.defaults.models["xai/grok-4.7"].agentRuntime.id, "openclaw");
-});
-
-test("exposes Grok on the native OpenClaw runtime without moving any selected profile", () => {
+  const rules = Object.fromEntries(Object.entries(rendered.agents.defaults.models).filter(([key]) => key.endsWith("/*")).map(([key, value]) => [key, value.agentRuntime.id]));
+  assert.deepEqual(rules, {"anthropic/*": "claude-cli", "openai/*": "codex", "xai/*": "openclaw"});
   assert.deepEqual(
     ["grok-low", "grok-high"].map((id) => [frameworkCatalog.profiles[id].runtime, frameworkCatalog.profiles[id].harness, frameworkCatalog.profiles[id].model, frameworkCatalog.profiles[id].dataScope]),
     [["native", "openclaw", "xai/grok-4.7", "tier-2"], ["native", "openclaw", "xai/grok-4.7", "tier-2"]],
   );
-  const instance = {
-    schemaVersion: 2,
-    defaultProfile: "codex-medium",
-    agents: {
-      liv: {defaultProfile: "claude-fable-high", workerProfile: "claude-sonnet-high"},
-      max: {defaultProfile: "codex-astra-high", workerProfile: "codex-medium"},
-    },
-  };
-  const base = ["codex-medium", "codex-astra-high", "claude-fable-high", "claude-sonnet-high"];
-  const without = applyRuntimeProfiles(source, mergeProfilePolicy(frameworkCatalog, {...instance, allowedProfiles: base}));
-  const withGrok = applyRuntimeProfiles(source, mergeProfilePolicy(frameworkCatalog, {...instance, allowedProfiles: [...base, "grok-low", "grok-high"]}));
-  assert.deepEqual(withGrok.agents.defaults.models["xai/grok-4.7"], {agentRuntime: {id: "openclaw"}});
-  assert.ok(withGrok.agents.defaults.modelPolicy.allow.includes("xai/grok-4.7"));
-  for (const index of [0, 1]) {
-    assert.deepEqual(withGrok.agents.list[index].models["xai/grok-4.7"], {agentRuntime: {id: "openclaw"}});
-    const {models: withModels, ...withRest} = withGrok.agents.list[index];
-    const {models: withoutModels, ...withoutRest} = without.agents.list[index];
-    assert.deepEqual(withRest, withoutRest);
-    assert.deepEqual(Object.keys(withModels).filter((model) => model !== "xai/grok-4.7"), Object.keys(withoutModels));
-  }
-  assert.deepEqual(withGrok.agents.defaults.model, without.agents.defaults.model);
-  const asDefault = mergeProfilePolicy(frameworkCatalog, {...instance, allowedProfiles: [...base, "grok-high"], agents: {...instance.agents, max: {...instance.agents.max, defaultProfile: "grok-high"}}});
-  assert.equal(applyRuntimeProfiles(source, asDefault).agents.list[1].model.primary, "xai/grok-4.7");
-  assert.throws(() => applyRuntimeProfiles(source, mergeProfilePolicy(frameworkCatalog, {...instance, allowedProfiles: base, agents: {...instance.agents, max: {...instance.agents.max, defaultProfile: "grok-high"}}})), /agent max cannot select profile grok-high/);
+  assert.equal(rendered.agents.list[0].model.primary, "anthropic/claude-fable-5-2");
 });
 
 test("instance profile overrides win over the framework catalog field by field", () => {
@@ -183,8 +154,8 @@ test("instance profile overrides win over the framework catalog field by field",
     schemaVersion: 2,
     defaultProfile: "codex-low",
     agents: {
-      liv: {defaultProfile: "codex-low", allowedProfiles: ["codex-low", "local-only"]},
-      max: {defaultProfile: "local-only", allowedProfiles: ["codex-low", "local-only"]},
+      liv: {defaultProfile: "codex-low"},
+      max: {defaultProfile: "local-only"},
     },
     profiles: {
       "codex-low": {model: "openai/gpt-5.6-terra", enabled: true},
@@ -201,20 +172,20 @@ test("instance profile overrides win over the framework catalog field by field",
   assert.equal(rendered.agents.list[1].fastModeDefault, false);
 });
 
-test("rejects an allowed profile that neither the catalog nor the instance defines", () => {
+test("rejects a selected profile that neither the catalog nor the instance defines", () => {
   const policy = mergeProfilePolicy(frameworkCatalog, {
     schemaVersion: 2,
     defaultProfile: "codex-low",
     agents: {
-      liv: {defaultProfile: "codex-low", allowedProfiles: ["codex-low", "codex-mystery"]},
-      max: {defaultProfile: "codex-low", allowedProfiles: ["codex-low"]},
+      liv: {defaultProfile: "codex-mystery"},
+      max: {defaultProfile: "codex-low"},
     },
   });
   assert.throws(() => applyRuntimeProfiles(source, policy), /profile codex-mystery must be an object/);
   assert.throws(() => mergeProfilePolicy({schemaVersion: 2, profiles: {}}, {agents: {}}), /schemaVersion 1/);
 });
 
-test("exposes every allowed CLI profile through OpenClaw model visibility", () => {
+test("renders a CLI profile's provider rule", () => {
   const cliCatalog = structuredClone(catalog);
   cliCatalog.profiles.cursor = {
     executionMode: "general",
@@ -232,36 +203,14 @@ test("exposes every allowed CLI profile through OpenClaw model visibility", () =
   };
 
   const rendered = applyRuntimeProfiles(source, cliCatalog);
-  assert.deepEqual(Object.keys(rendered.agents.defaults.models).sort(), [
-    "cursor-agent/grok-4.7-high-fast",
-    "cursor-agent/grok-4.7-low-fast",
-    "openai/gpt-5.6-sol",
-  ]);
-  assert.deepEqual(rendered.agents.defaults.modelPolicy.allow.sort(), [
-    "cursor-agent/grok-4.7-high-fast",
-    "cursor-agent/grok-4.7-low-fast",
-    "openai/gpt-5.6-sol",
-  ]);
-  assert.deepEqual(rendered.agents.defaults.models["cursor-agent/grok-4.7-high-fast"].agentRuntime, {id: "cursor-agent"});
-  assert.equal(rendered.agents.defaults.models["local/fallback"], undefined);
-});
-
-test("rejects a profile outside the agent allowlist", () => {
-  const invalid = structuredClone(catalog);
-  invalid.agents.liv.allowedProfiles = ["native"];
-  assert.throws(() => applyRuntimeProfiles(source, invalid), /cannot select profile cursor/);
+  assert.deepEqual(rendered.agents.defaults.models["cursor-agent/*"], {agentRuntime: {id: "cursor-agent"}});
+  assert.equal(rendered.agents.defaults.models["openai/*"].agentRuntime.id, "openclaw");
 });
 
 test("rejects a disabled selected profile", () => {
   const invalid = structuredClone(catalog);
   invalid.profiles.cursor.enabled = false;
   assert.throws(() => applyRuntimeProfiles(source, invalid), /cannot select disabled profile cursor/);
-});
-
-test("rejects an escalation profile outside the agent allowlist", () => {
-  const invalid = structuredClone(catalog);
-  invalid.agents.liv.allowedProfiles = ["native", "cursor"];
-  assert.throws(() => applyRuntimeProfiles(source, invalid), /cannot escalate to profile cursor-deep/);
 });
 
 test("rejects wildcard ACP bindings", () => {
@@ -280,12 +229,13 @@ test("runs through an immutable-runtime symlink path", () => {
     const outputPath = join(directory, "rendered.json");
     symlinkSync(script, linkedScript);
     writeFileSync(sourcePath, JSON.stringify(source));
-    writeFileSync(profilesPath, JSON.stringify(catalog));
+    writeFileSync(profilesPath, JSON.stringify({schemaVersion: 2, defaultProfile: "codex-low", agents: {liv: {defaultProfile: "claude-fable-high"}, max: {defaultProfile: "codex-low"}}}));
 
     const result = spawnSync(process.execPath, [linkedScript, sourcePath, profilesPath, outputPath, directory], {encoding: "utf8"});
     assert.equal(result.status, 0, result.stderr);
     const rendered = JSON.parse(readFileSync(outputPath, "utf8"));
-    assert.equal(rendered.agents.list[0].runtime.type, "acp");
+    assert.equal(rendered.agents.list[0].runtime.type, "embedded");
+    assert.equal(rendered.agents.defaults.models["anthropic/*"].agentRuntime.id, "claude-cli");
     assert.equal(rendered.runtimePath, `${realpathSync(directory)}/config`);
   } finally {
     rmSync(directory, {recursive: true, force: true});
@@ -307,7 +257,7 @@ test("canonical keyed agents preserve the selected profiles and all agent policy
   assert.equal(rendered.agents.entries.max.fastModeDefault, true);
   assert.equal(rendered.agents.entries.max.subagents.model, "openai/gpt-5.6-sol");
   assert.deepEqual(rendered.agents.entries.liv.tools, {deny: ["browser"]});
-  assert.deepEqual(rendered.agents.entries.max.models["openai/gpt-6-astra"].agentRuntime, {id: "codex"});
+  assert.equal(rendered.agents.entries.max.models, undefined);
   assert.deepEqual(canonical, original);
 });
 
