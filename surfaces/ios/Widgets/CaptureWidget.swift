@@ -24,7 +24,8 @@ struct CaptureWidget: Widget {
     }
 }
 
-private struct CaptureTimeline: TimelineProvider {
+/// Shared with the Lock Screen widgets, which change as little.
+struct CaptureTimeline: TimelineProvider {
     struct Entry: TimelineEntry { let date: Date }
 
     func placeholder(in context: Context) -> Entry { Entry(date: .now) }
