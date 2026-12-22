@@ -389,16 +389,18 @@ export async function writeManagedBotStatus(root, channelId, threadTs, status, b
 
 // A thread's mode (⚡ execution, 🧠 brainstorm) is a bot-owned default beside a human's choice and never part of status.
 // The bot holds only ⚡; a human's mode reaction wins, so the bot removes its own reaction that differs from it and
-// never touches the human's. With no human mode the bot's ⚡ is the default again.
+// never touches the human's. With no human mode the bot's ⚡ is the default again. A closed root holds no bot mode:
+// `status` is the one being projected, else the root's own (the human's, then the bots').
 const MODE_REACTIONS = ["zap", "brain"];
-export async function writeManagedBotMode(root, channelId, threadTs, bots, humanActorIds = HUMAN_STATUS_ACTORS, preferredName = null, callSlackWrite = slackWrite) {
+export async function writeManagedBotMode(root, channelId, threadTs, bots, humanActorIds = HUMAN_STATUS_ACTORS, preferredName = null, callSlackWrite = slackWrite, status) {
+  const closed = (status ?? statusFromRoot(root, humanActorIds) ?? statusFromRoot(root, new Set(bots.map((bot) => bot.userId)))) === STATUS_BY_REACTION.white_check_mark;
   const holders = (name) => (root.reactions ?? []).filter((reaction) => reaction.name === name).flatMap((reaction) => reaction.users ?? []);
   const human = new Set(MODE_REACTIONS.filter((name) => holders(name).some((userId) => humanActorIds.has(userId))));
   const held = bots.flatMap((bot) => MODE_REACTIONS.filter((name) => holders(name).includes(bot.userId)).map((name) => ({bot, name})));
   for (const {bot, name} of held) {
-    if (human.size ? !human.has(name) : name !== "zap") await callSlackWrite(bot.token, "reactions.remove", {channel: channelId, timestamp: threadTs, name});
+    if (closed || (human.size ? !human.has(name) : name !== "zap")) await callSlackWrite(bot.token, "reactions.remove", {channel: channelId, timestamp: threadTs, name});
   }
-  if (human.size || held.some(({name}) => name === "zap")) return;
+  if (closed || human.size || held.some(({name}) => name === "zap")) return;
   const selected = held[0]?.bot ?? bots.find(({name}) => name === preferredName) ?? bots[0];
   if (selected) await callSlackWrite(selected.token, "reactions.add", {channel: channelId, timestamp: threadTs, name: "zap"});
 }
@@ -857,8 +859,8 @@ async function main() {
         }
         const managedStatusBot = await writeManagedBotStatus(item.root, item.channelId, item.root.ts, command.status, statusBots, command.requestedBy);
         if (command.status) {
-          // The default mode rides along with a projected status; its failure never fails the status.
-          await writeManagedBotMode(item.root, item.channelId, item.root.ts, statusBots, HUMAN_STATUS_ACTORS, command.requestedBy).catch((error) => {
+          // The default mode rides along with a projected status and leaves at closed; its failure never fails the status.
+          await writeManagedBotMode(item.root, item.channelId, item.root.ts, statusBots, HUMAN_STATUS_ACTORS, command.requestedBy, undefined, command.status).catch((error) => {
             process.stderr.write(`${JSON.stringify({event: "slack_notion_mode_failed", threadKey, error: error.message})}\n`);
           });
         }
@@ -902,6 +904,10 @@ async function main() {
         state.migrationOwners[pending.threadKey] = "human";
         if (MIGRATION_WRITEBACK) {
           await writeManagedBotStatus(item.root, item.channelId, item.root.ts, null, statusBots);
+          // The human's status decides the bot's mode too: gone at closed, back when the root reopens.
+          await writeManagedBotMode(item.root, item.channelId, item.root.ts, statusBots, HUMAN_STATUS_ACTORS, null, undefined, humanClaimedStatus(item.root) ?? "").catch((error) => {
+            process.stderr.write(`${JSON.stringify({event: "slack_notion_mode_failed", threadKey: pending.threadKey, error: error.message})}\n`);
+          });
         }
         const statuses = statusesFromRoot(item.root);
         if (statuses.length > 1) {
