@@ -1,5 +1,5 @@
-/* The private dashboard. The home is one chart of the week with the macros in grams under it and the four
-   primary actions; the day page is a waterfall. Main data is blue (protein), orange (carbs) and green
+/* The private dashboard. The home is one chart of the week with the macros in grams under it; Actions and
+   Settings are its two other app pages, and the three share a bottom menu; the day page is a waterfall. Main data is blue (protein), orange (carbs) and green
    (fat); red is kept for callouts: the target line. Meaning never rests on hue alone: segments are
    separated by a hairline and each row under a chart names its macro beside its swatch. */
 :root {
@@ -13,18 +13,24 @@
   :root { --d-protein: #6aafe8; --d-carbs: #ffa15c; --d-fat: #2fa866; --d-alcohol: #9aa5b3; --d-target: #ff6259; --d-warn: #e0a758; }
 }
 
-/* The home has no site header or page title: the week is its heading. The footer stays. */
-body.d-home { padding-top: 14px !important; }
-body.d-home > .os-shell-header, body.d-home > .os-title-row { display: none !important; }
-.d-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 4px; }
-.d-head h1 { font: 700 20px/1.2 var(--os-font); letter-spacing: -.01em; margin: 0; }
+/* An app page has no site header or page title: its own heading is enough. The footer stays, above the menu. */
+body.d-app { padding-top: 14px !important; padding-bottom: calc(72px + env(safe-area-inset-bottom)) !important; }
+body.d-app > .os-shell-header, body.d-app > .os-title-row { display: none !important; }
+.d-head { display: flex; align-items: center; gap: 16px; margin-bottom: 4px; }
+.d-head h1 { font: 700 20px/1.2 var(--os-font); letter-spacing: -.01em; margin: 0 auto 0 0; }
+.d-gear { display: grid; place-items: center; width: 32px; height: 32px; margin: -4px -6px -4px 0; color: var(--muted); border-radius: 8px; }
+.d-gear:focus-visible, .d-tabs a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.d-gear svg, .d-tabs svg, .d-actions svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.d-gear svg { width: 21px; height: 21px; }
+/* The home says when its data was built only when that is a problem; the time itself is in Settings. */
+body.d-home .d-status:not([data-state="stale"]):not([data-state="unavailable"]) { display: none; }
 
 .d-status { font: 500 13px/1.3 var(--os-font); color: var(--muted); white-space: nowrap; }
 .d-status[data-state="stale"], .d-status[data-state="unavailable"] { color: var(--d-warn); font-weight: 650; }
 .d-status[data-state="stale"]::before, .d-status[data-state="unavailable"]::before { content: "! "; }
 
 .d-root { font: 15px/1.4 var(--os-font); color: var(--ink); padding-bottom: 12px; max-width: 860px; }
-body.d-home .d-head, body.d-home .d-actions { max-width: 860px; }
+body.d-app .d-head { max-width: 860px; }
 .d-empty { color: var(--muted); font-style: italic; margin: 0; }
 .d-note { color: var(--muted); font-size: 12.5px; margin: 10px 0 0; }
 
@@ -79,15 +85,27 @@ body.d-home .d-head, body.d-home .d-actions { max-width: 860px; }
 .d-more { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
 .d-more a, .d-day a { color: var(--accent); text-decoration: none; font-weight: 600; }
 
-/* The four primary actions, under the thumb. */
-.d-actions { position: sticky; bottom: 0; z-index: 3; margin-top: 12px; padding: 8px 0 10px; background: var(--bg); border-top: 1px solid var(--line); }
-.d-actions p { min-height: 0; margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
-.d-actions p:empty { display: none; }
-.d-actions div { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; max-width: 520px; }
-.d-actions button { display: grid; place-items: center; gap: 4px; height: 64px; padding: 8px 0 6px; border: 0; border-radius: 14px; background: var(--panel-2); color: var(--ink); font: 600 12px/1 var(--os-font); cursor: pointer; }
-.d-actions button:first-child { background: var(--ink); color: var(--bg); }
+/* The Actions page: Voice across the top, the other captures two to a row. */
+.d-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 520px; margin-top: 14px; }
+.d-actions button { display: grid; place-items: center; align-content: center; gap: 6px; height: 84px; border: 0; border-radius: 14px; background: var(--panel-2); color: var(--ink); font: 600 13px/1 var(--os-font); cursor: pointer; }
+.d-actions button:first-child { grid-column: 1 / -1; background: var(--ink); color: var(--bg); }
 .d-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.d-actions svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.d-note:empty { display: none; }
+
+/* Settings: one row for each source of the numbers. */
+.d-section { font: 700 13px/1.3 var(--os-font); color: var(--muted); margin: 18px 0 6px; }
+.d-sources { width: 100%; max-width: 620px; border-collapse: collapse; font-size: 14px; }
+.d-sources th, .d-sources td { padding: 9px 12px 9px 0; text-align: left; border-top: 1px solid var(--line); vertical-align: baseline; }
+.d-sources thead th { border-top: 0; padding-top: 0; font-size: 12px; font-weight: 400; color: var(--muted); }
+.d-sources tbody th { font-weight: 600; }
+.d-sources td { color: var(--muted); font-variant-numeric: tabular-nums; }
+.d-sources tr[data-state="live"] td:first-of-type { color: var(--ink); }
+.d-root .d-note .d-status { white-space: normal; }
+
+/* The bottom menu, the same three as the Helm app. */
+.d-tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; justify-content: center; padding-bottom: env(safe-area-inset-bottom); background: var(--bg); border-top: 1px solid var(--line); }
+.d-tabs a { display: grid; place-items: center; gap: 3px; flex: 0 1 132px; padding: 8px 0 7px; color: var(--muted); text-decoration: none; font: 600 11px/1 var(--os-font); }
+.d-tabs a[aria-current="page"] { color: var(--accent); }
 
 @media (max-width: 520px) {
   :root { --d-gutter: 70px; }
@@ -96,5 +114,5 @@ body.d-home .d-head, body.d-home .d-actions { max-width: 860px; }
   .d-stack i span { font-size: 10.5px; letter-spacing: -.02em; }
   .d-x { font-size: 11px; }
   .d-rows { font-size: 12px; }
-  .d-actions div { max-width: none; }
+  .d-actions { max-width: none; }
 }

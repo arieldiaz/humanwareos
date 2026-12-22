@@ -46,6 +46,24 @@ export function segments(energy, label = () => null) {
   return MACROS.map(([key]) => (energy?.[key] ? el('i', {class: `d-m-${key}`, style: `flex-grow:${energy[key]}`}, label(key)) : null));
 }
 
+// The bottom menu of the dashboard's app pages, the same three as the Helm app: Home, Helm (the private
+// domain's own home) and Actions. `current` names the page it is on, or null for a page that is none of them.
+const TABS = [
+  ['home', 'Home', '/dashboard/', '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>'],
+  ['helm', 'Helm', '/', '<path d="M12 3v14M12 4c4 3 6 7 6.5 11H12M10.5 7C8.5 9.5 7 12 6.5 15h4M3.5 18h17l-2 3h-13z"/>'],
+  ['actions', 'Actions', '/dashboard/actions/', '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>'],
+];
+
+export function mountTabs(current) {
+  const nav = el('nav', {class: 'd-tabs', 'aria-label': 'Sections'}, TABS.map(([id, label, href, icon]) => {
+    const link = el('a', {href, 'aria-current': id === current ? 'page' : null});
+    link.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>`;
+    link.append(label);
+    return link;
+  }));
+  document.body.append(nav);
+}
+
 // Loads the data now, every minute, and when the page comes back into view; calls `render(data)` on each
 // good load, and keeps the status line honest: current, stale, or unavailable.
 export function startFeed(root, status, render) {

@@ -1,9 +1,9 @@
-// The dashboard's home: the week's number, one chart, the macros in grams under it, and the four
-// primary actions. The chart's axis is calories, fixed at 2,000 until a day or its burn goes higher: each
+// The dashboard's home: the week's number, one chart, and the macros in grams under it. Captures are on
+// the Actions page and the sources' status in Settings. The chart's axis is calories, fixed at 2,000 until a day or its burn goes higher: each
 // day is the calories as logged, stacked by macro with protein at the bottom and the day's protein in
 // grams written on that segment. A thin red line is the protein target (its grams at 4 kcal each),
 // and a dotted dark line what a day burned, so the gap above a bar is the deficit.
-import {MACROS, el, whole, signed, monthDay, pct, gridlines, segments, startFeed} from '/dashboard/shared.js';
+import {MACROS, el, whole, signed, monthDay, pct, gridlines, segments, startFeed, mountTabs} from '/dashboard/shared.js';
 
 const AXIS_TOP = 2000;
 const root = document.getElementById('dashboard');
@@ -63,10 +63,5 @@ function render(next) {
     el('p', {class: 'd-more'}, el('a', {href: '/dashboard/day/'}, 'Meal by meal'), ' · ', el('a', {href: '/dashboard/explore/'}, 'Explore')));
 }
 
-// The four primary actions. This page cannot capture yet, and says so instead of doing nothing.
-const said = document.getElementById('action-note');
-document.querySelectorAll('.d-actions button').forEach((button) => button.addEventListener('click', () => {
-  said.textContent = `${button.dataset.action} from this page is not connected yet. Use the Helm app.`;
-}));
-
 startFeed(root, document.getElementById('status'), render);
+mountTabs('home');

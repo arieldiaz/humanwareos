@@ -52,11 +52,14 @@ import Testing
         #expect(monday.proteinTargetGrams == nil && monday.proteinTargetCalories == nil)
     }
 
-    @Test func saysWhyThereIsNoBurnLineAndNothingOnceThereIsOne() throws {
-        let snapshot = try DashboardSnapshot.decode(Data(Self.feed.utf8))
-        #expect(snapshot.burnState == "not_connected" && snapshot.burnImporter == "oura")
-        let live = Self.feed.replacingOccurrences(of: #""state":"not_connected""#, with: #""state":"live""#)
-        #expect(try DashboardSnapshot.decode(Data(live.utf8)).burnState == nil)
+    @Test func readsEachSourceWithItsStateItsImporterAndItsLastData() throws {
+        let sources = try DashboardSnapshot.decode(Data(Self.feed.utf8)).sources
+        #expect(sources.map(\.id) == ["food", "burn"])
+        #expect(sources[0].label == "Meals" && sources[0].state == "live" && sources[0].importer == nil)
+        #expect(sources[0].lastAt == Date(timeIntervalSince1970: 1_772_640_000))
+        #expect(sources[1].state == "not_connected" && sources[1].importer == "oura" && sources[1].lastAt == nil)
+        let bare = Self.feed.replacingOccurrences(of: #""label":"Calories burned","#, with: "")
+        #expect(try DashboardSnapshot.decode(Data(bare.utf8)).sources[1].label == "Burn")
     }
 
     @Test func readsWhenTheFeedWasBuilt() throws {
