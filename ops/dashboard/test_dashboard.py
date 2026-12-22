@@ -52,6 +52,8 @@ class Dashboard(unittest.TestCase):
                                          "energy": {"proteinG": 210, "carbsG": 20, "fatG": 135}})
         self.assertEqual([(m["at"], m["title"], m["totals"]["proteinG"]) for m in document["meals"]],
                          [("2026-03-04T08:00-08:00", "Eggs", 12.5), ("2026-03-04T12:15-08:00", "Shake", 40)])
+        self.assertEqual([m["energy"] for m in document["meals"]],
+                         [{"proteinG": 50, "carbsG": 4, "fatG": 117}, {"proteinG": 160, "carbsG": 16, "fatG": 18}])
         self.assertEqual([(p["at"][11:16], p["proteinG"], p["kcal"]) for p in document["timeline"]], [("08:00", 12.5, 180), ("12:15", 52.5, 380)])
 
     def test_energy_by_macro_uses_four_four_nine_and_counts_alcohol_only_when_there_is_some(self):
