@@ -1,28 +1,30 @@
-/* The private dashboard as a home screen: the day, one chart of the week, the four primary actions.
-   Main data is blue (protein), orange (carbs) and green (fat). Red is kept for callouts: the target line.
-   Three palettes are offered while one is chosen. Meaning never rests on hue alone: segments are separated
-   by a hairline, each row under a chart names its macro beside its swatch, and each line carries its label. */
+/* The private dashboard. The home is one chart of the week with the macros in grams under it and the four
+   primary actions; the day page is a waterfall. Main data is blue (protein), orange (carbs) and green
+   (fat); red is kept for callouts: the target line. Meaning never rests on hue alone: segments are
+   separated by a hairline and each row under a chart names its macro beside its swatch. */
 :root {
+  --d-protein: #287cc7; --d-carbs: #f08a3c; --d-fat: #1e8449;
   --d-alcohol: #7c8794;
   --d-target: #d92d20;
   --d-warn: #9a5b00;
   --d-gutter: 76px;
 }
-:root, :root[data-palette="helm"] { --d-protein: #287cc7; --d-carbs: #f08a3c; --d-fat: #1e8449; }
-:root[data-palette="bright"] { --d-protein: #1d6bf3; --d-carbs: #ff8a1f; --d-fat: #0b8f45; }
-:root[data-palette="deep"] { --d-protein: #1f4e9e; --d-carbs: #f47a2a; --d-fat: #176b3c; }
 @media (prefers-color-scheme: dark) {
-  :root { --d-alcohol: #9aa5b3; --d-target: #ff6259; --d-warn: #e0a758; }
-  :root, :root[data-palette="helm"] { --d-protein: #6aafe8; --d-carbs: #ffa15c; --d-fat: #2fa866; }
-  :root[data-palette="bright"] { --d-protein: #5b9bff; --d-carbs: #ffa347; --d-fat: #22b36b; }
-  :root[data-palette="deep"] { --d-protein: #7fa6e8; --d-carbs: #ff9a5a; --d-fat: #2e9e63; }
+  :root { --d-protein: #6aafe8; --d-carbs: #ffa15c; --d-fat: #2fa866; --d-alcohol: #9aa5b3; --d-target: #ff6259; --d-warn: #e0a758; }
 }
+
+/* The home has no site header or page title: the week is its heading. The footer stays. */
+body.d-home { padding-top: 14px !important; }
+body.d-home > .os-shell-header, body.d-home > .os-title-row { display: none !important; }
+.d-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 4px; }
+.d-head h1 { font: 700 20px/1.2 var(--os-font); letter-spacing: -.01em; margin: 0; }
 
 .d-status { font: 500 13px/1.3 var(--os-font); color: var(--muted); white-space: nowrap; }
 .d-status[data-state="stale"], .d-status[data-state="unavailable"] { color: var(--d-warn); font-weight: 650; }
 .d-status[data-state="stale"]::before, .d-status[data-state="unavailable"]::before { content: "! "; }
 
-.d-root { font: 15px/1.4 var(--os-font); color: var(--ink); padding-bottom: 20px; max-width: 860px; }
+.d-root { font: 15px/1.4 var(--os-font); color: var(--ink); padding-bottom: 12px; max-width: 860px; }
+body.d-home .d-head, body.d-home .d-actions { max-width: 860px; }
 .d-empty { color: var(--muted); font-style: italic; margin: 0; }
 .d-note { color: var(--muted); font-size: 12.5px; margin: 10px 0 0; }
 
@@ -30,18 +32,12 @@
 .d-day { display: flex; justify-content: space-between; align-items: flex-end; gap: 14px 32px; flex-wrap: wrap; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
 .d-day h2 { font: 700 22px/1.15 var(--os-font); letter-spacing: -.01em; margin: 0; }
 .d-day p { margin: 3px 0 0; color: var(--muted); font-size: 14px; }
-.d-now { display: flex; gap: 32px; margin: 0; }
-.d-now dt { font-size: 12px; font-weight: 600; color: var(--muted); }
-.d-now dd { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.d-now dd b { color: var(--ink); font-size: 26px; font-weight: 750; letter-spacing: -.02em; }
-.d-now .d-sub { font-size: 12.5px; }
-
-.d-chart { margin: 0; min-width: 0; padding-top: 18px; }
+.d-chart { margin: 0; min-width: 0; padding-top: 22px; }
 .d-chart figcaption { margin-bottom: 22px; color: var(--muted); font-size: 13px; }
 .d-chart figcaption b { color: var(--ink); font-size: 16px; font-weight: 700; margin-right: 4px; }
 
 /* The plot sits to the right of a gutter that holds the axis labels above and the row names below. */
-.d-plot { position: relative; height: clamp(250px, 42vh, 400px); margin-left: var(--d-gutter); border-bottom: 1px solid var(--line); }
+.d-plot { position: relative; height: clamp(220px, 38vh, 340px); margin-left: var(--d-gutter); border-bottom: 1px solid var(--line); }
 .d-grid { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid var(--line); }
 .d-grid span { position: absolute; right: 100%; margin-right: 8px; transform: translateY(-50%); font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .d-cols { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
@@ -57,9 +53,8 @@
 .d-stub { display: block; width: 68%; max-width: 78px; height: 7px; border: 1px dashed var(--faint); border-bottom: 0; }
 /* What the day burned: a dotted line across the day's column, so the days join into one stepped line. */
 .d-burn { position: absolute; left: 0; right: 0; height: 0; border-top: 2px dotted var(--ink); z-index: 1; }
-.d-target { position: absolute; right: 0; height: 0; border-top: 1px dotted var(--d-target); pointer-events: none; z-index: 1; }
-.d-target span { position: absolute; right: 0; bottom: 3px; font-size: 11.5px; font-weight: 650; color: var(--d-target); background: var(--bg); padding-left: 5px; white-space: nowrap; }
-.d-x { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); margin: 6px 0 2px var(--d-gutter); font-size: 12px; color: var(--muted); text-align: center; white-space: nowrap; }
+.d-target { position: absolute; right: 0; height: 0; border-top: 1px solid var(--d-target); pointer-events: none; z-index: 1; }
+.d-x { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); margin: 5px 0 2px var(--d-gutter); font-size: 12px; color: var(--muted); text-align: center; white-space: nowrap; }
 .d-x .d-today { color: var(--ink); font-weight: 700; }
 
 .d-rows { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; font-variant-numeric: tabular-nums; }
@@ -81,26 +76,11 @@
 .d-entries li { padding: 3px 0; }
 .d-entries b { font-variant-numeric: tabular-nums; }
 .d-entries span { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
-.d-more { margin: 18px 0 0; font-size: 13.5px; }
+.d-more { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
 .d-more a, .d-day a { color: var(--accent); text-decoration: none; font-weight: 600; }
 
-/* Temporary palette choice. */
-.d-palettes { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 26px; font-size: 12.5px; color: var(--muted); }
-.d-palettes button { display: inline-flex; align-items: center; gap: 3px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--muted); font: 600 12.5px var(--os-font); cursor: pointer; }
-.d-palettes button[aria-pressed="true"] { background: var(--panel); color: var(--ink); border-color: var(--ink); }
-.d-palettes button i { width: 10px; height: 10px; border-radius: 2px; }
-.d-palettes button i:last-of-type { margin-right: 5px; }
-.d-palettes button[data-palette="helm"] { --d-protein: #287cc7; --d-carbs: #f08a3c; --d-fat: #1e8449; }
-.d-palettes button[data-palette="bright"] { --d-protein: #1d6bf3; --d-carbs: #ff8a1f; --d-fat: #0b8f45; }
-.d-palettes button[data-palette="deep"] { --d-protein: #1f4e9e; --d-carbs: #f47a2a; --d-fat: #176b3c; }
-@media (prefers-color-scheme: dark) {
-  .d-palettes button[data-palette="helm"] { --d-protein: #6aafe8; --d-carbs: #ffa15c; --d-fat: #2fa866; }
-  .d-palettes button[data-palette="bright"] { --d-protein: #5b9bff; --d-carbs: #ffa347; --d-fat: #22b36b; }
-  .d-palettes button[data-palette="deep"] { --d-protein: #7fa6e8; --d-carbs: #ff9a5a; --d-fat: #2e9e63; }
-}
-
 /* The four primary actions, under the thumb. */
-.d-actions { position: sticky; bottom: 0; z-index: 3; margin-top: 18px; padding: 10px 0 12px; background: var(--bg); border-top: 1px solid var(--line); }
+.d-actions { position: sticky; bottom: 0; z-index: 3; margin-top: 12px; padding: 8px 0 10px; background: var(--bg); border-top: 1px solid var(--line); }
 .d-actions p { min-height: 0; margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
 .d-actions p:empty { display: none; }
 .d-actions div { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; max-width: 520px; }
@@ -111,8 +91,7 @@
 
 @media (max-width: 520px) {
   :root { --d-gutter: 70px; }
-  .d-now { gap: 22px; width: 100%; }
-  .d-plot { height: 260px; }
+  .d-plot { height: 240px; }
   .d-bar, .d-stub { width: 86%; }
   .d-stack i span { font-size: 10.5px; letter-spacing: -.02em; }
   .d-x { font-size: 11px; }
