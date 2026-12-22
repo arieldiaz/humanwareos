@@ -1,0 +1,18 @@
+{
+  "about" : "A throwaway key's public half, and a capture and pairing proof HumanwareKit signed with it. Written by DevicePairingTests.writeFixture; verified by devices.test.mjs.",
+  "body" : "LS1IdW1hbndhcmVLaXQtRklYVFVSRQ0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJkZXZpY2VOYW1lIg0KDQpUZXN0IE1hYw0KLS1IdW1hbndhcmVLaXQtRklYVFVSRQ0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJkZXZpY2VNb2RlbCINCg0KTWFjMTUsMw0KLS1IdW1hbndhcmVLaXQtRklYVFVSRQ0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJjYXB0dXJlZEF0Ig0KDQoyMDI2LTExLTA2VDE1OjAwOjAwLjAwMFoNCi0tSHVtYW53YXJlS2l0LUZJWFRVUkUNCkNvbnRlbnQtRGlzcG9zaXRpb246IGZvcm0tZGF0YTsgbmFtZT0iY2xpZW50Ig0KDQptYWNvcy8wLjMuMCAoMTUpDQotLUh1bWFud2FyZUtpdC1GSVhUVVJFDQpDb250ZW50LURpc3Bvc2l0aW9uOiBmb3JtLWRhdGE7IG5hbWU9Im5vdGUiDQoNCkZpeHR1cmUgbm90ZTogY2FsbCB0aGUgdmV0Lg0KLS1IdW1hbndhcmVLaXQtRklYVFVSRS0tDQo=",
+  "canonical" : "HUMANWARE-DEVICE-SIGNATURE-V1\nPOST\n/device/capture\n0123456789abcdef0123456789abcdef\nmultipart/form-data; boundary=HumanwareKit-FIXTURE\n494\n28a5344e0faefc380b8dd7f0eb1549776bbae9ac468ac5b6c8621f1acf1da760",
+  "deviceId" : "0123456789abcdef0123456789abcdef",
+  "headers" : {
+    "Content-Type" : "multipart/form-data; boundary=HumanwareKit-FIXTURE",
+    "X-Humanware-Content-SHA256" : "28a5344e0faefc380b8dd7f0eb1549776bbae9ac468ac5b6c8621f1acf1da760",
+    "X-Humanware-Device" : "0123456789abcdef0123456789abcdef",
+    "X-Humanware-Signature" : "MEQCICoL3FKCilFrU6/0VCNALrIwykqIaBDQcl5bqmSW4d0hAiB1u8UhOgykS0Zi1Pd+F7eQ34930xiHJbY05uALaGFawQ=="
+  },
+  "pairing" : {
+    "canonical" : "HUMANWARE-DEVICE-PAIRING-V1\nfixture-ticket-0123456789abcdefghijklmnopqr\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3U5ME6aMTFdZo511kcHB6YtToYeomeIocMXW2bvj5xAbhqilKffoOTrhQc4cXyIbKigWzQCjMggztndf4AKTAg==",
+    "proof" : "MEUCIQCHDBdZVwp0ac8GIL5QPk0p47/MJP/OiUFH+SyIFeYBNgIgLHmnSq7pzSb6r1/DTDWJNiFb43+X27PDlLfOmmVWRdM=",
+    "ticket" : "fixture-ticket-0123456789abcdefghijklmnopqr"
+  },
+  "publicKey" : "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3U5ME6aMTFdZo511kcHB6YtToYeomeIocMXW2bvj5xAbhqilKffoOTrhQc4cXyIbKigWzQCjMggztndf4AKTAg=="
+}

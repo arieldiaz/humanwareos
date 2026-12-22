@@ -3,19 +3,18 @@ import Capture
 import Carbon.HIToolbox
 import HumanwareKit
 
-/// Settings: this Mac's enrollment, and the optional Record Audio Note
-/// shortcut. Stock AppKit controls in one small window.
+/// Settings: this Mac's pairing, and the optional Record Audio Note
+/// shortcut. Stock AppKit controls in one small window. Pairing starts on the
+/// Devices page of the private domain, never here.
 final class SettingsWindow: NSWindowController {
     private let capture: MacCapture
     private let shortcut: RecordShortcut
     /// Registers the stored shortcut and says whether macOS accepted it.
     private let applyShortcut: () -> Bool
 
-    private let enrollmentLabel = SettingsWindow.wrapping("")
-    private let codeField = NSSecureTextField()
-    private let enrollButton = NSButton(title: "Enroll", target: nil, action: nil)
-    private let removeButton = NSButton(title: "Remove from This Mac…", target: nil, action: nil)
-    private let enrollmentMessage = SettingsWindow.wrapping("")
+    private let pairingLabel = SettingsWindow.wrapping("")
+    private let unpairButton = NSButton(title: "Unpair…", target: nil, action: nil)
+    private let pairingMessage = SettingsWindow.wrapping("")
     private let shortcutLabel = NSTextField(labelWithString: "")
     private let recordButton = NSButton(title: "Record Shortcut", target: nil, action: nil)
     private let clearButton = NSButton(title: "Clear", target: nil, action: nil)
@@ -32,25 +31,18 @@ final class SettingsWindow: NSWindowController {
         window.isReleasedWhenClosed = false
         super.init(window: window)
 
-        codeField.placeholderString = "Paste the enrollment code"
-        codeField.target = self
-        codeField.action = #selector(enroll)
-        enrollButton.target = self
-        enrollButton.action = #selector(enroll)
-        enrollButton.keyEquivalent = "\r"
-        removeButton.target = self
-        removeButton.action = #selector(remove)
+        unpairButton.target = self
+        unpairButton.action = #selector(unpair)
         recordButton.target = self
         recordButton.action = #selector(recordShortcut)
         clearButton.target = self
         clearButton.action = #selector(clearShortcut)
 
         let stack = NSStackView(views: [
-            Self.header("Enrollment"),
-            enrollmentLabel,
-            codeField,
-            NSStackView(views: [enrollButton, removeButton]),
-            enrollmentMessage,
+            Self.header("This Mac"),
+            pairingLabel,
+            unpairButton,
+            pairingMessage,
             Self.separator(),
             Self.header("Record Audio Note Shortcut"),
             NSStackView(views: [shortcutLabel, recordButton, clearButton]),
@@ -69,10 +61,9 @@ final class SettingsWindow: NSWindowController {
             stack.topAnchor.constraint(equalTo: content.topAnchor),
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             content.widthAnchor.constraint(equalToConstant: 460),
-            codeField.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
-            enrollmentLabel.widthAnchor.constraint(equalTo: codeField.widthAnchor),
-            enrollmentMessage.widthAnchor.constraint(equalTo: codeField.widthAnchor),
-            shortcutMessage.widthAnchor.constraint(equalTo: codeField.widthAnchor),
+            pairingLabel.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
+            pairingMessage.widthAnchor.constraint(equalTo: pairingLabel.widthAnchor),
+            shortcutMessage.widthAnchor.constraint(equalTo: pairingLabel.widthAnchor),
         ])
         window.contentView = content
         refresh()
@@ -88,53 +79,37 @@ final class SettingsWindow: NSWindowController {
         window?.makeKeyAndOrderFront(nil)
     }
 
-    private func refresh() {
-        if let credential = capture.credential {
-            enrollmentLabel.stringValue = "This Mac is enrolled as “\(credential.device)”. Notes and audio notes go to \(credential.host ?? "its capture host")."
-        } else {
-            enrollmentLabel.stringValue = "This Mac is not enrolled, so captures wait here. Open /enroll/ on your private domain, enter this Mac’s own token, then copy the code text and paste it below."
-        }
-        removeButton.isEnabled = capture.credential != nil
-        enrollButton.title = capture.credential == nil ? "Enroll" : "Replace"
+    func refresh() {
+        pairingLabel.stringValue = Self.pairingState(capture.paired)
+        unpairButton.isHidden = capture.paired == nil
         shortcutLabel.stringValue = shortcut.current?.title ?? "None"
         clearButton.isEnabled = shortcut.current != nil
     }
 
-    // MARK: Enrollment
+    // MARK: Pairing
 
-    @objc private func enroll() {
-        let code = codeField.stringValue
-        guard !code.isEmpty else { return }
-        Task {
-            do {
-                try await capture.enroll(code: code)
-                codeField.stringValue = ""
-                say(enrollmentMessage, "Enrolled. Captures waiting on this Mac are being sent.")
-            } catch EnrollmentPayload.Failure.invalidHost(let host) {
-                say(enrollmentMessage, "That code names “\(host)”, which is not a capture host.", problem: true)
-            } catch is EnrollmentPayload.Failure {
-                say(enrollmentMessage, "That is not an enrollment code. Copy the code text from the enroll page.", problem: true)
-            } catch {
-                say(enrollmentMessage, "The credential could not be saved in the Keychain.", problem: true)
-            }
-            refresh()
+    /// The one sentence Settings shows about this Mac's pairing.
+    static func pairingState(_ paired: PairedDevice?) -> String {
+        guard let paired else {
+            return "This Mac is not paired, so captures wait here. Open the Devices page on your private domain and click Add this Mac."
         }
+        return "Paired as “\(paired.name)” with \(paired.pairedWith). Notes and audio notes go to \(paired.captureHost)."
     }
 
-    @objc private func remove() {
+    @objc private func unpair() {
         guard let window else { return }
         let alert = NSAlert()
-        alert.messageText = "Remove this Mac’s credential?"
-        alert.informativeText = "Captures will wait on this Mac until it is enrolled again. To revoke the credential, delete its token at the edge."
-        alert.addButton(withTitle: "Remove")
+        alert.messageText = "Unpair this Mac?"
+        alert.informativeText = "Its key is deleted and captures wait on this Mac until it is paired again. Revoke it on the Devices page too, so the private domain stops listing it."
+        alert.addButton(withTitle: "Unpair")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .alertFirstButtonReturn else { return }
             do {
-                try capture.unenroll()
-                say(enrollmentMessage, "Removed from this Mac.")
+                try capture.unpair()
+                say(pairingMessage, "Unpaired.")
             } catch {
-                say(enrollmentMessage, "The credential could not be removed from the Keychain.", problem: true)
+                say(pairingMessage, "The pairing could not be removed from the Keychain.", problem: true)
             }
             refresh()
         }

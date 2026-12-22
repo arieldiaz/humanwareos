@@ -2,7 +2,7 @@ import AppKit
 
 /// The app's only main menu: the stock Edit commands, sent to the first
 /// responder. AppKit delivers ⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V and ⌘A to a text field
-/// through these items, so without them pasting an enrollment code or a note
+/// through these items, so without them pasting into a note
 /// does nothing. As an accessory app it shows no menu bar, so the menu itself
 /// is never seen.
 enum EditMenu {

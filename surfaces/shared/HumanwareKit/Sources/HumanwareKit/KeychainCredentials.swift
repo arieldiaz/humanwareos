@@ -21,14 +21,9 @@ public struct KeychainError: Error, Equatable, Sendable {
 /// On macOS it is in the login keychain, readable by the app that wrote it:
 /// the data protection keychain there needs a provisioned entitlement that a
 /// Developer ID or ad-hoc build does not carry.
-public struct KeychainCredentialStore: CredentialStore {
-    public let service: String
-    public let accessGroup: String?
-
-    public init(service: String = "humanware.capture-credential", accessGroup: String? = nil) {
-        self.service = service
-        self.accessGroup = accessGroup
-    }
+struct KeychainItem: Sendable {
+    let service: String
+    let accessGroup: String?
 
     private var query: [String: Any] {
         var query: [String: Any] = [
@@ -44,7 +39,7 @@ public struct KeychainCredentialStore: CredentialStore {
         return query
     }
 
-    public func load() throws -> DeviceCredential? {
+    func load() throws -> Data? {
         var query = query
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -52,11 +47,10 @@ public struct KeychainCredentialStore: CredentialStore {
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = item as? Data else { throw KeychainError(status: status) }
-        return try JSONDecoder().decode(DeviceCredential.self, from: data)
+        return data
     }
 
-    public func save(_ credential: DeviceCredential) throws {
-        let data = try JSONEncoder().encode(credential)
+    func save(_ data: Data) throws {
         var attributes: [String: Any] = [kSecValueData as String: data]
         #if !os(macOS)
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
@@ -68,10 +62,31 @@ public struct KeychainCredentialStore: CredentialStore {
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
-    public func remove() throws {
+    func remove() throws {
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status: status) }
     }
+}
+
+/// The token credential in its Keychain item (see `KeychainItem`).
+public struct KeychainCredentialStore: CredentialStore {
+    public let service: String
+    public let accessGroup: String?
+
+    public init(service: String = "humanware.capture-credential", accessGroup: String? = nil) {
+        self.service = service
+        self.accessGroup = accessGroup
+    }
+
+    private var item: KeychainItem { KeychainItem(service: service, accessGroup: accessGroup) }
+
+    public func load() throws -> DeviceCredential? {
+        try item.load().map { try JSONDecoder().decode(DeviceCredential.self, from: $0) }
+    }
+
+    public func save(_ credential: DeviceCredential) throws { try item.save(try JSONEncoder().encode(credential)) }
+
+    public func remove() throws { try item.remove() }
 }
 
 public final class MemoryCredentialStore: CredentialStore, @unchecked Sendable {
