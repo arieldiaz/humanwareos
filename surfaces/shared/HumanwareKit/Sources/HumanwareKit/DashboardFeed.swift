@@ -47,16 +47,18 @@ public struct DashboardDay: Sendable, Equatable, Identifiable {
     public var macroCalories: Double { macros.reduce(0) { $0 + $1.calories } }
 }
 
-/// One thing the dashboard draws from (meals, sleep, calories burned, workouts, weight) and whether data arrives.
-public struct DashboardSource: Sendable, Equatable, Identifiable {
+/// One integration: Apple Health itself, or an app or device that writes through it (Oura, Apple Watch, Withings, OMRON).
+public struct DashboardIntegration: Sendable, Equatable, Identifiable {
     public let id: String
-    public let label: String
-    /// In the feed's words: `live`, `waiting`, `not_connected` or `empty`.
+    public let name: String
+    /// In the feed's words: `connected` or `not_connected` for Apple Health; `live` or `no_data` for the others.
     public let state: String
-    /// The latest data the log holds from it.
+    /// The latest data the log holds from it; for Apple Health, the last import.
     public let lastAt: Date?
-    /// The importer that would supply it, when there is one.
-    public let importer: String?
+    /// What it supplies, or what it is for until its data arrives.
+    public let supplies: [String]
+    /// `Apple Health` when that is how its data arrives.
+    public let through: String?
 }
 
 public enum DashboardFeedError: Error, Sendable, Equatable {
@@ -70,8 +72,8 @@ public struct DashboardSnapshot: Sendable, Equatable {
     public let generatedAt: Date?
     /// Oldest first, whole weeks, ending on the Sunday of the current week.
     public let days: [DashboardDay]
-    /// Each source of the numbers, in the feed's order.
-    public let sources: [DashboardSource]
+    /// Each integration, in the feed's order.
+    public let integrations: [DashboardIntegration]
 
     public var todayRow: DashboardDay? { days.first { $0.day == today } }
     /// Monday to Sunday of the current week.
@@ -93,12 +95,12 @@ public struct DashboardSnapshot: Sendable, Equatable {
                                 burnedCalories: day.burn?.totalCalories)
         }
         guard days.contains(where: { $0.day == wire.today }) else { throw DashboardFeedError.noToday }
-        let sources = (wire.sources ?? []).compactMap(\.value).map { source in
-            DashboardSource(id: source.id, label: source.label ?? source.id.capitalized, state: source.state,
-                            lastAt: source.lastAt.flatMap(ThreadSnapshot.parseDate), importer: source.importer)
+        let integrations = (wire.integrations ?? []).compactMap(\.value).map { row in
+            DashboardIntegration(id: row.id, name: row.name, state: row.state, lastAt: row.lastAt.flatMap(ThreadSnapshot.parseDate),
+                                 supplies: row.supplies ?? [], through: row.through)
         }
         return DashboardSnapshot(today: wire.today, generatedAt: wire.generatedAt.flatMap(ThreadSnapshot.parseDate), days: days,
-                                 sources: sources)
+                                 integrations: integrations)
     }
 
     private struct Wire: Decodable {
@@ -106,7 +108,7 @@ public struct DashboardSnapshot: Sendable, Equatable {
         var generatedAt: String?
         var today: String
         var days: [Lossy<WireDay>]?
-        var sources: [Lossy<WireSource>]?
+        var integrations: [Lossy<WireIntegration>]?
     }
 
     private struct WireDay: Decodable {
@@ -129,12 +131,13 @@ public struct DashboardSnapshot: Sendable, Equatable {
         var totalCalories: Double?
     }
 
-    private struct WireSource: Decodable {
+    private struct WireIntegration: Decodable {
         var id: String
-        var label: String?
+        var name: String
         var state: String
         var lastAt: String?
-        var importer: String?
+        var supplies: [String]?
+        var through: String?
     }
 
     /// Decodes an element or nothing, so one bad day cannot sink the feed.

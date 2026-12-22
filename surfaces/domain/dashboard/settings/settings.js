@@ -1,29 +1,34 @@
-// Settings: where the dashboard's numbers come from. One row for each source: whether it is connected,
-// and the latest data the log holds from it. The home says none of this.
+// Settings: the integrations. One row each for Apple Health, the apps and devices that write through it
+// (Oura, Apple Watch, Withings, OMRON and any other found in the log), with whether data arrives, what it
+// supplies and the latest of it. The home says none of this.
 import {el, monthDay, clock, startFeed, mountTabs} from '/dashboard/shared.js';
 
 const root = document.getElementById('dashboard');
-const name = (source) => (source.importer ? source.importer[0].toUpperCase() + source.importer.slice(1) : null);
 
-// Whether data arrives, in a few words. An importer is named; a source logged by hand has none.
-function state(source) {
-  const importer = name(source);
-  switch (source.state) {
-    case 'live': return importer ? `${importer} connected` : 'Connected';
-    case 'waiting': return importer ? `${importer} connected, no data yet` : 'No data yet';
-    case 'not_connected': return importer ? `${importer} not connected` : 'Not connected';
-    case 'empty': return 'No source yet';
-    default: return source.state;
+// Whether data arrives, in a few words.
+function status(row) {
+  switch (row.state) {
+    case 'connected': return 'Connected';
+    case 'not_connected': return 'Not connected. Connect it in the Helm app, under Settings.';
+    case 'live': return row.through ? `Connected through ${row.through}` : 'Connected';
+    case 'no_data': return row.through ? `No data in ${row.through} yet` : 'No data yet';
+    default: return row.state;
   }
 }
 
+const when = (stamp) => (stamp ? `${monthDay(stamp.slice(0, 10))}, ${clock(stamp)}` : '\u2013');
+const sentence = (words) => { const text = words.join(', '); return text ? text[0].toUpperCase() + text.slice(1) : '\u2013'; };
+
 function render(data) {
-  root.replaceChildren(el('table', {class: 'd-sources'},
-    el('thead', {}, el('tr', {}, el('th', {scope: 'col'}, 'Source'), el('th', {scope: 'col'}, 'Status'), el('th', {scope: 'col'}, 'Last data'))),
-    el('tbody', {}, (data.sources ?? []).map((source) => el('tr', {'data-state': source.state},
-      el('th', {scope: 'row'}, source.label),
-      el('td', {}, state(source)),
-      el('td', {}, source.lastAt ? `${monthDay(source.lastAt.slice(0, 10))}, ${clock(source.lastAt)}` : '–'))))));
+  root.replaceChildren(el('table', {class: 'd-integrations'},
+    el('thead', {}, el('tr', {}, el('th', {scope: 'col'}, 'Integration'), el('th', {scope: 'col'}, 'Status'),
+      el('th', {scope: 'col'}, 'Supplies'), el('th', {scope: 'col'}, 'Latest'))),
+    el('tbody', {}, (data.integrations ?? []).map((row) => el('tr', {'data-state': row.state},
+      el('th', {scope: 'row'}, row.name),
+      el('td', {}, status(row)),
+      // What it is for, until its data arrives.
+      el('td', {}, sentence(row.supplies ?? [])),
+      el('td', {}, when(row.lastAt)))))));
 }
 
 startFeed(root, document.getElementById('status'), render);

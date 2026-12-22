@@ -17,21 +17,25 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    ForEach(dashboard.snapshot?.sources ?? []) { source in
-                        LabeledContent(source.label) {
+                    appleHealth
+                    // The apps and devices that write through Apple Health; its own row is the one above.
+                    ForEach((dashboard.snapshot?.integrations ?? []).filter { $0.id != "apple_health" }) { row in
+                        LabeledContent {
                             VStack(alignment: .trailing, spacing: 2) {
-                                Text(source.status)
-                                if let last = source.lastAt {
+                                Text(row.status)
+                                if let last = row.lastAt {
                                     Text("Last data \(last.formatted(.relative(presentation: .named)))").font(.caption)
                                 }
                             }
+                        } label: {
+                            Text(row.name)
+                            if !row.supplies.isEmpty { Text(row.supplies.joined(separator: ", ").capitalizedFirst) }
                         }
                     }
-                    appleHealth
                     LabeledContent("Dashboard", value: updated)
                     Link("Open the full dashboard", destination: center.environment.configuration.dashboardPageURL)
                 } header: {
-                    Text("Integrations and status")
+                    Text("Integrations")
                 } footer: {
                     Text("The charts load on your private network. Off it, the last copy is shown with its time. Apple Health is read on this phone and sent with your other captures; iOS does not say whether you allowed it, so this shows only that it asked and what it last sent.")
                 }
@@ -116,16 +120,18 @@ struct SettingsView: View {
     }
 }
 
-extension DashboardSource {
-    /// Whether data arrives, in a few words. An importer is named; a source logged by hand has none.
+extension DashboardIntegration {
+    /// Whether data arrives, in a few words.
     var status: String {
-        let name = importer?.replacingOccurrences(of: "_", with: " ").capitalized
-        return switch state {
-        case "live": name.map { "\($0) connected" } ?? "Connected"
-        case "waiting": name.map { "\($0) connected, no data yet" } ?? "No data yet"
-        case "not_connected": name.map { "\($0) not connected" } ?? "Not connected"
-        case "empty": "No source yet"
+        switch state {
+        case "connected", "live": "Connected"
+        case "no_data": through.map { "No data in \($0) yet" } ?? "No data yet"
+        case "not_connected": "Not connected"
         default: state
         }
     }
+}
+
+private extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
