@@ -487,9 +487,9 @@ test("step f records its page id in close.json through session_records.py", () =
 
 const MODE_BOTS = [{name: "primary", userId: "UBOT", token: "p"}];
 const MODE_HUMAN = new Set(["UOWNER"]);
-async function modeWrites(reactions, preferredName = null) {
+async function modeWrites(reactions, preferredName = null, status) {
   const calls = [];
-  await writeManagedBotMode({reactions}, "C1", "1.0", MODE_BOTS, MODE_HUMAN, preferredName, async (token, method, query) => calls.push([token, method, query.name]));
+  await writeManagedBotMode({reactions}, "C1", "1.0", MODE_BOTS, MODE_HUMAN, preferredName, async (token, method, query) => calls.push([token, method, query.name]), status);
   return calls;
 }
 
@@ -509,6 +509,19 @@ test("a human 🧠 wins: the bot removes only its own ⚡ and never the human's 
 test("when the human removes their mode the bot default returns", async () => {
   assert.deepEqual(await modeWrites([{name: "arrows_counterclockwise", users: ["UBOT"]}]), [["p", "reactions.add", "zap"]]);
   assert.deepEqual(await modeWrites([{name: "brain", users: ["UBOT"]}]), [["p", "reactions.remove", "brain"], ["p", "reactions.add", "zap"]]);
+});
+
+test("a closed root holds no bot mode, and the human's own is never touched", async () => {
+  // Projected: the root snapshot still shows the status being replaced.
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT"]}, {name: "arrows_counterclockwise", users: ["UBOT"]}], null, "✅ Closed"), [["p", "reactions.remove", "zap"]]);
+  assert.deepEqual(await modeWrites([], null, "✅ Closed"), []);
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT", "UOWNER"]}, {name: "brain", users: ["UOWNER"]}], null, "✅ Closed"), [["p", "reactions.remove", "zap"]]);
+  // Read from the root: the human's status first, then the bot's.
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT"]}, {name: "white_check_mark", users: ["UOWNER"]}]), [["p", "reactions.remove", "zap"]]);
+  assert.deepEqual(await modeWrites([{name: "white_check_mark", users: ["UBOT"]}]), []);
+  assert.deepEqual(await modeWrites([{name: "white_check_mark", users: ["UBOT"]}, {name: "raised_hand", users: ["UOWNER"]}]), [["p", "reactions.add", "zap"]]);
+  // A run after a soft close projects a status again, and the default returns with it.
+  assert.deepEqual(await modeWrites([{name: "white_check_mark", users: ["UBOT"]}], null, "🔄 Working"), [["p", "reactions.add", "zap"]]);
 });
 
 test("a mode reaction from someone other than a configured human does not win", async () => {
