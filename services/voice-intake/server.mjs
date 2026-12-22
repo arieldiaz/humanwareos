@@ -49,6 +49,12 @@ export function accessTokenId(header) {
   } catch { return null; }
 }
 
+// A caller-controlled header as it appears in a log line: short, with no control characters or line breaks.
+const loggable = (value, max = 100) => (value == null ? null : String(value).slice(0, max).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ''));
+// Rejections of a request that never named a known device are logged at most this many a minute; the rest are counted.
+const REJECT_LOG_LIMIT = 10;
+const REJECT_LOG_WINDOW_MS = 60000;
+
 const reject = (status, reason) => Object.assign(new Error(reason), {status});
 const params = (value) => Object.fromEntries([...value.matchAll(/;\s*([^=;\s]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/g)]
   .map(([, key, quoted, bare]) => [key.toLowerCase(), quoted != null ? quoted.replace(/\\(.)/g, '$1') : bare.trim()]));
@@ -110,8 +116,10 @@ export async function clearSpool(dir) {
 // authentication and requires a paired device's signature instead, checked
 // from the headers before any of the body is read (see devices.mjs); it never
 // reads the Access header. Every rejection is logged with its reason, request
-// framing, elapsed time, and bytes received, never the body, the signature, or
-// the Access headers. A body may take as long as it likes while bytes keep
+// framing (bounded, printable), elapsed time, and bytes received, never the
+// body, the signature, or the Access headers. A device-path request that named
+// no known device is logged at most REJECT_LOG_LIMIT times a minute, then one
+// summary line counts the rest, so a caller with no credential cannot grow the log. A body may take as long as it likes while bytes keep
 // arriving; it is cut only after idleMs without any.
 export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60000, spoolDir = join(tmpdir(), 'voice-intake-spool'),
   devices, maxDeviceUploads = 4, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
@@ -121,6 +129,17 @@ export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60
   // so a recorded request replayed slowly holds one slot, not all of them.
   const receiving = new Set();
   let deviceUploads = 0;
+  let windowStart = 0, logged = 0, suppressed = 0;
+  const throttled = () => {
+    const now = Date.now();
+    if (now - windowStart >= REJECT_LOG_WINDOW_MS) {
+      if (suppressed) log({at: new Date(now).toISOString(), event: 'capture_rejected_suppressed', suppressed, windowMs: REJECT_LOG_WINDOW_MS});
+      windowStart = now; logged = 0; suppressed = 0;
+    }
+    if (logged < REJECT_LOG_LIMIT) { logged += 1; return false; }
+    suppressed += 1;
+    return true;
+  };
   return async (request, response) => {
     const requestId = randomUUID();
     const started = Date.now();
@@ -131,21 +150,30 @@ export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60
     // The spool file is gone before the device hears the rejection.
     const fail = async (status, reason, detail) => {
       await cleanup();
-      log({at: new Date().toISOString(), event: 'capture_rejected', requestId, status, reason, contentType: request.headers['content-type'] ?? null,
-        contentLength: request.headers['content-length'] ?? null, elapsedMs: Date.now() - started, receivedBytes: received,
-        ...(deviceId ? {deviceId} : {}), ...(detail ? {detail} : {})});
+      if (deviceId || request.url !== DEVICE_CAPTURE_PATH || !throttled()) {
+        log({at: new Date().toISOString(), event: 'capture_rejected', requestId, status, reason, contentType: loggable(request.headers['content-type']),
+          contentLength: loggable(request.headers['content-length'], 20), elapsedMs: Date.now() - started, receivedBytes: received,
+          ...(deviceId ? {deviceId} : {}), ...(detail ? {detail} : {})});
+      }
       send(response, status, {error: reason, requestId, message: MESSAGES[reason] ?? 'Not sent: bad request'});
     };
     // A refusal before the body: answer and close the connection without reading it.
-    const refuse = async (status, reason) => {
+    const closing = () => {
       response.setHeader('connection', 'close');
       response.once('finish', () => request.destroy());
+    };
+    const refuse = async (status, reason) => {
+      closing();
       return fail(status, reason);
     };
     try {
       if (request.method === 'GET' && request.url === '/health') return health(intake, response);
       const paired = request.url === DEVICE_CAPTURE_PATH;
-      if (request.method !== 'POST' || !(request.url === '/capture' || (paired && devices))) return send(response, 404, {error: 'not_found'});
+      if (request.method !== 'POST' || !(request.url === '/capture' || (paired && devices))) {
+        // Nothing here wants a body, so a stalled one must not hold the connection.
+        closing();
+        return send(response, 404, {error: 'not_found'});
+      }
       let auth;
       if (paired) {
         auth = devices.authenticate(request, {maxBytes: limit});

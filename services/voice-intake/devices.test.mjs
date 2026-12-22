@@ -1,6 +1,8 @@
-import test from 'node:test';
+import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
+import {Readable} from 'node:stream';
 import {createHash, generateKeyPairSync, sign} from 'node:crypto';
 import {existsSync, mkdtempSync, readFileSync, readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -493,5 +495,74 @@ test('a capture signed by the Swift kit verifies here, byte for byte', async () 
     const answer = await postSigned(capture, {body, headers});
     assert.deepEqual([answer.status, answer.body.status], [202, 'accepted']);
     assert.equal(env.intake.store.get(answer.body.captureId).device_id, fixtureFile.deviceId);
+  });
+});
+
+// Sends raw bytes and returns what came back and whether the server closed the socket on its own.
+function rawRequest(base, head, {wait = 1500} = {}) {
+  return new Promise((resolve) => {
+    const socket = net.connect(Number(new URL(base).port), '127.0.0.1', () => socket.write(head, 'latin1'));
+    let text = '', closed = false;
+    const done = () => { clearTimeout(timer); socket.destroy(); resolve({text, closed}); };
+    const timer = setTimeout(done, wait);
+    socket.on('data', (chunk) => { text += chunk.toString('latin1'); });
+    socket.on('close', () => { closed = true; done(); });
+    socket.on('error', () => {});
+  });
+}
+
+test('an unsigned request cannot put more than a short printable content type in the log', async () => {
+  await service(async ({capture, logs, devices}) => {
+    // C1 controls and a tab pass the HTTP parser; the type is far over the 300 the signature check accepts.
+    const type = `multipart/form-data;\t${'a'.repeat(7500)}\u0085${'b'.repeat(7500)}\u009f`;
+    const answer = await rawRequest(capture, `POST /device/capture HTTP/1.1\r\nhost: x\r\ncontent-type: ${type}\r\ncontent-length: 0\r\n\r\n`);
+    assert.match(answer.text, /^HTTP\/1.1 401/);
+    const [entry] = logs.filter(line => line.event === 'capture_rejected');
+    assert.equal(entry.reason, 'malformed_signature');
+    assert(entry.contentType.length <= 100, `logged ${entry.contentType.length} characters`);
+    assert(!/[\u0000-\u001f\u007f-\u009f]/.test(entry.contentType), 'no control characters');
+    assert(entry.contentType.startsWith('multipart/form-data;'), 'the start of the value is kept');
+    // A value HTTP/1 would not carry, such as a newline or line separator, is stripped the same way.
+    const fake = Object.assign(Readable.from([]), {method: 'POST', url: '/device/capture', headers: {'content-type': `x\n{"event":"forged"}\u2028${'c'.repeat(15000)}`, 'content-length': '9'.repeat(500)}});
+    const sent = {setHeader() {}, once() {}, writeHead() {}, end() {}};
+    logs.length = 0;
+    await captureHandler(fixture().intake, {devices, log: (line) => logs.push(line)})(fake, sent);
+    const [forged] = logs;
+    assert(forged.contentType.length <= 100 && forged.contentLength.length <= 20);
+    assert(!/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(forged.contentType + forged.contentLength));
+    assert(!JSON.stringify(forged).includes('\\n'), 'one line, no escaped newline either');
+  });
+});
+
+test('requests that name no known device log a few rejections a minute and then one count; a known device is always logged', async (t) => {
+  t.after(() => mock.timers.reset());
+  mock.timers.enable({apis: ['Date'], now: Date.now()});
+  await service(async ({manage, capture, logs}) => {
+    const unsigned = () => fetch(`${capture}/device/capture`, {method: 'POST', body: 'x', headers: {'content-type': 'text/plain'}});
+    const lines = (event) => logs.filter(line => line.event === event);
+    for (let i = 0; i < 60; i += 1) assert.equal((await unsigned()).status, 401);
+    assert.equal(lines('capture_rejected').length, 10, 'only the first 10 in the minute are logged');
+    assert.equal(lines('capture_rejected_suppressed').length, 0, 'the count waits for the window to roll');
+    // A known device with a bad signature is not part of the cap.
+    const {body: paired} = await pairDevice(manage);
+    const forged = await signed(itemForm({audio: null, note: 'hello'}), {id: paired.deviceId, key: deviceKey()});
+    for (let i = 0; i < 12; i += 1) assert.equal((await partial(capture, forged.headers)).status, 401);
+    assert.equal(lines('capture_rejected').filter(line => line.reason === 'bad_signature' && line.deviceId === paired.deviceId).length, 12);
+    mock.timers.tick(61000);
+    assert.equal((await unsigned()).status, 401);
+    assert.deepEqual(lines('capture_rejected_suppressed').map(line => line.suppressed), [50]);
+    assert.equal(lines('capture_rejected').filter(line => line.reason === 'malformed_signature').length, 11, 'a new window logs again');
+  });
+});
+
+test('a request for no route is answered 404 and its connection closed while the body is still owed', async () => {
+  await service(async ({capture, logs}) => {
+    for (const head of ['POST /device/capture?x=1', 'GET /device/capture', 'POST /elsewhere']) {
+      const answer = await rawRequest(capture, `${head} HTTP/1.1\r\nhost: x\r\ncontent-length: 100000\r\ncontent-type: text/plain\r\n\r\nstart`);
+      assert.match(answer.text, /^HTTP\/1.1 404/, head);
+      assert.match(answer.text, /connection: close/i, head);
+      assert(answer.closed, `${head}: the server closed the connection without waiting for the body`);
+    }
+    assert.deepEqual(logs, [], 'a 404 is not logged per request');
   });
 });
