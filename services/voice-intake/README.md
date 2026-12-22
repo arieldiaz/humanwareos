@@ -77,7 +77,7 @@ The capture id digests the kind, device, capture time, content, and note, and a 
 
 ## Connector captures
 
-An outside app's capture, sent through the [MCP bridge](services/grok-mcp/README.md), has `token_id` `mcp:<client id>`. It is stored and posted like any item capture, always as the bot, and starts no agent turn whatever its `context`: the gateway's `agent` method takes no per-call tool restriction, so a turn would hand the app's content the agent's full authority. The row ends `dispatched` with no `run_id`, and the Slack post is the record. A meal sent this way is not in the meal log.
+An outside app's capture, sent through the [MCP bridge](services/grok-mcp/README.md), has `token_id` `mcp:<client id>`. It is stored and posted like any item capture, always as the bot, and starts no agent turn whatever its `context`: the gateway's `agent` method takes no per-call tool restriction, so a turn would hand the app's content the agent's full authority. The row ends `dispatched` with no `run_id`, and the Slack post is the record. A meal is in the meal log only when the app sends its own estimate, which the bridge writes ([Connect](services/grok-mcp/README.md)); the photo and note alone are not logged.
 
 ## Health documents
 

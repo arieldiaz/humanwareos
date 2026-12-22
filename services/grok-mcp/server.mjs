@@ -20,6 +20,19 @@ const CAPTURES_PER_HOUR = 30;
 const MAX_BATCH = 10;
 const IDENTIFIER = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
 const CONVERSATION = z.string().min(1).max(512);
+// A meal estimate a connector reports: the same fields and ceilings the health writer enforces, and nothing else.
+const grams = z.number().min(0).max(2_000);
+const MEAL_ITEM = z.strictObject({
+  name: z.string().trim().min(1).max(120), amount: z.string().trim().min(1).max(120).optional(),
+  kcal: z.number().min(0).max(10_000), proteinG: grams, carbsG: grams, fatG: grams,
+  fiberG: grams.optional(), sugarG: grams.optional(), saturatedFatG: grams.optional(), alcoholG: grams.optional(),
+  sodiumMg: z.number().min(0).max(50_000).optional(), caffeineMg: z.number().min(0).max(5_000).optional(), waterMl: z.number().min(0).max(10_000).optional(),
+});
+const MEAL = z.strictObject({
+  title: z.string().trim().min(1).max(120), kind: z.enum(["meal", "snack", "drink"]).optional(),
+  confidence: z.enum(["low", "medium", "high"]), assumptions: z.string().trim().min(1).max(600).optional(),
+  items: z.array(MEAL_ITEM).min(1).max(40),
+});
 const TIMESTAMP = z.string().max(64).refine((value) => !Number.isNaN(Date.parse(value)), "must be an ISO-8601 timestamp").optional();
 
 function result(value) {
@@ -125,7 +138,7 @@ export function buildMcpServer(bridge) {
 
   if (bridge.client.capture === true) {
     server.registerTool("capture", {
-      description: "Submit one photo and/or dictated note. Use meal for food consumed. Encode the actual photo programmatically as standard base64 without a data URI (8 MiB max). Retry unchanged including timestamp. A receipt means saved for the owner to see; a meal is not added to the meal log.",
+      description: "Submit one photo and/or dictated note. Use meal for food consumed. Encode the actual photo programmatically as standard base64 without a data URI (8 MiB max). Retry unchanged including timestamp. A receipt means saved for the owner to see. To also add a meal to the owner's meal log, set context meal and send meal with your own estimate: title, confidence, and every food or drink as an item with kcal, proteinG, carbsG, fatG. It is logged as reported by ${label}, once per capture.",
       inputSchema: {
         context: z.enum(["meal", "journal", "place", "general"]),
         capturedAt: z.iso.datetime({ offset: true }),
@@ -134,10 +147,18 @@ export function buildMcpServer(bridge) {
         place: z.string().trim().min(1).max(100).optional(),
         latitude: z.number().min(-90).max(90).optional(),
         longitude: z.number().min(-180).max(180).optional(),
+        meal: MEAL.optional(),
       },
-    }, tool(async ({ context, capturedAt, note, photoBase64, place, latitude, longitude }) => {
+    }, tool(async ({ context, capturedAt, note, photoBase64, place, latitude, longitude, meal }) => {
       if (!note && !photoBase64) throw new Refusal("photo or note required");
       if ((latitude == null) !== (longitude == null)) throw new Refusal("send both coordinates");
+      if (meal) {
+        // Refused before anything is saved, so a capture and its meal are never half-accepted for a reason known now.
+        if (context !== "meal") throw new Refusal("a meal estimate needs context meal");
+        const age = Date.now() - Date.parse(capturedAt);
+        if (age < -300_000) throw new Refusal("capturedAt is in the future");
+        if (age > 366 * 86_400_000) throw new Refusal("capturedAt is more than a year ago");
+      }
       const source = "mcp:" + bridge.client.id;
       const form = new FormData();
       const fields = { context, capturedAt, note, locationName: place, latitude, longitude,
@@ -156,15 +177,23 @@ export function buildMcpServer(bridge) {
       const dir = config.dataDir ?? resolve(bridge.dataRoot, "working/projects/voice-intake");
       const evidenceRoot = config.evidenceRoot ?? resolve(bridge.dataRoot, "evidence/voice/captures");
       const store = new Store(resolve(dir, "captures.sqlite3"));
+      let accepted;
       try {
         const intake = new VoiceIntake({ store, config, evidenceRoot });
-        const { status, captureId } = await intake.accept(form, { tokenId: source, hourlyLimit: CAPTURES_PER_HOUR });
-        return { status, captureId };
+        accepted = await intake.accept(form, { tokenId: source, hourlyLimit: CAPTURES_PER_HOUR });
       } catch (error) {
         if (error.status === 429) throw new Refusal(`capture limit reached: ${CAPTURES_PER_HOUR} an hour; this one was not saved, retry it later`);
         throw error.status ? new Refusal(error.message) : error;
       } finally {
         store.db.close();
+      }
+      if (!meal) return accepted;
+      // The capture is saved and under the hourly cap; the meal goes to the health log's own writer, once per capture.
+      try {
+        return { ...accepted, meal: await bridge.logCaptureMeal({ captureId: accepted.captureId, capturedAt, meal }) };
+      } catch (error) {
+        const reason = error instanceof Refusal ? error.message : "the health log could not be written";
+        throw new Refusal(`capture ${accepted.captureId} is saved but its meal was not logged: ${reason}; retry unchanged`);
       }
     }));
   }

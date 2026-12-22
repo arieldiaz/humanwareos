@@ -85,6 +85,8 @@ export function validateConfig(config) {
       }
       unique("keyEnv", client.keyEnv);
     }
+    // A door that logs meals from its captures writes under its own id unless it names a source.
+    if (client.capture === true && client.healthLog === undefined) unique("healthSource", client.id);
     if (client.healthLog !== undefined) {
       if (!HEALTH_SOURCE.test(client.healthLog?.source ?? "")) throw new Error(`client ${client.id} healthLog.source is invalid`);
       unique("healthSource", client.healthLog.source);
@@ -465,6 +467,15 @@ export class Bridge {
     const args = supersedes ? ["revise", supersedes, "--source", source] : ["add"];
     const body = { ...event, source, ...(supersedes ? {} : { externalId: operationId }) };
     const { status, entry } = await healthTool(args, body, this.dataRoot);
+    return { id: entry.id, status };
+  }
+
+  // A capture's own meal estimate, filed as the app's report: the door's source, the capture id as externalId.
+  async logCaptureMeal({ captureId, capturedAt, meal: { kind = "meal", ...meal } }) {
+    const source = this.client.healthLog?.source ?? this.client.id;
+    const body = { domain: "food", type: kind, occurredAt: capturedAt, source, externalId: captureId,
+      payload: { ...meal, model: `${this.client.label} (reported)` } };
+    const { status, entry } = await healthTool(["add"], body, this.dataRoot);
     return { id: entry.id, status };
   }
 }
