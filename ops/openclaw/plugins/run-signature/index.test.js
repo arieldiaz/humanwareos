@@ -33,7 +33,7 @@ test("registers transport hooks without semantic collaboration hooks", () => {
   });
   assert.equal(hooks.includes("before_dispatch"), true);
   assert.equal(hooks.includes("inbound_claim"), false);
-  assert.equal(hooks.includes("before_prompt_build"), false);
+  assert.equal(hooks.includes("before_prompt_build"), true, "only the thread-mode line uses it");
   assert.equal(hooks.includes("before_tool_call"), true);
   assert.equal(hooks.includes("reply_payload_sending"), false);
   assert.ok(hooks.includes("llm_input"));

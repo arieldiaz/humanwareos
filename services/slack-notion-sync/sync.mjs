@@ -387,6 +387,22 @@ export async function writeManagedBotStatus(root, channelId, threadTs, status, b
   return selected?.name ?? null;
 }
 
+// A thread's mode (⚡ execution, 🧠 brainstorm) is a bot-owned default beside a human's choice and never part of status.
+// The bot holds only ⚡; a human's mode reaction wins, so the bot removes its own reaction that differs from it and
+// never touches the human's. With no human mode the bot's ⚡ is the default again.
+const MODE_REACTIONS = ["zap", "brain"];
+export async function writeManagedBotMode(root, channelId, threadTs, bots, humanActorIds = HUMAN_STATUS_ACTORS, preferredName = null, callSlackWrite = slackWrite) {
+  const holders = (name) => (root.reactions ?? []).filter((reaction) => reaction.name === name).flatMap((reaction) => reaction.users ?? []);
+  const human = new Set(MODE_REACTIONS.filter((name) => holders(name).some((userId) => humanActorIds.has(userId))));
+  const held = bots.flatMap((bot) => MODE_REACTIONS.filter((name) => holders(name).includes(bot.userId)).map((name) => ({bot, name})));
+  for (const {bot, name} of held) {
+    if (human.size ? !human.has(name) : name !== "zap") await callSlackWrite(bot.token, "reactions.remove", {channel: channelId, timestamp: threadTs, name});
+  }
+  if (human.size || held.some(({name}) => name === "zap")) return;
+  const selected = held[0]?.bot ?? bots.find(({name}) => name === preferredName) ?? bots[0];
+  if (selected) await callSlackWrite(selected.token, "reactions.add", {channel: channelId, timestamp: threadTs, name: "zap"});
+}
+
 export async function discoverSlackRoots(callSlack = slack) {
   const authentication = await callSlack("auth.test");
   const workspaceUrl = authentication.url;
@@ -466,13 +482,15 @@ export function pendingStatusEvents(text, state, now = new Date()) {
       throw error;
     }
     if (!event.id || processed[event.id] || !event.channelId || !event.messageTs) continue;
-    const key = `${event.channelId}:${event.messageTs}`;
+    // A mode event is its own group: it never merges with, replaces, or stands in for a status event.
+    const key = `${event.channelId}:${event.messageTs}${event.kind === "mode" ? "#mode" : ""}`;
     const group = byThread.get(key) ?? [];
     group.push(event);
     byThread.set(key, group);
   }
   const ready = [];
-  for (const [threadKey, events] of byThread) {
+  for (const [groupKey, events] of byThread) {
+    const threadKey = groupKey.replace(/#mode$/, "");
     events.sort((a, b) => String(a.observedAt).localeCompare(String(b.observedAt)));
     const latest = events.at(-1);
     const observedAt = new Date(latest.observedAt);
@@ -838,6 +856,12 @@ async function main() {
           continue;
         }
         const managedStatusBot = await writeManagedBotStatus(item.root, item.channelId, item.root.ts, command.status, statusBots, command.requestedBy);
+        if (command.status) {
+          // The default mode rides along with a projected status; its failure never fails the status.
+          await writeManagedBotMode(item.root, item.channelId, item.root.ts, statusBots, HUMAN_STATUS_ACTORS, command.requestedBy).catch((error) => {
+            process.stderr.write(`${JSON.stringify({event: "slack_notion_mode_failed", threadKey, error: error.message})}\n`);
+          });
+        }
         if (baselineStatuses[threadKey]) {
           state.migrationClaims[threadKey] = command.observedAt ?? now.toISOString();
           state.migrationOwners[threadKey] = "bot";
@@ -867,6 +891,12 @@ async function main() {
     for (const pending of pendingEvents) {
       try {
         const item = await discoverSlackRoot(pending.event.channelId, pending.event.messageTs);
+        if (pending.event.kind === "mode") {
+          // Mode only: no status claim, no Notion row, no change to the bot's status.
+          if (item && MIGRATION_WRITEBACK) await writeManagedBotMode(item.root, item.channelId, item.root.ts, statusBots);
+          for (const id of pending.ids) state.processedEvents[id] = now.toISOString();
+          continue;
+        }
         if (!item) throw new Error("reaction target is not a Slack message root");
         state.migrationClaims[pending.threadKey] = pending.event.observedAt ?? now.toISOString();
         state.migrationOwners[pending.threadKey] = "human";

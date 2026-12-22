@@ -11,6 +11,7 @@ import {
 import {registerWorkThreadTool} from "./work-thread-tool.mjs";
 import {registerHostClose} from "./host-close.mjs";
 import {registerThreadLead} from "./thread-lead.mjs";
+import {registerThreadMode} from "./thread-mode.mjs";
 import {registerSwitchModelTool} from "./switch-model-tool.mjs";
 import {installHumanStatusEventBridge} from "./human-status-events.mjs";
 import {resolveSlackChannel, slackRouteFromSessionKey} from "./slack-route.mjs";
@@ -288,6 +289,13 @@ const plugin = {
     api.registerTool?.({contextVersion: 2, create: context => setThreadStatusTool(context, {dataRoot})}, {name: "set_thread_status"});
     registerSwitchModelTool(api);
     registerThreadLead(api, {isExcludedChannel, botUserIds: slackBotUserIds});
+    registerThreadMode(api, {isExcludedChannel, readRoot: async ({channel, threadId}, accountId) => {
+      const accounts = await import(resolveSlackRuntimeModule("accounts"));
+      const token = accounts.resolveSlackAccount({cfg: api.config, accountId})?.botToken;
+      if (!token) return;
+      const page = await slackApi("conversations.replies", token, {channel, ts: threadId, limit: 1});
+      return page.messages?.find(message => message.ts === threadId);
+    }});
 
     api.on('message_sent', async (event, ctx) => {
       try { await reactToSentMessage(event, ctx); }
