@@ -167,13 +167,22 @@ test('a meal or journal mark titles a bare photo and tells the turn its procedur
   assert.match(posts[1].text, /^📱 · Meal\n\n/);
   const tool = fileURLToPath(new URL('../../ops/meals/', import.meta.url));
   assert.ok(existsSync(`${tool}README.md`) && existsSync(`${tool}meals.py`), 'the procedure the turn is sent to exists');
-  assert.ok(calls[0][1].message.includes(`marked this capture "meal".\nThis is something the owner ate or drank. Follow ${tool}README.md`));
+  assert.ok(calls[0][1].message.includes(`marked this capture "meal".\nThis is something the owner ate or drank. Follow ${tool}README.md: look each food up in the catalog (foods.py beside it)`));
+  assert.ok(existsSync(`${tool}foods.py`), 'the catalog the turn is sent to exists');
   assert.ok(calls[0][1].message.includes(`python3 '${tool}meals.py' --tz 'America/Chicago' add\``), 'each path is one shell word');
   assert.equal(calls[0][1].agentId, 'liv');
   assert.equal(request(intake, meal.captureId).context, 'meal');
   assert.match(calls[1][1].message, /marked this capture "journal"\.\nThis is an entry for the owner's journal, not a request\./);
   assert.match(calls[2][1].message, /marked this capture "constructor"\.\nThe root post/, 'an inherited property name is not a mark');
   assert.match(livMessage('/tmp/request.json', {kind: 'photo', context: 'meal'}), /meals\.py' add`/, 'no time zone, no flag');
+  // A long-running service outlives the runtime it started in; the path it hands out must not.
+  process.env.HUMANWARE_RUNTIME_ROOT = '/srv/humanware/current';
+  try {
+    assert.ok(livMessage('/tmp/request.json', {kind: 'photo', context: 'meal'}).includes("Follow /srv/humanware/current/framework/ops/meals/README.md"), 'the stable runtime reference, not the resolved one');
+    assert.ok(livMessage('/tmp/request.json', {kind: 'photo', context: 'meal'}).includes("python3 '/srv/humanware/current/framework/ops/meals/meals.py' add`"));
+  } finally {
+    delete process.env.HUMANWARE_RUNTIME_ROOT;
+  }
   assert.match(livMessage('/tmp/request.json', {kind: 'photo', context: 'meal'}, {dataRoot: "/data/owner's root"}), /`HUMANWARE_DATA_ROOT='\/data\/owner'\\''s root' python3 '/);
   assert.equal(firstTitle({kind: 'photo', context: 'works', transcript: ''}), 'Photo');
 });

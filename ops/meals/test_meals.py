@@ -68,6 +68,8 @@ class MealLog(unittest.TestCase):
         self.assertEqual(revised["entry"]["id"], first["id"])
         self.assertEqual(revised["entry"]["source"]["captureId"], "a" * 32, "where it came from carries over")
         self.assertEqual(revised["day"]["totals"]["kcal"], 420.0)
+        indexed = meals.health.sql(self.root, "SELECT entries, kcal FROM food_day")
+        self.assertEqual(indexed, {"rows": [{"entries": 1, "kcal": 420.0}]})
         lines = (self.root / "evidence/health/events/2026-03.jsonl").read_text().splitlines()
         self.assertEqual([json.loads(line)["event"] for line in lines], ["logged", "revised"], "the first estimate is still on file")
         self.run_tool("revise", "meal-0000000000", body=BREAKFAST, code=2)

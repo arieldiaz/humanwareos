@@ -1,0 +1,55 @@
+# Dashboard data
+
+The private dashboard at `/dashboard/` is a static page ([`surfaces/domain/dashboard/`](../../surfaces/domain/dashboard/)) that draws one JSON file. `dashboard.py` builds that file from the [health event log](../health/README.md), with no model and no network. The log's own code does every nutrition sum; this job only arranges days and weeks. Standard library only.
+
+The page is laid out as a home screen: the day (the date, and where today stands on protein and calories), two charts of the current week, and the four primary actions (voice, photo, meal, note), which the page shows but cannot yet perform. One chart is protein in grams a day against a thin red line at the target. The other is calories a day, each bar the calories as logged, split by the calories each macro supplies with protein at the bottom, against a dotted line at what the day burned; under it, the macros in grams, burned, and delta (eaten minus burned). A day with nothing logged is a dashed stub and a dash, never a zero. Main data is blue, orange and green; red is kept for the target line; three palettes are offered until one is chosen. The file carries more than the page draws (meals, five weeks, sleep, weight, workouts, the week's review); other readers, and later versions of the page, use it. The page says when the data was built, marks it stale after twenty minutes, and says so when the file cannot be read.
+
+## Commands
+
+`HUMANWARE_DATA_ROOT` names the data root. The time zone decides what today is; pass it with `--tz` or set `HUMANWARE_TIME_ZONE`.
+
+```sh
+python3 ops/dashboard/dashboard.py --tz <zone> [--targets FILE] [--weekly-reviews DIR] build
+python3 ops/dashboard/dashboard.py --tz <zone> [--targets FILE] [--weekly-reviews DIR] print
+```
+
+`build` writes `generated/dashboard/current.json` whole (a temporary file, then a rename), mode 0600, and prints what it wrote. `print` writes the same document to standard output and touches nothing. The file is rebuildable and never an authority: deleting it loses nothing. Private entries never reach it. A refusal exits 2 with one line on standard error and writes nothing.
+
+## Targets
+
+The owner's targets are a small file in the data plane, named by `--targets` or `HUMANWARE_DASHBOARD_TARGETS`. Without it the page draws no target lines.
+
+```json
+{
+  "trackingStart": "2026-03-03",
+  "targets": [
+    {"from": "2026-03-03", "proteinG": 100},
+    {"from": "2026-06-01", "proteinG": 120}
+  ]
+}
+```
+
+A row applies from its day until the next row; its keys are the health log's nutrient names. Days before `trackingStart` are drawn as outlines: kept for interest, not counted as tracked. A week's target is the sum of its days' targets, so a target that starts midweek is not owed for the days before it.
+
+## What the file holds
+
+`schemaVersion`, `generatedAt`, `timeZone`, `today`, `trackingStart`, `targets` (today's), `unreadableLines`, and:
+
+- `days`: five whole weeks ending this Sunday. Each day has `future`, `official`, `food` (`count`, `totals`, and `energy`: the calories each macro supplies at 4, 4 and 9 kcal a gram, with alcohol at 7 when there is some), its `targets` and `targetEnergy` (the same targets in calories, so a protein target can be drawn on a calorie axis), `burn` (the activity event's `totalCalories`, `activeCalories`, `steps`), `sleep` (`totalSleepSeconds`, `score`), `weightKg`, and `workouts`.
+- `weeks`: one per week, with `daysElapsed`, `daysLogged`, food `totals` over the logged days, `targets`, workout count and duration, and average sleep and burn. A day with no food log is unknown, not zero, so it is left out of sums and averages.
+- `meals`: today's food entries with their items and totals. `timeline`: today's running total after each meal.
+- `review`: when `--weekly-reviews` names a directory holding `<YYYY-Wnn>/review.md`, the bullets under `## Priorities` and, under `## Open items carried forward`, each plain line as a group with the bullets after it. A bullet wholly in parentheses is a placeholder and is dropped.
+- `sources`: for meals, sleep, calories burned, workouts and weight, whether the log has any (`live`, with the latest time), whether its importer has ever run (`waiting`), or neither (`not_connected` when an importer exists for it, `empty` when none does).
+
+## What the instance supplies
+
+- A job that runs `build` every few minutes and when the health log's directory changes, with the two paths above in its environment.
+- A route that serves `generated/dashboard/current.json` at `/dashboard/data.json` with `Cache-Control: no-store`, and an entry in the route manifest.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s ops/dashboard
+```
+
+Made-up events in a temporary data root. They prove the arrangement, the target rules, and that private entries stay out; they do not prove the page's drawing.

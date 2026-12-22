@@ -10,6 +10,7 @@ file has the commands and the storage layout.
 from __future__ import annotations
 
 import argparse
+from calendar import monthrange
 from datetime import date, datetime, timedelta
 import fcntl
 import hashlib
@@ -100,11 +101,19 @@ def text(value, field: str, limit: int, required: bool = False) -> str | None:
     cleaned = " ".join(value.split())
     if len(cleaned) > limit:
         raise HealthError(f"{field} is longer than {limit} characters")
+    try:
+        cleaned.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise HealthError(f"{field} is not text that can be stored") from error
     return cleaned
 
 
 def number(value, field: str, low: float, high: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    try:
+        finite = not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+    except OverflowError:  # an integer too large to be a float
+        finite = False
+    if not finite:
         raise HealthError(f"{field} must be a number")
     if value < low or value > high:
         raise HealthError(f"{field} is out of range")
@@ -244,15 +253,26 @@ def current(events: list[dict]) -> tuple[dict[str, dict], set[tuple[str, str]]]:
 
 
 def append(root: Path, event: dict) -> None:
-    directory = log_dir(root)
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = directory / f"{event['recordedAt'][:7]}.jsonl"
+    append_line(log_dir(root) / f"{event['recordedAt'][:7]}.jsonl", event)
+
+
+def append_line(path: Path, event: dict) -> None:
+    """One event as one durable line at the end of an append-only file, mode 0600."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     # A line a crash cut short has no newline; the next event must not be joined onto it.
     torn = path.exists() and path.stat().st_size > 0 and path.read_bytes()[-1:] != b"\n"
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as handle:
         handle.write(("\n" if torn else "") + json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
+
+
+def writer_lock(root: Path):
+    directory = log_dir(root)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = open(directory / ".lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
 
 
 class Log:
@@ -263,10 +283,8 @@ class Log:
         self.now = (now or datetime.now(zone)).astimezone(zone)
 
     def __enter__(self):
-        directory = log_dir(self.root)
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.lock = open(directory / ".lock", "w")
-        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        self.lock = writer_lock(self.root)
+        self.changed = False
         events, self.unreadable = read_events(self.root)
         self.entries, self.removed = current(events)
         self.ids = {event["id"] for event in events}
@@ -274,7 +292,14 @@ class Log:
         return self
 
     def __exit__(self, *_):
-        self.lock.close()
+        try:
+            if self.changed:
+                _rebuild_locked(self.root)
+        except (OSError, sqlite3.Error) as error:
+            # The append has already committed. Reporting a failed capture risks a duplicate.
+            print(f"health: log saved; index refresh failed: {error}", file=sys.stderr)
+        finally:
+            self.lock.close()
 
     def key(self, source, external_id, ignoring: str | None = None):
         """The standing entry that holds a source's own id, if any."""
@@ -285,6 +310,7 @@ class Log:
         record = {"schemaVersion": SCHEMA_VERSION, "event": event, "id": entry_id,
                   "recordedAt": recorded_at or self.now.isoformat(timespec="seconds"), **body}
         append(self.root, record)
+        self.changed = True
         self.ids.add(entry_id)
         before = self.entries.get(entry_id)
         if before and self.held.get((before["source"], before["externalId"]), {}).get("id") == entry_id:
@@ -475,20 +501,27 @@ def fingerprint(root: Path) -> str:
 
 def rebuild(root: Path) -> dict:
     """Rebuilds the index from the event files and swaps it in; the old file is not read."""
+    with writer_lock(root):
+        return _rebuild_locked(root)
+
+
+def _rebuild_locked(root: Path) -> dict:
     entries, unreadable = standing(root)
     path = index_path(root)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temp = path.with_name(path.name + ".tmp")
     temp.unlink(missing_ok=True)
+    temp.touch(mode=0o600)
     connection = sqlite3.connect(temp)
     try:
         connection.executescript(TABLES)
         connection.executemany("INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?)", [
             (e["id"], e["recordedAt"], e["occurredAt"], e["day"], e["domain"], e["type"], e["source"], e["externalId"],
              e["privacy"], e["note"], json.dumps(e["payload"], ensure_ascii=False, separators=(",", ":"))) for e in entries])
-        days = sorted({e["day"] for e in entries})
-        for day in days:
-            rows = [e for e in entries if e["day"] == day]
+        days = {}
+        for entry in entries:
+            days.setdefault(entry["day"], []).append(entry)
+        for day, rows in days.items():
             food = food_day(rows, day)
             if food["count"]:
                 columns = [FOOD_COLUMNS[n] for n in food["totals"]]
@@ -512,7 +545,7 @@ def rebuild(root: Path) -> dict:
     return {"index": str(path), "entries": len(entries), "days": len(days)}
 
 
-def sql(root: Path, statement: str) -> dict:
+def sql(root: Path, statement: str, params: tuple = ()) -> dict:
     path = index_path(root)
     if not path.exists():
         raise HealthError("there is no index yet; run rebuild")
@@ -523,13 +556,15 @@ def sql(root: Path, statement: str) -> dict:
         allowed = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, getattr(sqlite3, "SQLITE_RECURSIVE", 33)}
         connection.set_authorizer(lambda action, *_: sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY)
         try:
-            rows = [dict(row) for row in connection.execute(statement).fetchmany(1000)]
+            rows = [dict(row) for row in connection.execute(statement, params).fetchmany(1000)]
         except (sqlite3.Error, sqlite3.Warning) as error:
             raise HealthError(f"sql: {error}") from error
         built = dict(connection.execute("SELECT key, value FROM meta").fetchall())
     finally:
         connection.close()
     result = {"rows": rows}
+    if int(built["unreadableLines"]):
+        result["unreadableLines"] = int(built["unreadableLines"])
     if built.get("fingerprint") != fingerprint(root):
         result["stale"] = "the log has changed since this index was built; run rebuild"
     return result
@@ -592,6 +627,55 @@ def migrate_meals(root: Path, zone: ZoneInfo, now: datetime) -> dict:
     return result
 
 
+def calendar_bounds(period: str, anchor: date) -> tuple[date, date]:
+    if period == "day":
+        return anchor, anchor
+    if period == "week":
+        monday = anchor - timedelta(days=anchor.weekday())
+        return monday, monday + timedelta(days=6)
+    months = {"month": 1, "quarter": 3, "year": 12}[period]
+    first = anchor.month - (anchor.month - 1) % months
+    last = first + months - 1
+    return date(anchor.year, first, 1), date(anchor.year, last, monthrange(anchor.year, last)[1])
+
+
+def food_period(root: Path, first: date, last: date, today: date, tracking_start: date | None = None) -> dict:
+    """One bounded SQLite snapshot. Unlogged days never enter a denominator."""
+    if not 0 <= (last - first).days < 366:
+        raise HealthError("a food period must cover 1 to 366 days")
+    snapshot = sql(root, """
+        SELECT f.*, (SELECT json_group_array(id) FROM events
+                     WHERE day=f.day AND domain='food') AS ids
+        FROM food_day f WHERE f.day BETWEEN ? AND ? ORDER BY f.day
+    """, (first.isoformat(), last.isoformat()))
+    if "stale" in snapshot:
+        raise HealthError(snapshot["stale"])
+    indexed = {row["day"]: row for row in snapshot["rows"]}
+    days, logged = [], []
+    elapsed = 0
+    for i in range((last - first).days + 1):
+        day = first + timedelta(days=i)
+        key = day.isoformat()
+        row = indexed.get(key)
+        if day > today:
+            state = "future"
+        elif tracking_start and day < tracking_start:
+            state = "beforeTracking"
+        else:
+            elapsed += 1
+            state = "logged" if row else "unlogged"
+        totals = {k: row[c] for k, c in FOOD_COLUMNS.items() if row[c] is not None} if state == "logged" else None
+        if totals:
+            logged.append(totals)
+        days.append({"day": key, "state": state, "totals": totals, "entryIds": sorted(json.loads(row["ids"])) if totals else []})
+    sums = total(logged) if logged else {}
+    coverage = {k: sum(k in row for row in logged) for k in sums}
+    return {"firstDay": first.isoformat(), "lastDay": last.isoformat(), "asOf": today.isoformat(),
+            "daysElapsed": elapsed, "daysLogged": len(logged), "totals": sums or None,
+            "dailyAverage": {k: round(v / coverage[k], 1) for k, v in sums.items()} or None,
+            "daysReported": coverage, "days": days, "unreadableLines": snapshot.get("unreadableLines", 0)}
+
+
 def parse_day(value: str | None, zone: ZoneInfo, now: datetime) -> str:
     if value in (None, "today"):
         return now.astimezone(zone).date().isoformat()
@@ -629,6 +713,10 @@ def main(argv: list[str] | None = None, stdin=sys.stdin, stdout=sys.stdout, now:
     query.add_argument("--to", dest="last")
     query.add_argument("--limit", type=int, default=200)
     query.add_argument("--include-private", **private)
+    period = commands.add_parser("food-period", help="indexed meal totals and coverage for a local calendar period")
+    period.add_argument("period", choices=("day", "week", "month", "quarter", "year"))
+    period.add_argument("anchor", nargs="?", default="today")
+    period.add_argument("--tracking-start", help="exclude earlier days from official statistics")
     commands.add_parser("rebuild", help="rebuild the SQLite view from the event files")
     commands.add_parser("sql", help="run one SELECT against the SQLite view").add_argument("statement")
     commands.add_parser("migrate-meals", help="one time: replay the old meal log into this log")
@@ -683,6 +771,10 @@ def main(argv: list[str] | None = None, stdin=sys.stdin, stdout=sys.stdout, now:
                     and (not args.source or e["source"] == args.source) and (not args.first or e["day"] >= args.first)
                     and (not args.last or e["day"] <= args.last)]
             result = {"count": len(rows), "entries": rows[-args.limit:] if args.limit > 0 else rows}
+        elif args.command == "food-period":
+            anchor = date.fromisoformat(parse_day(args.anchor, need_zone(), moment))
+            start = date.fromisoformat(parse_day(args.tracking_start, zone, moment)) if args.tracking_start else None
+            result = food_period(root, *calendar_bounds(args.period, anchor), moment.astimezone(zone).date(), start)
         elif args.command == "rebuild":
             result = rebuild(root)
         elif args.command == "sql":

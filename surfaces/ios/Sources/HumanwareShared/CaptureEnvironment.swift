@@ -32,6 +32,8 @@ public struct CaptureEnvironment: Sendable {
     }
 
     public var threadCache: URL { container.appendingPathComponent("threads.json") }
+    /// The last dashboard feed, for when the private network is off.
+    public var dashboardCache: URL { container.appendingPathComponent("dashboard.json") }
 
     /// Who holds a background upload session. Each process kind has its own,
     /// because two processes must never hold one session at the same time.

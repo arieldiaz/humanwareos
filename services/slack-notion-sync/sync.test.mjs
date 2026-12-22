@@ -35,8 +35,29 @@ import {
   humanClaimedStatus,
   titleFromSlackText,
   validateInput,
+  repairThreadTitle,
   writeManagedBotStatus,
 } from "./sync.mjs";
+
+test("only repair a managed bot’s own generated Slack session title", async () => {
+  const bots = [{userId: "B", token: "bot"}];
+  const writes = [];
+  const repair = (title, user = "B", participants = ["B"], thread_ts = "1.2") => repairThreadTitle({
+    channelId: "C123", channelName: "inbox",
+    root: {type: "message", ts: "1.2", thread_ts, user, text: "Q &amp; A; next steps",
+      agent_session: {title, agent_bot_user_ids: participants}},
+  }, bots, async (...args) => writes.push(args));
+  const key = "slack:channel:c123:thread:1.2";
+  for (const title of [key, key.replaceAll(":", "_"), "slack_g-c123", "slack:team-#inbox", "slack_team-_inbox"]) {
+    await repair(title);
+    assert.deepEqual(writes.pop(), ["bot", "agents.sessions.rename", {channel_id: "C123", thread_ts: "1.2", title: "Q & A, next steps"}]);
+  }
+  for (const name of [undefined, "My title", "slack: notes", "slack_g-c999", key + "3", "slack:team-#other"]) await repair(name);
+  await repair(key, "human");
+  await repair(key, "B", ["other"]);
+  await repair(key, "B", ["B"], "1.1");
+  assert.deepEqual(writes, []);
+});
 
 test("recognizes a runtime entrypoint whose path contains spaces", () => {
   const entrypoint = "/Users/admin/Library/Application Support/HumanwareOS/sync.mjs";

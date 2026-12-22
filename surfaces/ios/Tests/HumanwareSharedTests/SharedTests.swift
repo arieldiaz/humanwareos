@@ -23,6 +23,8 @@ private func info(_ overrides: [String: Any] = [:], remove: [String] = []) -> [S
     #expect(configuration.privateOrigin.absoluteString == "https://os.example.com/")
     #expect(configuration.threadsURL.absoluteString == "https://os.example.com/capture/threads")
     #expect(configuration.todayURL.absoluteString == "https://os.example.com/")
+    #expect(configuration.dashboardPageURL.absoluteString == "https://os.example.com/dashboard/")
+    #expect(configuration.dashboardURL.absoluteString == "https://os.example.com/dashboard/data.json")
     #expect(configuration.clientLabel == "ios/1.2 (34)")
     #expect(configuration.contexts == [
         CaptureContext(id: "life", label: "Life", lightHex: "287CC7", darkHex: "6AAFE8"),

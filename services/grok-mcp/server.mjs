@@ -12,6 +12,7 @@ import { Bridge, validateConfig } from "./bridge.mjs";
 
 const RUNTIME_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const DEFAULT_CONFIG = resolve(RUNTIME_ROOT, "config/services/grok-mcp.json");
+const MAX_PHOTO = 8 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 1_048_576;
 const IDENTIFIER = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
 const CONVERSATION = z.string().min(1).max(512);
@@ -117,6 +118,52 @@ export function buildMcpServer(bridge) {
     },
     tool((input) => bridge.stageArtifact(input)),
   );
+
+  if (bridge.client.capture === true) {
+    server.registerTool("capture", {
+      description: "Submit one photo and/or dictated note. Use meal for food consumed. Encode the actual photo programmatically as standard base64 without a data URI (8 MiB max). Retry unchanged including timestamp. Receipt means queued, not logged.",
+      inputSchema: {
+        context: z.enum(["meal", "journal", "place", "general"]),
+        capturedAt: z.iso.datetime({ offset: true }),
+        note: z.string().trim().min(1).max(20000).optional(),
+        photoBase64: z.string().min(1).max(4 * Math.ceil(MAX_PHOTO / 3)).optional(),
+        place: z.string().trim().min(1).max(100).optional(),
+        latitude: z.number().min(-90).max(90).optional(),
+        longitude: z.number().min(-180).max(180).optional(),
+      },
+    }, tool(async ({ context, capturedAt, note, photoBase64, place, latitude, longitude }) => {
+      if (!note && !photoBase64) throw new Error("photo or note required");
+      if ((latitude == null) !== (longitude == null)) throw new Error("send both coordinates");
+      const { Store, VoiceIntake, itemType } = await import("../voice-intake/intake.mjs");
+      const source = "mcp:" + bridge.client.id;
+      const form = new FormData();
+      const fields = { context, capturedAt, note, locationName: place, latitude, longitude,
+        deviceName: label, deviceModel: source, client: source };
+      for (const [key, value] of Object.entries(fields)) if (value != null) form.set(key, String(value));
+      if (photoBase64) {
+        const bytes = Buffer.from(photoBase64, "base64");
+        const type = itemType(bytes);
+        if (bytes.length > MAX_PHOTO || bytes.toString("base64") !== photoBase64 || type?.kind !== "photo") {
+          throw new Error("invalid photo");
+        }
+        form.set("file", new Blob([bytes]), "capture." + type.ext);
+      }
+      // Only enqueue. The existing intake worker owns all downstream effects.
+      const config = bridge.intakeConfig;
+      const dir = config.dataDir ?? resolve(bridge.dataRoot, "working/projects/voice-intake");
+      const evidenceRoot = config.evidenceRoot ?? resolve(bridge.dataRoot, "evidence/voice/captures");
+      const store = new Store(resolve(dir, "captures.sqlite3"));
+      try {
+        const intake = new VoiceIntake({ store, config, evidenceRoot });
+        const { status, captureId } = await intake.accept(form, { tokenId: source });
+        return { status, captureId };
+      } catch (error) {
+        throw new Error(error.status ? error.message : "capture unavailable");
+      } finally {
+        store.db.close();
+      }
+    }));
+  }
 
   if (bridge.client.healthLog) {
     server.registerTool(
@@ -248,7 +295,7 @@ function json(res, status, body, headers = {}) {
   res.end(content);
 }
 
-export function createBridgeHttpServer({ config, dataRoot, token, ownerPassword, keys = {} }) {
+export function createBridgeHttpServer({ config, dataRoot, token, ownerPassword, intakeConfig = {}, keys = {} }) {
   validateConfig(config);
   if (!dataRoot || !resolve(dataRoot).startsWith("/")) throw new Error("HUMANWARE_DATA_ROOT must be absolute");
   if (!token || token.length < 32) throw new Error("GROK_MCP_TOKEN must contain at least 32 characters");
@@ -258,11 +305,12 @@ export function createBridgeHttpServer({ config, dataRoot, token, ownerPassword,
   const doors = new Map();
   for (const client of config.clients) {
     const bridge = new Bridge({ client, dataRoot });
+    bridge.intakeConfig = intakeConfig;
     const handler = createMcpHandler(() => buildMcpServer(bridge));
     const key = usableKey(keys[client.id], token);
     // A missing key closes that door's key access and leaves the other doors serving.
     if (client.keyEnv && !key) console.error(`grok-mcp: ${client.keyEnv} is missing or too short; key access to ${client.mountPath} is closed`);
-    doors.set(client.mountPath, { client, bridge, handler, key, nodeHandler: toNodeHandler(handler, { maxRequestBodySize: MAX_REQUEST_BYTES }) });
+    doors.set(client.mountPath, { client, bridge, handler, key, nodeHandler: toNodeHandler(handler, { maxRequestBodySize: client.capture === true ? 12 * MAX_REQUEST_BYTES : MAX_REQUEST_BYTES }) });
   }
   const publicHost = new URL(config.publicOrigin).hostname;
   const validateHost = hostHeaderValidation([publicHost, "localhost", "127.0.0.1", "[::1]"]);
@@ -395,7 +443,9 @@ export async function loadRuntime() {
   const token = process.env.GROK_MCP_TOKEN;
   const ownerPassword = process.env.GROK_MCP_OWNER_PASSWORD;
   const keys = Object.fromEntries(config.clients.filter((client) => client.keyEnv).map((client) => [client.id, process.env[client.keyEnv]]));
-  return { config, dataRoot, token, ownerPassword, keys };
+  const intakeConfig = config.clients.some(client => client.capture === true)
+    ? JSON.parse(await readFile(resolve(dirname(configPath), "voice-intake/config.json"), "utf8")) : {};
+  return { config, dataRoot, token, ownerPassword, keys, intakeConfig };
 }
 
 if (process.argv[1] && await realpath(process.argv[1]) === fileURLToPath(import.meta.url)) {

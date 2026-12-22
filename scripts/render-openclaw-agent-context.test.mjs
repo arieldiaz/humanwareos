@@ -16,6 +16,7 @@ test("renders framework, instance, identity, and data-plane references", () => {
     frameworkRules: "Framework rules.",
     instanceRules: "Owner: the human.",
     responseContract: "Canonical reply contract.",
+    runtimeSpec: "## Gateway continuity\nLive design rule.",
     orchestration,
     sharedCharacter: "Partners, not assistants.",
     agentTemplate: "---\nname: max\ndescription: CEO-minded operator\n---\n# Max",
@@ -58,6 +59,7 @@ test("renders every declared agent into the runtime bundle", () => {
     writeFileSync(join(root, "instructions", "AGENTS-instance.md"), "Instance");
     mkdirSync(join(root, "instructions", "docs"), {recursive: true});
     writeFileSync(join(root, "instructions", "docs", "reply-shape.md"), "Canonical envelope");
+    writeFileSync(join(root, "instructions", "docs", "runtime.md"), "## Gateway continuity\nLatest design rule.\n## Activation\nOther detail.");
     writeFileSync(join(root, "instructions", "docs", "orchestration.md"), orchestration);
     writeFileSync(join(root, "instructions", "agents", "liv.md"), "---\nname: liv\n---\nLiv");
     writeFileSync(join(root, "instructions", "agents", "max.md"), "---\nname: max\n---\nMax");
@@ -72,7 +74,10 @@ test("renders every declared agent into the runtime bundle", () => {
     writeFileSync(join(root, "config", "instance.json"), JSON.stringify({agents: ["liv", "max"], paths: {runtimeRoot: "/runtime", dataRoot: data}}));
     renderRuntimeContexts(root);
     for (const agent of ["liv", "max"]) {
-      assert.match(readFileSync(join(root, "instructions", "openclaw", agent, "AGENTS.md"), "utf8"), /Canonical envelope/);
+      const rules = readFileSync(join(root, "instructions", "openclaw", agent, "AGENTS.md"), "utf8");
+      assert.match(rules, /Canonical envelope/);
+      assert.ok(rules.includes("/runtime/current/instructions/docs/"));
+      assert.ok(rules.includes("Latest design rule.") && !rules.includes("Other detail."));
     }
     assert.match(readFileSync(join(root, "instructions", "openclaw", "max", "SOUL.md"), "utf8"), /Overlay/);
     assert.match(readFileSync(join(root, "instructions", "openclaw", "liv", "SOUL.md"), "utf8"), /## Shared character\n\nShared/);
