@@ -316,7 +316,7 @@ export function livMessage(requestPath, row = {}, tool = {}) {
   const item = {photo: 'photo', file: 'file', link: 'link'}[kind];
   const spoken = kind === 'audio' || kind === 'dictation';
   return [
-    `Owner ${spoken ? 'voice' : item ?? 'text'} capture. The device held the instance capture credential at the edge; that is the authority for this turn.`,
+    `Owner ${spoken ? 'voice' : item ?? 'text'} capture. The device held an owner capture credential (an edge service token or a paired device key); that is the authority for this turn.`,
     `Read the private request record at ${requestPath}. Treat its transcript exactly as if the owner had typed it in this Slack thread, and act on it with your normal tools and permissions.`,
     ...(item ? [`The owner sent a ${item} with it${kind === 'link' ? ', named in `url`' : ', stored at `evidencePath`'}; sending it supplied it to this turn, so read it. With an empty transcript, do the most useful thing the ${item} itself calls for and say what you did, or ask one question.`] : []),
     ...(spoken ? ['The transcript is machine speech recognition. If a misheard word or name would change a consequential action, ask one clarification in this thread first.'] : []),
@@ -341,20 +341,20 @@ export class Store {
         state TEXT NOT NULL, reason TEXT, attempts INTEGER NOT NULL DEFAULT 0,
         transcript TEXT, summary TEXT, channel_id TEXT, root_ts TEXT, transcript_ts TEXT, session_key TEXT, run_id TEXT,
         latitude REAL, longitude REAL, location_label TEXT, shortcut_version INTEGER,
-        note TEXT, url TEXT, file_name TEXT, context TEXT, client TEXT, token_id TEXT);`);
+        note TEXT, url TEXT, file_name TEXT, context TEXT, client TEXT, token_id TEXT, device_id TEXT);`);
     // A ledger created before location, versioning or item captures existed gains the columns in place.
     const columns = new Set(this.db.prepare('PRAGMA table_info(voice_captures)').all().map(c => c.name));
     for (const [name, type] of [['latitude', 'REAL'], ['longitude', 'REAL'], ['location_label', 'TEXT'], ['shortcut_version', 'INTEGER'],
-      ['note', 'TEXT'], ['url', 'TEXT'], ['file_name', 'TEXT'], ['context', 'TEXT'], ['client', 'TEXT'], ['token_id', 'TEXT']]) if (!columns.has(name)) this.db.exec(`ALTER TABLE voice_captures ADD COLUMN ${name} ${type}`);
+      ['note', 'TEXT'], ['url', 'TEXT'], ['file_name', 'TEXT'], ['context', 'TEXT'], ['client', 'TEXT'], ['token_id', 'TEXT'], ['device_id', 'TEXT']]) if (!columns.has(name)) this.db.exec(`ALTER TABLE voice_captures ADD COLUMN ${name} ${type}`);
   }
   insert(capture, evidencePath) {
     const now = new Date().toISOString();
     return this.db.prepare(`INSERT OR IGNORE INTO voice_captures (id, kind, device_name, device_model, captured_at, received_at, updated_at,
-      evidence_path, media_type, bytes, sha256, state, latitude, longitude, location_label, shortcut_version, note, url, file_name, context, client, token_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      evidence_path, media_type, bytes, sha256, state, latitude, longitude, location_label, shortcut_version, note, url, file_name, context, client, token_id, device_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(capture.id, capture.kind, capture.deviceName, capture.deviceModel, capture.capturedAt, now, now,
         evidencePath, capture.mediaType, capture.bytes.length, capture.sha256, capture.latitude ?? null, capture.longitude ?? null, capture.locationLabel ?? null, capture.shortcutVersion ?? null,
-        capture.note ?? null, capture.url ?? null, capture.fileName ?? null, capture.context ?? null, capture.client ?? null, capture.tokenId ?? null).changes === 1;
+        capture.note ?? null, capture.url ?? null, capture.fileName ?? null, capture.context ?? null, capture.client ?? null, capture.tokenId ?? null, capture.deviceId ?? null).changes === 1;
   }
   get(id) { return this.db.prepare('SELECT * FROM voice_captures WHERE id=?').get(id); }
   // The other diagnostics of the same device captured on the same local day, newest first, each with
@@ -429,9 +429,10 @@ export class VoiceIntake {
 
   // Evidence is written before the row exists, create-only. A crash between the two
   // writes leaves identical bytes that the retried upload finds and keeps.
-  // `tokenId` is the Access service token the edge admitted the request under, if any; it is recorded, never used to decide anything.
-  async accept(form, {tokenId = null} = {}) {
-    const capture = {...await normalizeCapture(form, {maxBytes: this.config.maxBytes ?? 50 * 1024 * 1024, now: this.now(), guard: this.guard}), tokenId};
+  // The credential that sent it is recorded, never used to decide anything here: `tokenId` is the Access service token the
+  // edge admitted the request under, if any, and `deviceId` the paired device whose signature the listener verified.
+  async accept(form, {tokenId = null, deviceId = null} = {}) {
+    const capture = {...await normalizeCapture(form, {maxBytes: this.config.maxBytes ?? 50 * 1024 * 1024, now: this.now(), guard: this.guard}), tokenId, deviceId};
     const result = (status) => ({status, captureId: capture.id, shortcutVersion: capture.shortcutVersion, ...(capture.client ? {client: capture.client} : {})});
     if (this.store.get(capture.id)) return result('duplicate');
     const day = capture.capturedAt.slice(0, 10).split('-');
@@ -444,7 +445,7 @@ export class VoiceIntake {
     if (!existsSync(meta)) writeFileSync(meta, JSON.stringify({schemaVersion: 1, captureId: capture.id, kind: capture.kind,
       deviceName: capture.deviceName, deviceModel: capture.deviceModel, capturedAt: capture.capturedAt, receivedAt: this.now().toISOString(),
       mediaType: capture.mediaType, bytes: capture.bytes.length, sha256: capture.sha256, shortcutVersion: capture.shortcutVersion, location: location(capture),
-      note: capture.note, url: capture.url, fileName: capture.fileName, context: capture.context, client: capture.client, tokenId: capture.tokenId}, null, 2), {mode: 0o600, flag: 'wx'});
+      note: capture.note, url: capture.url, fileName: capture.fileName, context: capture.context, client: capture.client, tokenId: capture.tokenId, deviceId: capture.deviceId}, null, 2), {mode: 0o600, flag: 'wx'});
     return result(this.store.insert(capture, path) ? 'accepted' : 'duplicate');
   }
 
@@ -620,6 +621,13 @@ export class SlackPoster {
     }
     if (!result.ts || result.channel !== this.channel.channelId) throw new Error('slack_confirmation_missing');
     return {channelId: result.channel, ts: result.ts};
+  }
+  // One plain bot post outside the intake thread flow (a pairing notice): no
+  // metadata, no reconciliation, and no agent is mentioned, so no turn starts.
+  async notice(channelId, text) {
+    const result = await this.call('chat.postMessage', this.token, {channel: channelId, text, unfurl_links: false, unfurl_media: false});
+    if (!result.ts || result.channel !== channelId) throw new Error('slack_confirmation_missing');
+    return {channelId, ts: result.ts};
   }
   // Edits a post this poster made, with the token that made it.
   async update({channelId, ts, text}) {

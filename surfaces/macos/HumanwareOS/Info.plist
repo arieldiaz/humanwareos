@@ -14,6 +14,17 @@
 	<string>Helm</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.humanwareos.menubar.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>humanwareos-mac</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleShortVersionString</key>
 	<string>0.2.12</string>
 	<key>CFBundleVersion</key>

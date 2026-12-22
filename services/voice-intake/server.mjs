@@ -1,11 +1,12 @@
 import http from 'node:http';
 import {execFile} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {createReadStream, readFileSync} from 'node:fs';
 import {mkdir, open, readFile, readdir, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
+import {DEVICE_CAPTURE_PATH, Devices, pairingNotice} from './devices.mjs';
 import {SlackPoster, Store, VoiceIntake, audioGuard, ollamaFormatter, ollamaSummarizer, sentMessage} from './intake.mjs';
 import {isMainModule} from './shortcut.mjs';
 import {whisperCppTranscriber} from './transcriber.mjs';
@@ -21,6 +22,8 @@ const MESSAGES = {
   invalid_url: 'Not sent: link unreadable', invalid_note: 'Not sent: note unreadable', note_too_long: 'Not sent: note too long',
   silent_audio: 'Recording was silent: check the Mac\'s input device in System Settings → Sound', too_short: 'Recording was too short',
   form_required: 'Not sent: upload unreadable', invalid_form: 'Not sent: upload unreadable', unavailable: 'Mini unavailable: try again soon', idle_timeout: 'Not sent: upload stalled', aborted: 'Not sent: upload interrupted',
+  malformed_signature: 'Not sent: this device is not paired', unknown_device: 'Not sent: this device is not paired', revoked_device: 'Not sent: this device is not paired',
+  bad_signature: 'Not sent: this device is not paired', body_mismatch: 'Not sent: upload damaged', busy: 'Busy: it will retry',
 };
 
 function send(response, status, value) {
@@ -101,47 +104,85 @@ export async function clearSpool(dir) {
   await Promise.all((await readdir(dir)).filter(name => SPOOL.test(name)).map(name => rm(join(dir, name), {force: true})));
 }
 
-// Capture listener: the only target of the edge tunnel, which enforces the
-// Cloudflare Access service token before a request reaches loopback. Every
-// rejection is logged with its reason, request framing, elapsed time, and bytes
-// received, never the body or the Access headers. A body may take as long as it
-// likes while bytes keep arriving; it is cut only after idleMs without any.
+// Capture listener: the only target of the edge tunnel. `/capture` is reached
+// only through the edge, which enforces the Cloudflare Access service token
+// before a request reaches loopback. `/device/capture` is reached without edge
+// authentication and requires a paired device's signature instead, checked
+// from the headers before any of the body is read (see devices.mjs); it never
+// reads the Access header. Every rejection is logged with its reason, request
+// framing, elapsed time, and bytes received, never the body, the signature, or
+// the Access headers. A body may take as long as it likes while bytes keep
+// arriving; it is cut only after idleMs without any.
 export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60000, spoolDir = join(tmpdir(), 'voice-intake-spool'),
-  log = (entry) => console.error(JSON.stringify(entry))} = {}) {
+  devices, maxDeviceUploads = 4, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
+  // Multipart framing adds a little to the payload limit.
+  const limit = maxBytes + 64 * 1024;
+  // Signed bodies being received now: at most maxDeviceUploads, and one per body digest per device,
+  // so a recorded request replayed slowly holds one slot, not all of them.
+  const receiving = new Set();
+  let deviceUploads = 0;
   return async (request, response) => {
     const requestId = randomUUID();
     const started = Date.now();
     let received = 0;
     const path = join(spoolDir, `upload-${requestId}.part`);
-    let file, idle = false, timer;
+    let file, idle = false, timer, deviceId = null, slot = null;
     const cleanup = async () => { clearTimeout(timer); await file?.close().catch(() => {}); file = undefined; await rm(path, {force: true}).catch(() => {}); };
     // The spool file is gone before the device hears the rejection.
     const fail = async (status, reason, detail) => {
       await cleanup();
       log({at: new Date().toISOString(), event: 'capture_rejected', requestId, status, reason, contentType: request.headers['content-type'] ?? null,
-        contentLength: request.headers['content-length'] ?? null, elapsedMs: Date.now() - started, receivedBytes: received, ...(detail ? {detail} : {})});
+        contentLength: request.headers['content-length'] ?? null, elapsedMs: Date.now() - started, receivedBytes: received,
+        ...(deviceId ? {deviceId} : {}), ...(detail ? {detail} : {})});
       send(response, status, {error: reason, requestId, message: MESSAGES[reason] ?? 'Not sent: bad request'});
+    };
+    // A refusal before the body: answer and close the connection without reading it.
+    const refuse = async (status, reason) => {
+      response.setHeader('connection', 'close');
+      response.once('finish', () => request.destroy());
+      return fail(status, reason);
     };
     try {
       if (request.method === 'GET' && request.url === '/health') return health(intake, response);
-      if (request.method !== 'POST' || request.url !== '/capture') return send(response, 404, {error: 'not_found'});
+      const paired = request.url === DEVICE_CAPTURE_PATH;
+      if (request.method !== 'POST' || !(request.url === '/capture' || (paired && devices))) return send(response, 404, {error: 'not_found'});
+      let auth;
+      if (paired) {
+        auth = devices.authenticate(request, {maxBytes: limit});
+        deviceId = auth.device?.id ?? auth.deviceId ?? null;
+        if (auth.reason) return await refuse(auth.status, auth.reason);
+        const key = `${deviceId}:${auth.digest}`;
+        if (deviceUploads >= maxDeviceUploads || receiving.has(key)) return await refuse(429, 'busy');
+        deviceUploads += 1; receiving.add(slot = key);
+      }
+      const hash = paired ? createHash('sha256') : null;
       await mkdir(spoolDir, {recursive: true, mode: 0o700});
       file = await open(path, 'wx', 0o600);
       const arm = () => { timer = setTimeout(() => { idle = true; request.destroy(); }, idleMs); };
       arm();
-      // Multipart framing adds a little to the payload limit.
       for await (const chunk of request) {
         clearTimeout(timer);
         received += chunk.length;
-        if (received > maxBytes + 64 * 1024) return await fail(413, 'oversized');
+        if (received > limit) return await (paired ? refuse(413, 'oversized') : fail(413, 'oversized'));
+        hash?.update(chunk);
         await file.write(chunk);
         arm();
       }
       clearTimeout(timer);
       await file.close(); file = undefined;
+      if (paired) {
+        // The signature named this body's digest; any other body was not what the device signed.
+        if (hash.digest('hex') !== auth.digest) return await fail(400, 'body_mismatch');
+        // A revocation that landed while the body was arriving applies to this request too.
+        if (devices.get(deviceId)?.revoked_at) return await fail(401, 'revoked_device');
+      }
       const body = await readFile(path);
       await rm(path, {force: true});
-      const result = await intake.accept(parseForm(body, request.headers['content-type']), {tokenId: accessTokenId(request.headers['cf-access-jwt-assertion'])});
+      const form = parseForm(body, request.headers['content-type']);
+      // A paired capture is named as the device was paired, whatever the form claims; the id digests that name too.
+      if (paired) { form.set('deviceName', auth.device.name); form.set('deviceModel', auth.device.model); }
+      const result = await intake.accept(form, paired ? {deviceId} : {tokenId: accessTokenId(request.headers['cf-access-jwt-assertion'])});
+      if (paired && result.status === 'accepted') devices.touch(deviceId);
       intake.drain();
       return send(response, result.status === 'accepted' ? 202 : 200, {...result, requestId, message: sentMessage(result)});
     } catch (error) {
@@ -149,6 +190,7 @@ export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60
       if (request.aborted || error.code === 'ECONNRESET') return await fail(499, 'aborted');
       return error.status ? await fail(error.status, error.message) : await fail(503, 'unavailable', error.message);
     } finally {
+      if (slot) { deviceUploads -= 1; receiving.delete(slot); }
       await cleanup();
     }
   };
@@ -159,9 +201,11 @@ export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60
 // file at /item/<id>, with byte ranges for media players. Only types the
 // capture listener recognized from their bytes are ever stored, and each is
 // served under that type with sniffing disabled.
-export function audioHandler(intake) {
+export function audioHandler(intake, {devices, privateOrigin, captureOrigin, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
+  const manage = devices && devicesHandler(devices, {privateOrigin, captureOrigin, notify, log});
   return async (request, response) => {
     if (request.method === 'GET' && request.url === '/health') return health(intake, response);
+    if (manage && /^\/devices(\/|$)/.test(request.url ?? '')) return manage(request, response);
     const [, route, id] = (request.method === 'GET' && /^\/(audio|item)\/([0-9a-f]{32})$/.exec(request.url ?? '')) || [];
     const row = id && intake.store.get(id);
     if (!row || !(route === 'audio' ? row.kind === 'audio' : row.kind === 'photo' || row.kind === 'file')) return send(response, 404, {error: 'not_found'});
@@ -175,6 +219,81 @@ export function audioHandler(intake) {
     response.writeHead(range ? 206 : 200, {...HEADERS, 'content-type': row.media_type, 'accept-ranges': 'bytes', 'content-length': end - start + 1,
       'content-disposition': `inline; filename="${id}.${row.evidence_path.split('.').pop()}"`, ...(range ? {'content-range': `bytes ${start}-${end}/${row.bytes}`} : {})});
     createReadStream(row.evidence_path, {start, end}).pipe(response);
+  };
+}
+
+// The Devices page and its endpoints, served only by the originals listener and
+// so only behind the private domain's boundary. Whoever reaches that boundary
+// can pair and revoke, so every pairing is announced to the owner (`notify`)
+// before the device can be used, and one that cannot be announced is undone. The page's own requests must come from the private
+// origin (Origin header and JSON body, which a page elsewhere cannot send
+// without a preflight this listener never answers). Pairing itself comes from
+// the app, which holds the one-time ticket and proves it holds the key.
+const PAGE = join(import.meta.dirname, 'devices');
+const ASSETS = {'/devices/': ['index.html', 'text/html; charset=utf-8'], '/devices/devices.js': ['devices.js', 'text/javascript; charset=utf-8'],
+  '/devices/view.js': ['view.js', 'text/javascript; charset=utf-8'], '/devices/devices.css': ['devices.css', 'text/css; charset=utf-8']};
+const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+export function devicesHandler(devices, {privateOrigin, captureOrigin, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
+  const origin = privateOrigin ? new URL(privateOrigin).origin : null;
+  const captureUrl = captureOrigin ? new URL(DEVICE_CAPTURE_PATH, captureOrigin).href : null;
+  const json = async (request) => {
+    if (!/^application\/json\s*(;|$)/i.test(request.headers['content-type'] ?? '')) throw reject(415, 'json_required');
+    let size = 0; const chunks = [];
+    for await (const chunk of request) { size += chunk.length; if (size > 16 * 1024) throw reject(413, 'oversized'); chunks.push(chunk); }
+    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw reject(400, 'invalid_json'); }
+  };
+  // The page's own requests: from the private origin's own pages, never another site.
+  const sameOrigin = (request) => Boolean(origin) && request.headers.origin === origin
+    && (request.headers['sec-fetch-site'] == null || request.headers['sec-fetch-site'] === 'same-origin');
+  return async (request, response) => {
+    const {method, url} = request;
+    try {
+      if (method === 'GET' && url === '/devices') { response.writeHead(308, {...HEADERS, location: 'devices/'}); return response.end(); }
+      if (method === 'GET' && ASSETS[url]) {
+        const [file, type] = ASSETS[url];
+        response.writeHead(200, {...HEADERS, 'content-type': type, 'content-security-policy': PAGE_POLICY, 'x-frame-options': 'DENY'});
+        return response.end(await readFile(join(PAGE, file)));
+      }
+      if (method === 'GET' && url === '/devices/list') return send(response, 200, {devices: devices.list(), pairing: Boolean(captureUrl && notify)});
+      if (method !== 'POST') return send(response, 404, {error: 'not_found'});
+      if (url === '/devices/ticket' || url === '/devices/revoke') {
+        if (!sameOrigin(request)) return send(response, 403, {error: 'cross_origin'});
+        const body = await json(request);
+        if (url === '/devices/revoke') {
+          if (!devices.revoke(body?.id)) return send(response, 404, {error: 'not_found'});
+          log({at: new Date().toISOString(), event: 'device_revoked', deviceId: body.id});
+          return send(response, 200, {revoked: body.id});
+        }
+        if (!captureUrl || !notify) return send(response, 503, {error: 'pairing_not_configured'});
+        const ticket = devices.mint();
+        return ticket ? send(response, 201, {...ticket, captureUrl}) : send(response, 429, {error: 'too_many_tickets'});
+      }
+      if (url === '/devices/pair') {
+        // The app posts this; a browser page never does.
+        if (request.headers.origin != null) return send(response, 403, {error: 'cross_origin'});
+        if (!captureUrl || !notify) return send(response, 503, {error: 'pairing_not_configured'});
+        const result = devices.pair(await json(request) ?? {});
+        if (result.error) {
+          log({at: new Date().toISOString(), event: 'pairing_refused', reason: result.error});
+          return send(response, result.error === 'invalid_ticket' ? 403 : 400, {error: result.error});
+        }
+        // The device id is returned only after the owner has been told, and the device is unusable until then.
+        try {
+          await notify(result);
+        } catch (error) {
+          devices.forget(result.deviceId);
+          log({at: new Date().toISOString(), event: 'pairing_unconfirmed', deviceId: result.deviceId, detail: String(error.message).slice(0, 200)});
+          return send(response, 503, {error: 'pairing_unconfirmed'});
+        }
+        devices.confirm(result.deviceId);
+        log({at: new Date().toISOString(), event: 'device_paired', deviceId: result.deviceId});
+        return send(response, 201, {deviceId: result.deviceId, captureUrl});
+      }
+      return send(response, 404, {error: 'not_found'});
+    } catch (error) {
+      return send(response, error.status ?? 503, {error: error.status ? error.message : 'unavailable'});
+    }
   };
 }
 
@@ -197,7 +316,8 @@ if (isMainModule(import.meta.url, process.argv[1])) {
   if (!token) throw new Error('voice_intake_slack_token_missing');
   // Optional owner token: root and transcript appear as the owner, never mentioning the agent.
   const userToken = process.env.VOICE_INTAKE_SLACK_USER_TOKEN;
-  const channel = JSON.parse(readFileSync(join(runtime, 'config/channels/slack.json'))).registry[config.slackChannel ?? 'inbox'];
+  const registry = JSON.parse(readFileSync(join(runtime, 'config/channels/slack.json'))).registry;
+  const channel = registry[config.slackChannel ?? 'inbox'];
   const {slackApi} = await import('../../ops/openclaw/plugins/run-signature/plugin-runtime.mjs');
   const stateDir = config.dataDir ?? join(data, 'working/projects/voice-intake');
   const store = new Store(join(stateDir, 'captures.sqlite3'));
@@ -209,9 +329,15 @@ if (isMainModule(import.meta.url, process.argv[1])) {
   const spoolDir = config.spoolDir ?? join(stateDir, 'spool');
   await clearSpool(spoolDir);
   // The handler enforces the idle limit; requestTimeout is only a backstop on total upload time.
+  const devices = new Devices(store.db);
+  // Pairing notices go to the registry's `noticeChannel` (default `ops`), else the intake channel.
+  const noticeChannel = registry[config.noticeChannel ?? 'ops'] ?? channel;
+  const devicesUrl = new URL(config.devicesPath ?? '/voice-intake/devices/', config.privateOrigin).href;
+  const notify = (paired) => slack.notice(noticeChannel.channelId, pairingNotice(paired, {devicesUrl, timeZone: config.timeZone}));
   const capture = http.createServer({headersTimeout: 30000, requestTimeout: MAX_UPLOAD_MS},
-    captureHandler(intake, {maxBytes: config.maxBytes, idleMs: config.idleTimeoutMs, spoolDir}));
-  const audio = http.createServer({requestTimeout: 30000}, audioHandler(intake));
+    captureHandler(intake, {maxBytes: config.maxBytes, idleMs: config.idleTimeoutMs, spoolDir, devices}));
+  const audio = http.createServer({requestTimeout: 30000},
+    audioHandler(intake, {devices, privateOrigin: config.privateOrigin, captureOrigin: config.captureOrigin, notify}));
   capture.listen(Number(config.capturePort ?? 8800), '127.0.0.1');
   audio.listen(Number(config.audioPort ?? 8801), '127.0.0.1', () => {
     tick();

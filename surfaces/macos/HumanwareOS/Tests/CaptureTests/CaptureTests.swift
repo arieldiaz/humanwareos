@@ -1,13 +1,43 @@
 import AVFAudio
 import Carbon.HIToolbox
+import CryptoKit
 import Foundation
 import HumanwareKit
 import Testing
 @testable import Capture
 
-// Neutral fixtures only: example hosts, a made-up Mac, no real credentials. Nothing here touches the network.
-private let enrolled = DeviceCredential(device: "test-mac", clientId: "test-id", clientSecret: "test-secret", host: "intake.example.com")
-private let code = #"{"v":1,"host":"intake.example.com","device":"test-mac","clientId":"test-id","clientSecret":"test-secret"}"#
+// Neutral fixtures only: example hosts, a made-up Mac, throwaway keys. Nothing here touches the network.
+private let key = try! DeviceKey.generate(secureEnclave: false)
+private let paired = PairedDevice(deviceId: "0123456789abcdef0123456789abcdef", captureURL: URL(string: "https://intake.example.com/device/capture")!,
+                                  pairedWith: "os.example.com", name: "Test Mac", key: key)
+private let ticket = String(repeating: "t", count: 43)
+private let link = URL(string: "humanwareos-mac://pair?url=https%3A%2F%2Fos.example.com%2Fvoice-intake%2Fdevices%2Fpair&capture=https%3A%2F%2Fintake.example.com%2Fdevice%2Fcapture&ticket=\(ticket)")!
+
+/// The private domain's pairing endpoint, faked: it counts calls and pairs as `deviceId`.
+private final class FakePairing: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var calls = 0
+    var transport: PairingTransport {
+        { [self] request in
+            lock.withLock { calls += 1 }
+            let body = try JSONSerialization.data(withJSONObject: ["deviceId": "fedcba9876543210fedcba9876543210", "captureUrl": "https://intake.example.com/device/capture"])
+            return (body, HTTPURLResponse(url: request.url!, statusCode: 201, httpVersion: nil, headerFields: nil)!)
+        }
+    }
+}
+
+/// Checks an upload's signature the way the service does.
+private func signatureVerifies(_ upload: URLRequest, _ body: Data, key: DeviceKey) throws -> Bool {
+    let digest = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+    guard upload.value(forHTTPHeaderField: DeviceSignature.digestHeader) == digest,
+          let deviceId = upload.value(forHTTPHeaderField: DeviceSignature.deviceHeader),
+          let signature = upload.value(forHTTPHeaderField: DeviceSignature.signatureHeader).flatMap({ Data(base64Encoded: $0) }),
+          let publicKey = Data(base64Encoded: try key.publicKey()) else { return false }
+    let canonical = DeviceSignature.canonical(method: "POST", path: "/device/capture", deviceId: deviceId,
+                                              contentType: upload.value(forHTTPHeaderField: "Content-Type") ?? "", digest: digest)
+    return try P256.Signing.PublicKey(derRepresentation: publicKey)
+        .isValidSignature(P256.Signing.ECDSASignature(derRepresentation: signature), for: Data(canonical.utf8))
+}
 
 /// The system's upload daemon, faked: it keeps each request and body and finishes a task when told.
 private final class FakeSession: UploadSession, @unchecked Sendable {
@@ -57,14 +87,20 @@ private func field(_ body: Data, _ name: String) -> String? { part(body, name).m
 private final class Harness {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("CaptureTests-\(UUID().uuidString)", isDirectory: true)
     let session = FakeSession()
-    let store: MemoryCredentialStore
+    let store: MemoryPairingStore
+    let service = FakePairing()
     let capture: MacCapture
     var notices: [CaptureNotice] = []
+    let keys = Counter()
 
-    init(_ credential: DeviceCredential? = enrolled, patience: Duration = .seconds(60)) {
-        store = MemoryCredentialStore(credential)
+    final class Counter: @unchecked Sendable { var count = 0 }
+
+    init(_ device: PairedDevice? = paired, patience: Duration = .seconds(60)) {
+        store = MemoryPairingStore(device)
+        let keys = keys
         capture = MacCapture(directory: folder, device: CaptureDevice(name: "Test Mac", model: "Mac15,3"),
-                             clientLabel: "macos/1.2 (34)", credentials: store, session: session, patience: patience)
+                             clientLabel: "macos/1.2 (34)", pairing: store, session: session, patience: patience,
+                             transport: service.transport, makeKey: { keys.count += 1; return key })
         capture.onNotice = { [unowned self] in notices.append($0) }
     }
 
@@ -75,15 +111,16 @@ private final class Harness {
     deinit { try? FileManager.default.removeItem(at: folder) }
 }
 
-@MainActor @Test func aTypedNoteIsOneNoteCaptureWithThisMacsCredentialAndName() async throws {
+@MainActor @Test func aTypedNoteIsOneNoteCaptureSignedWithThisMacsKey() async throws {
     let h = Harness()
     await h.capture.note("!call the bank")
     let upload = try #require(h.session.uploads.first)
     let request = upload.request
-    #expect(request.url?.absoluteString == "https://intake.example.com/capture")
+    #expect(request.url?.absoluteString == "https://intake.example.com/device/capture")
     #expect(request.httpMethod == "POST")
-    #expect(request.value(forHTTPHeaderField: "CF-Access-Client-Id") == "test-id")
-    #expect(request.value(forHTTPHeaderField: "CF-Access-Client-Secret") == "test-secret")
+    #expect(request.value(forHTTPHeaderField: DeviceSignature.deviceHeader) == paired.deviceId)
+    #expect(try signatureVerifies(request, upload.body, key: key))
+    #expect(request.value(forHTTPHeaderField: "CF-Access-Client-Id") == nil)
     #expect(request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
     #expect(request.value(forHTTPHeaderField: "Accept") == "application/json")
     #expect(field(upload.body, "note") == "!call the bank", "a leading ! is the owner's text, not a task marker")
@@ -111,9 +148,8 @@ private final class Harness {
 
     await h.capture.handOver(watching: identity.sequenceKey)
     let upload = try #require(h.session.uploads.first)
-    #expect(upload.request.url?.absoluteString == "https://intake.example.com/capture")
-    #expect(upload.request.value(forHTTPHeaderField: "CF-Access-Client-Id") == "test-id")
-    #expect(upload.request.value(forHTTPHeaderField: "CF-Access-Client-Secret") == "test-secret")
+    #expect(upload.request.url?.absoluteString == "https://intake.example.com/device/capture")
+    #expect(try signatureVerifies(upload.request, upload.body, key: key))
     let audio = try #require(part(upload.body, "audio"))
     #expect(audio.headers.contains(#"filename="Capture.m4a""#) && audio.headers.contains("Content-Type: audio/mp4"))
     #expect(audio.value.count > 1000)
@@ -133,51 +169,79 @@ private final class Harness {
             "a recording the service has not accepted stays")
 }
 
-@MainActor @Test func withoutEnrollmentANoteIsSavedAndTheOwnerIsSentToSettings() async throws {
+@MainActor @Test func unpairedANoteIsSavedAndPairingSendsIt() async throws {
     let h = Harness(nil)
     await h.capture.note("Buy stamps")
     #expect(h.session.uploads.isEmpty)
-    #expect(h.notices == [.notEnrolled])
-    #expect(CaptureNotice.notEnrolled.text.contains("Settings"))
-    #expect(CaptureNotice.notEnrolled.text.hasPrefix("Saved"))
+    #expect(h.notices == [.notPaired])
+    #expect(CaptureNotice.notPaired.text.contains("Devices page"))
+    #expect(CaptureNotice.notPaired.text.hasPrefix("Saved"))
 
-    // Enrolling sends what was waiting, to the code's host.
-    let credential = try await h.capture.enroll(code: code)
-    #expect(credential.device == "test-mac" && credential.host == "intake.example.com")
+    // Pairing sends what was waiting, signed, to the address the private domain returned.
+    var asked: [PairingQuestion] = []
+    let device = try #require(try await h.capture.pair(link) { asked.append($0); return true })
+    #expect(asked == [PairingQuestion(origin: "os.example.com", captureHost: "intake.example.com", replacing: nil)])
+    #expect(asked[0].title == "Pair this Mac with os.example.com?")
+    #expect(asked[0].detail == "This Mac’s notes and audio notes will be sent to intake.example.com, signed with a key Helm makes and keeps on this Mac. Pair only if you just clicked Add this Mac on your own private domain.")
+    #expect(device.deviceId == "fedcba9876543210fedcba9876543210" && device.pairedWith == "os.example.com")
+    #expect(h.store.load() == device && h.capture.paired == device)
     #expect(h.session.uploads.count == 1)
-    #expect(h.session.uploads.first?.request.url?.host() == "intake.example.com")
+    #expect(h.session.uploads[0].request.url?.absoluteString == "https://intake.example.com/device/capture")
+    #expect(h.session.uploads[0].request.value(forHTTPHeaderField: DeviceSignature.deviceHeader) == device.deviceId)
     #expect(field(h.session.uploads[0].body, "note") == "Buy stamps")
 }
 
-@MainActor @Test func enrollmentKeepsOnlyAValidCodeAndCanBeRemoved() async throws {
+@MainActor @Test func aPairingLinkDoesNothingUntilTheOwnerConfirmsItsOrigin() async throws {
     let h = Harness(nil)
-    await #expect(throws: EnrollmentPayload.Failure.unreadable) { try await h.capture.enroll(code: "not a code") }
-    let evil = code.replacingOccurrences(of: "intake.example.com", with: "intake.example.com/evil")
-    await #expect(throws: EnrollmentPayload.Failure.invalidHost("intake.example.com/evil")) { try await h.capture.enroll(code: evil) }
-    #expect(h.store.load() == nil && h.capture.credential == nil)
+    #expect(try await h.capture.pair(link) { _ in false } == nil)
+    #expect(h.service.calls == 0 && h.keys.count == 0 && h.store.load() == nil, "declined: no key, no request, nothing stored")
 
-    try await h.capture.enroll(code: "  \(code)\n")
-    #expect(h.store.load() == enrolled)
-    #expect(h.capture.credential?.captureURL?.absoluteString == "https://intake.example.com/capture")
+    let plain = URL(string: "humanwareos-mac://pair?url=http://os.example.com/p&capture=https://intake.example.com/device/capture&ticket=\(ticket)")!
+    var asked = false
+    await #expect(throws: PairingLink.Failure.notHTTPS) { try await h.capture.pair(plain) { _ in asked = true; return true } }
+    let encoded = URL(string: "humanwareos-mac://pair?url=https%3A%2F%2Fos.example.com%250A.evil.test%2Fp&capture=https://intake.example.com/device/capture&ticket=\(ticket)")!
+    await #expect(throws: PairingLink.Failure.invalidHost) { try await h.capture.pair(encoded) { _ in asked = true; return true } }
+    #expect(!asked && h.service.calls == 0, "a link that is not https, or whose host is not plain, is refused without asking")
 
-    try h.capture.unenroll()
-    #expect(h.store.load() == nil && h.capture.credential == nil)
-    await h.capture.note("after removal")
-    #expect(h.notices == [.notEnrolled] && h.session.uploads.isEmpty)
+    // A second link while the owner is being asked is ignored, never queued behind the first.
+    var nested: PairedDevice?? = .none
+    _ = try await h.capture.pair(link) { _ in
+        nested = try? await h.capture.pair(link) { _ in true }
+        return false
+    }
+    #expect(nested == .some(nil) && h.service.calls == 0)
+}
+
+@MainActor @Test func replacingAPairingNamesBothAndDecliningKeepsIt() async throws {
+    let h = Harness()
+    var asked: PairingQuestion?
+    #expect(try await h.capture.pair(link) { asked = $0; return false } == nil)
+    #expect(asked?.replacing == paired)
+    #expect(asked?.title == "Replace this Mac’s pairing with os.example.com?")
+    #expect(asked?.detail == "This Mac’s notes and audio notes will be sent to intake.example.com, signed with a key Helm makes and keeps on this Mac. This replaces the pairing with os.example.com, which sends to intake.example.com. Pair only if you just clicked Add this Mac on your own private domain.")
+    #expect(h.store.load() == paired && h.capture.paired == paired && h.service.calls == 0)
+}
+
+@MainActor @Test func unpairingForgetsTheKeyAndCapturesWait() async throws {
+    let h = Harness()
+    try h.capture.unpair()
+    #expect(h.store.load() == nil && h.capture.paired == nil)
+    await h.capture.note("after unpairing")
+    #expect(h.notices == [.notPaired] && h.session.uploads.isEmpty)
 }
 
 @MainActor @Test func refusalsAndDelaysAreSaidInPlainWords() async throws {
     let h = Harness()
     await h.capture.note("too long")
-    await h.capture.note("refused credential")
+    await h.capture.note("refused pairing")
     await h.capture.note("offline")
     await h.complete(0, json(400, #"{"error":"note_too_long","message":"The note is too long."}"#))
     await h.complete(1, json(403, "{}"))
     await h.complete(2, .failed("The Internet connection appears to be offline."))
-    #expect(h.notices == [.rejected("The note is too long."), .credentialRefused, .waiting("The Internet connection appears to be offline.")])
+    #expect(h.notices == [.rejected("The note is too long."), .pairingRefused, .waiting("The Internet connection appears to be offline.")])
     #expect(h.notices.map(\.text) == [
         "Not sent: The note is too long.",
-        "Saved, not sent: credential refused. Enroll again in Settings…",
+        "Saved, not sent: this Mac’s pairing was refused. Pair it again from the Devices page.",
         "Saved on this Mac, not sent yet. It will retry.",
     ])
     #expect(h.notices.allSatisfy(\.isProblem) && !CaptureNotice.sent.isProblem)
@@ -225,4 +289,17 @@ private final class Harness {
     #expect(MacCapture.clientLabel(info: ["CFBundleShortVersionString": "0.2.9", "CFBundleVersion": "11"]) == "macos/0.2.9 (11)")
     let mac = MacCapture.thisMac()
     #expect(!mac.name.isEmpty && mac.model.lowercased().contains("mac"), "capture intake shows a Mac model as a laptop")
+}
+
+@MainActor @Test func aPairingAnswerNamingAnotherCaptureAddressIsRefusedAndNothingIsStored() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("CaptureTests-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = MemoryPairingStore()
+    let capture = MacCapture(directory: folder, device: CaptureDevice(name: "Test Mac", model: "Mac15,3"), clientLabel: "macos/1.2 (34)",
+                             pairing: store, session: FakeSession(), transport: { request in
+                                 let body = try JSONSerialization.data(withJSONObject: ["deviceId": "fedcba9876543210fedcba9876543210", "captureUrl": "https://elsewhere.example.com/device/capture"])
+                                 return (body, HTTPURLResponse(url: request.url!, statusCode: 201, httpVersion: nil, headerFields: nil)!)
+                             }, makeKey: { key })
+    await #expect(throws: PairingError.invalidResponse) { try await capture.pair(link) { _ in true } }
+    #expect(store.load() == nil && capture.paired == nil)
 }

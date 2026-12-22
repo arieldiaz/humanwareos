@@ -64,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                           sharedContainer: nil)
         capture = MacCapture(directory: MacCapture.defaultDirectory, device: MacCapture.thisMac(),
                              clientLabel: MacCapture.clientLabel(info: Bundle.main.infoDictionary ?? [:]),
-                             credentials: KeychainCredentialStore(), session: uploads)
+                             pairing: KeychainPairingStore(), session: uploads)
         let capture = capture!
         uploads.activate { await capture.handle($0) }
         Task { await capture.start() }
@@ -90,6 +90,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         _ = applyRecordShortcut()
 
+        for url in pendingLinks { openPairingLink(url) }
+        pendingLinks = []
+
         if showMenuOnLaunch {
             // Called from the launch callback (not a GCD work item) so the
             // window-id capture scheduled inside can drain during menu tracking.
@@ -109,6 +112,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         recordHotKey = hotKey.registered ? hotKey : nil
         return hotKey.registered
+    }
+
+    /// Pairing links that arrived before capture existed.
+    private var pendingLinks: [URL] = []
+
+    /// The Devices page opens `humanwareos-mac://pair?…`. Any web page can open
+    /// that address, so `MacCapture.pair` does nothing until the owner confirms
+    /// the origin it names.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            if capture == nil { pendingLinks.append(url) } else { openPairingLink(url) }
+        }
+    }
+
+    private func openPairingLink(_ url: URL) {
+        let capture = capture!
+        Task { @MainActor in
+            do {
+                guard let paired = try await capture.pair(url, confirm: PairingPrompt.ask) else { return }
+                settings?.refresh()
+                PairingPrompt.tell("This Mac is paired", "Helm sends this Mac’s notes and audio notes to \(paired.captureHost), signed with a key that stays on this Mac.")
+            } catch PairingLink.Failure.unreadable {
+                NSLog("HumanwareOS: ignored an unreadable pairing link")
+            } catch PairingLink.Failure.notHTTPS {
+                PairingPrompt.tell("Pairing refused", "The pairing link did not name an https address, so Helm did not contact it.")
+            } catch PairingLink.Failure.invalidHost {
+                PairingPrompt.tell("Pairing refused", "The pairing link named a host with characters a host name does not have, so Helm did not contact it.")
+            } catch PairingError.unconfirmed {
+                PairingPrompt.tell("Pairing could not be confirmed, try again", "The private domain could not post its notice of this pairing, so it undid it. Click Add this Mac on the Devices page again.")
+            } catch PairingError.ticketRefused {
+                PairingPrompt.tell("Pairing link expired", "That link was already used or is too old. Click Add this Mac on the Devices page again.")
+            } catch {
+                PairingPrompt.tell("Pairing failed", "Helm could not pair with the private domain: \(error.localizedDescription)")
+            }
+        }
     }
 
     private func openSettings() {

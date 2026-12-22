@@ -5,7 +5,7 @@ import TimeTracking
 // HumanwareOS menu bar app.
 // A menu bar accessory: butterfly template icon, ⌥Space global hotkey opens a
 // focused capture field, ⏎ sends the note, and the microphone records an audio
-// note. Both go to capture intake with this Mac's own enrolled credential
+// note. Both go to capture intake signed with this Mac's own paired key
 // (`MacCapture`), which posts them to the owner's Slack inbox. The app never
 // speaks to Slack directly.
 
@@ -175,6 +175,6 @@ delegate.showCaptureOnLaunch = CommandLine.arguments.contains("--show-capture")
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
 // Never shown (an accessory has no menu bar), but it is how ⌘V and the other
-// editing keys reach the capture field and the Settings code field.
+// editing keys reach the capture field.
 EditMenu.install()
 app.run()
