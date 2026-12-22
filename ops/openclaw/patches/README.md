@@ -26,6 +26,8 @@ Each patch test runs against the published stock packages, never a fixture writt
 
 `patch-2026.12.9-slack-human-status-events.mjs` offers structured Slack reaction events to the Humanware status bridge before stock reaction notifications render them as prose. A claimed configured-human canonical status event is journaled for the Notion projector and silently consumed, so it neither starts a model turn nor posts text. Nonclaimed events retain stock behavior; the instance disables general reaction notifications.
 
+`patch-2026.12.9-slack-thread-title.mjs` makes a room thread's Slack title its first post, whoever wrote it. Stock titles it with the session's display name, which core rewrites to a room slug every turn, or with a `Slack thread #room: ...` label. The adapter is the only title writer, so a rename made in Slack lasts until the next reply; DMs keep stock titles.
+
 `../plugins/run-signature/slack-spin-out.mjs` posts the brief as one ordinary top-level message through stock send, then owns scaffold cleanup, status and durable session creation with high reasoning set before the initial run; the session replies in that message's thread.
 
 ## Prompt boilerplate
