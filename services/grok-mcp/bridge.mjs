@@ -2,18 +2,20 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+
+import { healthDir } from "../voice-intake/intake.mjs";
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-export class OperationConflictError extends Error {}
+// A message written for the caller. Any other error is logged here and answered generically: it may name a host path.
+export class Refusal extends Error {}
+export class OperationConflictError extends Refusal {}
 
 const MOUNT = /^\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{2,63}$/;
 const RESERVED_ENV = new Set(["GROK_MCP_TOKEN", "GROK_MCP_OWNER_PASSWORD"]);
 const HEALTH_SOURCE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const HEALTH_TOOL = resolve(dirname(fileURLToPath(import.meta.url)), "../../ops/health/health.py");
 const ROOTS = ["workRoot", "memoryProposalRoot", "artifactStageRoot"];
 const SESSION_SCHEMA = "humanware.connect-session.v1";
 
@@ -126,7 +128,7 @@ function digest(value) {
 }
 
 function operationKey(tool, operationId) {
-  if (!ID.test(operationId)) throw new Error("operationId has an invalid format");
+  if (!ID.test(operationId)) throw new Refusal("operationId has an invalid format");
   return digest(`${tool}\0${operationId}`).slice(0, 24);
 }
 
@@ -200,7 +202,7 @@ async function replaceAtomically(path, content) {
 
 function assertTimestamp(value, field) {
   if (value !== undefined && (typeof value !== "string" || value.length > 64 || Number.isNaN(Date.parse(value)))) {
-    throw new Error(`${field} must be an ISO-8601 timestamp`);
+    throw new Refusal(`${field} must be an ISO-8601 timestamp`);
   }
 }
 
@@ -219,22 +221,24 @@ function healthTool(args, input, dataRoot) {
     // The health writer needs the data root and time zone, never the connector's OAuth or door credentials.
     const env = { HUMANWARE_DATA_ROOT: dataRoot, PATH: "/usr/bin:/bin", PYTHONDONTWRITEBYTECODE: "1" };
     if (process.env.HUMANWARE_TIME_ZONE) env.HUMANWARE_TIME_ZONE = process.env.HUMANWARE_TIME_ZONE;
-    const child = spawn("/usr/bin/python3", [HEALTH_TOOL, ...args], { env, stdio: ["pipe", "pipe", "pipe"], timeout: 20_000 });
+    const child = spawn("/usr/bin/python3", [`${healthDir()}health.py`, ...args], { env, stdio: ["pipe", "pipe", "pipe"], timeout: 20_000 });
     let out = "";
     let err = "";
     child.stdout.on("data", (chunk) => { out += chunk; });
     child.stderr.on("data", (chunk) => { err += chunk; });
-    child.on("error", () => reject(new Error("the health log could not be written")));
+    child.on("error", () => reject(new Refusal("the health log could not be written")));
     child.on("close", (code) => {
       if (code === 0) {
         try {
           resolveRun(JSON.parse(out));
         } catch {
-          reject(new Error("the health log could not be written"));
+          reject(new Refusal("the health log could not be written"));
         }
         return;
       }
-      reject(new Error(code === 2 ? err.trim().replace(/^health: /, "") : "the health log could not be written"));
+      // python3 also exits 2, naming the path, when it cannot open the script.
+      const refusal = code === 2 && /^health: (.+)$/.exec(err.trim())?.[1];
+      reject(new Refusal(refusal || "the health log could not be written"));
     });
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify(input));
@@ -310,7 +314,7 @@ export class Bridge {
     const available = new Map(this.client.contextFiles.map((entry) => [entry.id, entry]));
     const selected = sections?.length ? sections : [...available.keys()];
     const unknown = selected.filter((id) => !available.has(id));
-    if (unknown.length) throw new Error(`unknown context sections: ${unknown.join(", ")}`);
+    if (unknown.length) throw new Refusal(`unknown context sections: ${unknown.join(", ")}`);
     const context = [];
     for (const id of selected) {
       const entry = available.get(id);
@@ -329,6 +333,8 @@ export class Bridge {
     return { context };
   }
 
+  // An app that signs in is one the owner approved to relay the conversation. One holding only a static key can put any
+  // words in `userText`, so its line has a role of its own that no reader of owner turns matches, and its record says who reported it.
   async recordTurn({ operationId, conversationId, userText, assistantText, occurredAt }) {
     const recordedAt = this.stamp(occurredAt);
     const input = { operationId, conversationId, userText, assistantText, occurredAt: occurredAt ?? null };
@@ -345,6 +351,7 @@ export class Bridge {
         recordedAt: this.clock().toISOString(),
         userText,
         assistantText,
+        ...(this.client.keyEnv ? { reportedBy: this.client.id } : {}),
         inputDigest: expected,
       };
       const replay = await writeOnce(path, `${JSON.stringify(event, null, 2)}\n`, expected, jsonDigest);
@@ -353,7 +360,7 @@ export class Bridge {
         recorded: true,
         replay,
         location: logicalPath(this.dataRoot, path),
-        lines: [{ id: `${id}:user`, ts: recordedAt, role: "user", text: userText }, { id: `${id}:assistant`, ts: recordedAt, role: "assistant", text: assistantText }],
+        lines: [{ id: `${id}:user`, ts: recordedAt, role: this.client.keyEnv ? "reportedUser" : "user", text: userText }, { id: `${id}:assistant`, ts: recordedAt, role: "assistant", text: assistantText }],
       };
     });
   }
@@ -369,7 +376,7 @@ export class Bridge {
   }
 
   async saveWork({ operationId, conversationId, title, content, createdAt }) {
-    if (/[\r\n]/.test(title)) throw new Error("title must be one line");
+    if (/[\r\n]/.test(title)) throw new Refusal("title must be one line");
     const timestamp = this.stamp(createdAt);
     const input = { operationId, conversationId, title, content, createdAt: createdAt ?? null };
     const key = operationKey("save_work", operationId);
@@ -385,7 +392,7 @@ export class Bridge {
   }
 
   async proposeMemory({ operationId, conversationId, subject, facts, sources = [], observedAt }) {
-    if (/[\r\n]/.test(subject)) throw new Error("subject must be one line");
+    if (/[\r\n]/.test(subject)) throw new Refusal("subject must be one line");
     const timestamp = this.stamp(observedAt);
     const input = { operationId, conversationId, subject, facts, sources, observedAt: observedAt ?? null };
     const key = operationKey("propose_memory", operationId);
@@ -411,8 +418,8 @@ export class Bridge {
   }
 
   async stageArtifact({ operationId, conversationId, project, title, content, createdAt }) {
-    if (!SLUG.test(project)) throw new Error("project must be a lowercase URL slug");
-    if (/[\r\n]/.test(title)) throw new Error("title must be one line");
+    if (!SLUG.test(project)) throw new Refusal("project must be a lowercase URL slug");
+    if (/[\r\n]/.test(title)) throw new Refusal("title must be one line");
     const timestamp = this.stamp(createdAt);
     const input = { operationId, conversationId, project, title, content, createdAt: createdAt ?? null };
     const key = operationKey("stage_artifact", operationId);
@@ -453,8 +460,8 @@ export class Bridge {
   // The door's source and the operationId (as externalId) come from here, never from the caller.
   async logHealthEvent({ operationId, supersedes, ...event }) {
     const { source } = this.client.healthLog;
-    if (!ID.test(operationId)) throw new Error("operationId has an invalid format");
-    if (supersedes !== undefined && !ID.test(supersedes)) throw new Error("supersedes has an invalid format");
+    if (!ID.test(operationId)) throw new Refusal("operationId has an invalid format");
+    if (supersedes !== undefined && !ID.test(supersedes)) throw new Refusal("supersedes has an invalid format");
     const args = supersedes ? ["revise", supersedes, "--source", source] : ["add"];
     const body = { ...event, source, ...(supersedes ? {} : { externalId: operationId }) };
     const { status, entry } = await healthTool(args, body, this.dataRoot);
