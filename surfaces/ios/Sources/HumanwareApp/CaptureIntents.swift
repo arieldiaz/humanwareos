@@ -62,7 +62,7 @@ extension CaptureAction {
 
 /// Widget kinds the app names when it asks the system to redraw one.
 public enum CaptureWidgetKind {
-    /// The Lock Screen's Today widget, which draws the dashboard feed's saved copy.
+    /// The Lock Screen's Today widget, which draws the dashboard feed.
     public static let today = "humanware.lock.today"
 }
 

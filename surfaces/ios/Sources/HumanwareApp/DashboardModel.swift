@@ -36,7 +36,7 @@ public final class DashboardModel {
         do {
             snapshot = try await DashboardSnapshot.fetch(from: endpoint, cache: cache, session: session)
             isStale = false
-            // The Today widget draws the same copy.
+            // The feed changed, so the Today widget reads it again.
             #if canImport(WidgetKit)
             WidgetCenter.shared.reloadTimelines(ofKind: CaptureWidgetKind.today)
             #endif

@@ -64,14 +64,13 @@ targets:
     platform: iOS
     sources:
       - path: Widgets
-        excludes: [Info.plist, Widgets.entitlements]
+        excludes: [Info.plist]
       # The control runs the app's own intent type, so this one file is in both targets.
       - path: Sources/HumanwareApp/CaptureIntents.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(HW_BUNDLE_ID).widgets
         INFOPLIST_FILE: Widgets/Info.plist
-        CODE_SIGN_ENTITLEMENTS: Widgets/Widgets.entitlements
     dependencies:
       - package: HumanwareKit
       - package: HumanwareIOS

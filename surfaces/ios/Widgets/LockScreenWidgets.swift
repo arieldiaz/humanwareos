@@ -97,9 +97,9 @@ private struct Rays: Shape {
 /// Today's protein against its goal, with the calories eaten in the title
 /// line: there is a protein goal and no calorie goal. A tap opens the app.
 ///
-/// It draws the copy of the dashboard feed the app saves in the shared
-/// container, after trying to read the feed itself, which only answers on the
-/// private network. Until the feed's day is the phone's day it shows dashes.
+/// It reads the dashboard feed itself, which only answers on the private
+/// network, and keeps its own copy for when that is off, so the extension
+/// needs no App Group. Until the feed's day is the phone's day it shows dashes.
 struct TodayLockWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: CaptureWidgetKind.today, provider: TodayTimeline()) { entry in
@@ -141,12 +141,12 @@ private struct TodayTimeline: TimelineProvider {
         Entry(date: date, glance: TodayGlance(snapshot: snapshot, day: TodayGlance.day(of: date, in: .current)))
     }
 
-    /// The feed and its saved copy, from the extension's own Info.plist.
+    /// The feed, from the extension's own Info.plist, and the extension's copy of it.
     private static var files: (feed: URL, cache: URL)? {
         guard let configuration = try? AppConfiguration.current(),
-              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: configuration.appGroup)
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
         else { return nil }
-        return (configuration.dashboardURL, CaptureEnvironment.dashboardCache(in: container))
+        return (configuration.dashboardURL, caches.appendingPathComponent("dashboard.json"))
     }
 }
 

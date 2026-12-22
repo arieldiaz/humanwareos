@@ -7,8 +7,8 @@ extension DashboardSnapshot {
     }
 
     /// Reads the feed and leaves a copy at `cache` for when the private network
-    /// is off. The app and its Today widget both read through here, so either
-    /// one refreshes what the other shows.
+    /// is off. The app and its Today widget both read through here, each with
+    /// a copy of its own.
     public static func fetch(from endpoint: URL, cache: URL, session: URLSession = .shared) async throws -> DashboardSnapshot {
         var request = URLRequest(url: endpoint, timeoutInterval: 8)
         request.cachePolicy = .reloadIgnoringLocalCacheData
