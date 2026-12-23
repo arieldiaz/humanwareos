@@ -34,6 +34,8 @@ public final class CaptureCenter {
     public private(set) var recordings: [RecordingManifest] = []
     public private(set) var status: Status = .idle
     public private(set) var enrolledDevice: String?
+    /// This phone's pairing with the private network, if it has one. Stored and shown only: captures do not use it yet.
+    public private(set) var pairedDevice: PairedDevice?
     /// Last thing worth telling the owner, such as "Sent" or why saving failed.
     public private(set) var notice: String?
     /// Selected context id; nil is the default inbox.
@@ -46,6 +48,7 @@ public final class CaptureCenter {
     public let recorder: VoiceRecorder
     /// Called after enrolling or unenrolling, so the paired Watch gets the change.
     @ObservationIgnored private let credentialChanged: @MainActor () -> Void
+    @ObservationIgnored private let pairing: PrivateNetworkPairing
     @ObservationIgnored private var uploads: BackgroundUploadSession!
     @ObservationIgnored private var delivery: CaptureDelivery!
     /// Other processes' sessions (the share extension's) the system woke this app for.
@@ -72,13 +75,19 @@ public final class CaptureCenter {
     /// When this process's one `CaptureCenter` was made: at launch.
     @ObservationIgnored private let launchedAt = Date()
 
-    public init(environment: CaptureEnvironment, credentialChanged: @escaping @MainActor () -> Void = {}) {
+    public init(environment: CaptureEnvironment, credentialChanged: @escaping @MainActor () -> Void = {},
+                pairing: PrivateNetworkPairing? = nil) {
         self.environment = environment
         self.credentialChanged = credentialChanged
+        // The pairing sits in the same Keychain access group as the credential, so the share extension can read it too.
+        self.pairing = pairing ?? PrivateNetworkPairing(
+            configuration: environment.configuration, device: environment.device,
+            store: KeychainPairingStore(accessGroup: environment.configuration.keychainGroup))
         recorder = VoiceRecorder(store: environment.recordings)
         recorder.stopsAfterSilence = true
         recorder.stopGrace = Self.stopGrace
         enrolledDevice = (try? environment.credentials.load())?.device
+        pairedDevice = self.pairing.current()
         (uploads, delivery) = environment.delivery(.app, onChange: { [weak self] in await self?.delivered($0) })
         recorder.onEnd = { [weak self] manifest in self?.recordingEnded(manifest) }
         activity.onLost = { [weak self] state in
@@ -535,6 +544,24 @@ public final class CaptureCenter {
         enrolledDevice = nil
         status = .needsEnrollment
     }
+}
+
+extension CaptureCenter {
+    /// Reads a scanned or pasted pairing link and checks it names this build's private host. Throws for the owner's sentence (`pairingSentence`).
+    public func pairingProposal(for text: String) throws -> PairingProposal { try pairing.proposal(for: text) }
+
+    /// Pairs this phone, once the owner has confirmed the proposal. Sending is untouched: no capture is rerouted.
+    public func pair(_ proposal: PairingProposal) async throws {
+        pairedDevice = try await pairing.pair(proposal)
+    }
+
+    /// Removes the pairing from this phone. Revoking it is the owner's separate step on the Devices page.
+    public func forgetPairing() throws {
+        try pairing.forget()
+        pairedDevice = nil
+    }
+
+    public func pairingSentence(for error: Error) -> String { pairing.sentence(for: error) }
 }
 
 /// The intents and the Home Screen quick actions reach the app through this.

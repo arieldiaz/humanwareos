@@ -60,6 +60,7 @@ struct SettingsView: View {
                     } label: {
                         LabeledContent("Credential", value: center.enrolledDevice ?? "Not enrolled")
                     }
+                    PrivateNetworkLink(center: center)
                 }
                 Section("About") {
                     LabeledContent("Version", value: center.environment.configuration.clientLabel)
