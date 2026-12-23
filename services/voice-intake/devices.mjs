@@ -6,6 +6,9 @@ import {createHash, createPublicKey, randomBytes, verify} from 'node:crypto';
 export const DEVICE_CAPTURE_PATH = '/device/capture';
 // Where a paired device sends: beside the Devices page, on the private origin and the same private-domain route.
 export const deviceCaptureUrl = (devicesUrl) => new URL(`..${DEVICE_CAPTURE_PATH}`, devicesUrl);
+// Recorded video sessions go to the same address with its last component replaced (docs/video-sessions.md).
+export const DEVICE_VIDEO_PATH = '/device/video';
+export const deviceVideoUrl = (devicesUrl) => new URL(`..${DEVICE_VIDEO_PATH}`, devicesUrl);
 export const SIGNATURE_VERSION = 'HUMANWARE-DEVICE-SIGNATURE-V1';
 export const PAIRING_VERSION = 'HUMANWARE-DEVICE-PAIRING-V1';
 export const HEADERS = {device: 'x-humanware-device', digest: 'x-humanware-content-sha256', signature: 'x-humanware-signature'};
