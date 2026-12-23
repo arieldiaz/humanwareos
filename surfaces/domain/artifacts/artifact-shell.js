@@ -1,9 +1,8 @@
-// The artifact page frame: the generated breadcrumb, versions link, publish action, and footer. Contract: docs/versioning.md.
+// The artifact page frame: the generated breadcrumb, publish action, and footer. Contract: docs/versioning.md.
 (async () => {
   const match = location.pathname.match(/^\/artifacts\/([^/]+)\/(\d+)\/(?:versions\/(\d+)\/)?$/);
   if (!match) return;
   const [, project, number, version] = match;
-  const live = !version;
   const metadata = name => document.querySelector(`meta[name="${name}"]`)?.content?.trim();
   const artifactTitle = metadata('artifact-title') || document.title;
   const signature = [
@@ -28,8 +27,9 @@
     .catch(() => '');
   const [registry, site, trail] = await Promise.all([json('/artifacts/registry.json'), json('/artifacts/site.json'), crumbs]);
   const entry = registry.projects?.find(candidate => candidate.id === project || candidate.aliases?.includes(project));
-  const versionCount = entry?.artifacts?.find(candidate => candidate.number === Number(number))?.versions?.length || 1;
-  const base = `/artifacts/${project}/${number}/`;
+  const artifact = entry?.artifacts?.find(candidate => candidate.number === Number(number));
+  const shown = version ? Number(version) : artifact?.current_version;
+  const revision = artifact?.versions.find(candidate => candidate.number === shown)?.revision;
   for (const href of ['/os-header.css', '/os-footer.css']) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
@@ -42,9 +42,21 @@
   const bar = document.createElement('header');
   bar.className = 'os-shell-header artifact-registry-bar';
   const currentLabel = `${number} · ${artifactTitle}`;
-  const actions = (versionCount > 1 && live ? `<a class="os-header-public-link artifact-versions-link" href="${base}versions/">${versionCount} versions</a>` : '')
-    + (live ? '<button class="os-header-action" type="button">Publish to www</button>' : '');
-  bar.innerHTML = `${trail}<span class="artifact-actions">${actions}</span>`;
+  bar.innerHTML = trail;
+  const back = bar.querySelector('.artifact-live');
+  if (back) {
+    const base = back.href;
+    const sync = () => { back.href = base + location.search + location.hash; };
+    sync();
+    window.addEventListener('hashchange', sync);
+    back.addEventListener('click', sync);
+  }
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'os-header-action';
+  button.textContent = 'Publish to www';
+  button.disabled = !revision;
+  bar.append(button);
   document.body.prepend(bar);
   [...document.querySelectorAll('body > nav, body > header')].forEach(candidate => {
     if (candidate === bar) return;
@@ -78,18 +90,17 @@
     });
     dated.after(line);
   });
-  const button = bar.querySelector('button');
-  if (!button) return;
+  if (!revision) { button.textContent = 'Reload to publish'; return; }
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   button.addEventListener('click', async () => {
-    if (!confirm('Publish this artifact\'s current version to the public site?')) return;
+    if (!confirm(`Publish version ${shown} to www? This replaces any public copy of this artifact.`)) return;
     button.disabled = true;
     button.textContent = 'Preflighting…';
     try {
-      const response = await fetch('/artifact-publisher/publish', {
+      const response = await fetch(`/artifact-publisher/publish/${shown}`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({project, artifact: Number(number)})
+        body: JSON.stringify({project, artifact: Number(number), revision})
       });
       const responseText = await response.text();
       let result;
