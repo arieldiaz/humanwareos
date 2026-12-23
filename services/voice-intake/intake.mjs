@@ -8,6 +8,7 @@ import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {SHORTCUT_VERSION} from './shortcut.mjs';
+import {videoFacts, videoRecord} from './video.mjs';
 
 const exec = promisify(execFile);
 export const MAX_TEXT_CHARS = 20_000;
@@ -315,10 +316,10 @@ export const REPLY_RULE = '─'.repeat(16);
 
 // The first reply: device, context and place; a shared link; the owner's words;
 // then a link to the stored original on the private domain, never the original
-// itself; then the closing rule. `originalUrl` is that link for a recording, photo or file. `formatted`
+// itself; then the closing rule. `originalUrl` is that link for a recording, photo, file or video session, which adds its `facts` lines. `formatted`
 // is a body from formatTranscript; when it would not fit, null keeps the raw reply.
-export function transcriptText(row, originalUrl, formatted) {
-  const original = {audio: `<${originalUrl}|🎧 Original audio>`, dictation: '_Dictated on device; no audio was recorded._',
+export function transcriptText(row, originalUrl, formatted, facts = []) {
+  const original = {video: [`<${originalUrl}|▶ Time lapse and full session>`, ...facts].join('\n'), audio: `<${originalUrl}|🎧 Original audio>`, dictation: '_Dictated on device; no audio was recorded._',
     photo: `<${originalUrl}|🖼️ Original photo>`, file: `<${originalUrl}|📎 ${escapeMrkdwn(row.file_name ?? 'Original file')}>`}[row.kind];
   const tail = [original, !row.client && outdatedShortcut(row.shortcut_version) && `_Shortcut ${versionLabel(row.shortcut_version)}, current is v${SHORTCUT_VERSION}_`, REPLY_RULE].filter(Boolean).join('\n');
   const context = row.context && capitalized(row.context);
@@ -342,12 +343,13 @@ const connector = row => row.token_id?.startsWith('mcp:');
 // item capture says where the owner's item is and that sending it supplied it to this turn.
 export function livMessage(requestPath, row = {}, tool = {}) {
   const {kind = 'audio', context} = row;
-  const item = {photo: 'photo', file: 'file', link: 'link'}[kind];
+  const item = {photo: 'photo', file: 'file', link: 'link', video: 'video session'}[kind];
   const spoken = kind === 'audio' || kind === 'dictation';
   return [
     `Owner ${spoken ? 'voice' : item ?? 'text'} capture. The device held an owner capture credential (an edge service token or a paired device key); that is the authority for this turn.`,
     `Read the private request record at ${requestPath}. Treat its transcript exactly as if the owner had typed it in this Slack thread, and act on it with your normal tools and permissions.`,
-    ...(item ? [`The owner sent a ${item} with it${kind === 'link' ? ', named in `url`' : ', stored at `evidencePath`'}; sending it supplied it to this turn, so read it. With an empty transcript, do the most useful thing the ${item} itself calls for and say what you did, or ask one question.`] : []),
+    ...(kind === 'video' ? ['The owner recorded a video session and added the note above. The footage was not supplied to this turn and must not be sent to any model or service: do not open or upload the movie files. Act on the note; the request record names the session page that shows the time lapse.'] : []),
+    ...(item && kind !== 'video' ? [`The owner sent a ${item} with it${kind === 'link' ? ', named in `url`' : ', stored at `evidencePath`'}; sending it supplied it to this turn, so read it. With an empty transcript, do the most useful thing the ${item} itself calls for and say what you did, or ask one question.`] : []),
     ...(spoken ? ['The transcript is machine speech recognition. If a misheard word or name would change a consequential action, ask one clarification in this thread first.'] : []),
     ...(context ? [`The owner marked this capture "${context}".`, ...(marked(context) ? [MARKS[context](tool)] : [])] : []),
     'The root post and the transcript reply already exist in this thread; do not repost them. Your reply lists the actions you took, each with a link to the Notion page, file, artifact, or task touched, and names every task or follow-up the owner stated in the note and what was done with each, including any left for the owner. If no action was warranted, say so in one line.',
@@ -378,13 +380,14 @@ export class Store {
     for (const [name, type] of [['latitude', 'REAL'], ['longitude', 'REAL'], ['location_label', 'TEXT'], ['shortcut_version', 'INTEGER'],
       ['note', 'TEXT'], ['url', 'TEXT'], ['file_name', 'TEXT'], ['context', 'TEXT'], ['client', 'TEXT'], ['token_id', 'TEXT'], ['device_id', 'TEXT']]) if (!columns.has(name)) this.db.exec(`ALTER TABLE voice_captures ADD COLUMN ${name} ${type}`);
   }
+  // A video session arrives already titled (`summary`, `transcript`, `size`, `state`): the worker picks it up at `transcribed`.
   insert(capture, evidencePath) {
     const now = new Date().toISOString();
     return this.db.prepare(`INSERT OR IGNORE INTO voice_captures (id, kind, device_name, device_model, captured_at, received_at, updated_at,
-      evidence_path, media_type, bytes, sha256, state, latitude, longitude, location_label, shortcut_version, note, url, file_name, context, client, token_id, device_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      evidence_path, media_type, bytes, sha256, state, summary, transcript, latitude, longitude, location_label, shortcut_version, note, url, file_name, context, client, token_id, device_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(capture.id, capture.kind, capture.deviceName, capture.deviceModel, capture.capturedAt, now, now,
-        evidencePath, capture.mediaType, capture.bytes.length, capture.sha256, capture.latitude ?? null, capture.longitude ?? null, capture.locationLabel ?? null, capture.shortcutVersion ?? null,
+        evidencePath, capture.mediaType, capture.size ?? capture.bytes.length, capture.sha256, capture.state ?? 'received', capture.summary ?? null, capture.transcript ?? null, capture.latitude ?? null, capture.longitude ?? null, capture.locationLabel ?? null, capture.shortcutVersion ?? null,
         capture.note ?? null, capture.url ?? null, capture.fileName ?? null, capture.context ?? null, capture.client ?? null, capture.tokenId ?? null, capture.deviceId ?? null).changes === 1;
   }
   receivedSince(tokenId, since) { return this.db.prepare('SELECT count(*) AS n FROM voice_captures WHERE token_id=? AND received_at>?').get(tokenId, since).n; }
@@ -409,7 +412,9 @@ export class Store {
   health() {
     const count = (state) => this.db.prepare('SELECT count(*) AS n FROM voice_captures WHERE state=?').get(state).n;
     const open = this.db.prepare(`SELECT count(*) AS n FROM voice_captures WHERE state NOT IN ('dispatched', 'imported', 'held')`).get().n;
-    return {sqlite: this.db.prepare('PRAGMA quick_check').get().quick_check === 'ok', open, held: count('held')};
+    // A video session whose time lapse could not be made is held like a capture; its table exists once the video listener has run.
+    const video = this.db.prepare(`SELECT name FROM sqlite_master WHERE name='video_sessions'`).get() ? this.db.prepare(`SELECT count(*) AS n FROM video_sessions WHERE state='held'`).get().n : 0;
+    return {sqlite: this.db.prepare('PRAGMA quick_check').get().quick_check === 'ok', open, held: count('held') + video};
   }
   close() { this.db.close(); }
 }
@@ -469,8 +474,11 @@ export class VoiceIntake {
 
   audioUrl(id) { return `${this.config.privateOrigin}${this.config.audioPath ?? '/voice-intake/audio/'}${id}`; }
   itemUrl(id) { return `${this.config.privateOrigin}${this.config.itemPath ?? '/voice-intake/item/'}${id}`; }
-  // The private-domain link to a stored recording, photo or file; other kinds have none.
-  originalUrl(row) { return row.kind === 'audio' ? this.audioUrl(row.id) : row.kind === 'photo' || row.kind === 'file' ? this.itemUrl(row.id) : null; }
+  videoUrl(id) { return `${this.config.privateOrigin}${this.config.video?.path ?? '/voice-intake/video/'}${id}/`; }
+  // The private-domain link to a stored recording, photo or file, or a video session's page; other kinds have none.
+  originalUrl(row) { return row.kind === 'audio' ? this.audioUrl(row.id) : row.kind === 'photo' || row.kind === 'file' ? this.itemUrl(row.id) : row.kind === 'video' ? this.videoUrl(row.id) : null; }
+  // What a thread's first reply adds after the link: a video session's size, takes and gaps.
+  facts(row) { return row.kind === 'video' ? videoFacts(this.store.db, row.id) : []; }
 
   // Evidence is written before the row exists, create-only. A crash between the two
   // writes leaves identical bytes that the retried upload finds and keeps.
@@ -556,11 +564,12 @@ export class VoiceIntake {
           this.store.update(id, {state: 'rooted', channel_id: root.channelId, root_ts: root.ts});
           row = this.store.get(id);
           this.log({at: this.now().toISOString(), event: 'capture_rooted', captureId: id, ...timing, sinceReceivedMs: Date.now() - Date.parse(row.received_at)});
-          if (!trivialTranscript(row.transcript)) this.retitle(row);
+          // A video session's title is its label and length; the owner's note is not a title.
+          if (row.kind !== 'video' && !trivialTranscript(row.transcript)) this.retitle(row);
         }
       }
       if (row.state === 'rooted') {
-        const reply = await this.poster(row).post({captureId: id, part: 'transcript', since: row.received_at, threadTs: row.root_ts, text: transcriptText(row, this.originalUrl(row))});
+        const reply = await this.poster(row).post({captureId: id, part: 'transcript', since: row.received_at, threadTs: row.root_ts, text: transcriptText(row, this.originalUrl(row), undefined, this.facts(row))});
         this.store.update(id, {state: 'posted', transcript_ts: reply.ts});
         row = this.store.get(id);
         this.reformat(row);
@@ -575,6 +584,8 @@ export class VoiceIntake {
         // The gateway's `agent` method takes no per-call tool restriction, so an outside app's content would start a turn
         // with the agent's full authority. It starts none, whatever the context: the Slack post is the record.
         if (connector(row)) return this.store.update(id, {state: 'dispatched'});
+        // A session with no note has nothing to act on: it is posted and starts no turn.
+        if (row.kind === 'video' && !row.note) return this.store.update(id, {state: 'dispatched'});
         const params = this.sessionRequest(row);
         this.store.update(id, {state: 'dispatching', session_key: params.sessionKey, run_id: params.idempotencyKey});
         const result = await this.gateway('agent', params).catch(() => null);
@@ -615,7 +626,7 @@ export class VoiceIntake {
       let sections, fallback;
       try { sections = validateGrouping(await this.format(sentences), sentences.length); }
       catch (error) { sections = plainParagraphs(sentences); fallback = String(error.message).slice(0, 200); }
-      const text = transcriptText(row, this.originalUrl(row), formatTranscript(sentences, sections));
+      const text = transcriptText(row, this.originalUrl(row), formatTranscript(sentences, sections), this.facts(row));
       if (!text) throw new Error('too_long');
       await this.poster(row).update({channelId: row.channel_id, ts: row.transcript_ts, text});
       this.log({at: this.now().toISOString(), event: 'transcript_formatted', captureId: row.id, formatMs: Date.now() - started, ...(fallback && {fallback})});
@@ -633,7 +644,7 @@ export class VoiceIntake {
       device: {name: row.device_name, model: row.device_model}, capturedAt: row.captured_at, location: location({latitude: row.latitude, longitude: row.longitude, locationLabel: row.location_label}),
       audioUrl: row.kind === 'audio' ? this.audioUrl(row.id) : null, itemUrl: row.kind === 'audio' ? null : this.originalUrl(row),
       url: row.url, fileName: row.file_name, mediaType: row.media_type, context: row.context, client: row.client,
-      evidencePath: row.evidence_path, transcript: row.transcript}, null, 2), {mode: 0o600, flag: 'wx'});
+      evidencePath: row.evidence_path, transcript: row.transcript, ...(row.kind === 'video' ? {video: videoRecord(this.store.db, row.id)} : {})}, null, 2), {mode: 0o600, flag: 'wx'});
     // A context the instance maps to an agent starts that agent's turn in the same thread; any other goes to the default agent.
     const contexts = this.config.contexts ?? {};
     const agentId = row.context && Object.hasOwn(contexts, row.context) ? contexts[row.context] : this.config.agentId;

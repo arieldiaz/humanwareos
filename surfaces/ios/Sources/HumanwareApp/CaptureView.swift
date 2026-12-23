@@ -25,6 +25,7 @@ public struct CaptureView: View {
     @State private var choosingPhoto = false
     @State private var starting = false
     @State private var problem: String?
+    @State private var recordingVideo = false
 
     init(center: CaptureCenter, player: RecordingPlayer, action: Binding<CaptureAction?> = .constant(nil),
                 openSettings: @escaping () -> Void = {}) {
@@ -66,6 +67,9 @@ public struct CaptureView: View {
                     if let data { taken = compose(data, takenAt: Date(), mark: request.mark) }
                     camera = nil
                 }.ignoresSafeArea()
+            }
+            .fullScreenCover(isPresented: $recordingVideo) {
+                VideoSessionView(center: center.video) { recordingVideo = false }
             }
             #endif
             .photosPicker(isPresented: $choosingPhoto, selection: $picked, matching: .images)
@@ -120,6 +124,20 @@ public struct CaptureView: View {
                         typing = true
                     }
                 }
+                #if os(iOS)
+                // A video session is its own screen; the microphone is the camera's while it records.
+                GridRow {
+                    CaptureTile(symbol: "video", title: "Video session", label: "Record a video session on a tripod") {
+                        if recorder.isRecording {
+                            problem = "Stop the voice recording first."
+                        } else {
+                            typing = false
+                            recordingVideo = true
+                        }
+                    }
+                    .gridCellColumns(2)
+                }
+                #endif
             }
         }
         .padding()
