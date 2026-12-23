@@ -6,7 +6,7 @@ Budget: 400 words.
 
 ## Boundary
 
-The selected execution path returns one final; `NO_REPLY` is silence. Models do not post kickoff messages, progress narration, transport state, or run signatures. A mid-run send is only for something the human must do while the run is still going; the final then says only what changed since.
+The selected execution path returns one plain Markdown final; `NO_REPLY` is silence. Models do not post kickoff messages, progress narration, transport state, or run signatures. A mid-run send is only for something the human must do while the run is still going; the final then says only what changed since.
 
 ## A reply is a glance
 
@@ -14,7 +14,7 @@ Write every reply for a watch face: the answer or the state, the one decision th
 
 The ceiling shrinks delivery, never the work. Reasoning, alternatives, evidence, and worker flow stay in the session record; anything longer is a linked document.
 
-A decision offers two to four short choices, the recommendation first; the surface specification renders them.
+A decision closes with two to four short numbered choices, recommendation first, answerable by number.
 
 Asking for more, or brainstorm mode, lifts the ceiling and gives room: possibilities, a view, disagreement, a connection.
 
