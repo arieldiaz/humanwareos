@@ -10,10 +10,10 @@ Every input has one automatic route, and no route asks the owner to file anythin
 
 - **Voice** arrives through capture intake, owned by [voice-channel.md](docs/voice-channel.md).
 - **Conversations** arrive as session records, owned by [data-plane.md](docs/data-plane.md).
-- **Phone photos** arrive through the media library's phone app, backing up in the background. A wearable camera that syncs to the phone rides it. A recorded video session arrives through capture intake ([video-sessions.md](docs/video-sessions.md)) and is imported to the library when the instance has one.
+- **Phone photos and video** arrive through the media library's phone app, backing up in the background. A wearable camera that syncs to the phone rides it. A tripod video session arrives through capture intake and is kept as evidence ([video-sessions.md](docs/video-sessions.md)).
 - **Camera cards** arrive through an import that starts when the card mounts, only reads it, verifies each copy by checksum, and never erases or formats.
 
-A new input gets a route into one of the two stores below.
+A new input gets a route into one of the two stores below, never a new store.
 
 ## Keep
 
