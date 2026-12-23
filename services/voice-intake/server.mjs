@@ -234,9 +234,22 @@ export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60
 // served under that type with sniffing disabled. A paired device's captures
 // arrive here too (`deviceCapture`), and so do its video sessions and their
 // read-back (`video`, see video.mjs), never on the tunnel's listener.
-export function audioHandler(intake, {devices, privateOrigin, captureUrl, deviceCapture, video, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
+// Node's whole-request limit belongs to a listener, and a movie needs none. So the
+// private listener is created without one, and every request there that is not a
+// video route gets the limit here (`requestLimitMs`), as it had before video.
+function limitWholeRequest(request, response, ms) {
+  const timer = setTimeout(() => {
+    if (request.complete) return;
+    if (response.headersSent) return request.destroy();
+    response.writeHead(408, {connection: 'close'}).end(() => request.destroy());
+  }, ms);
+  response.once('close', () => clearTimeout(timer));
+}
+
+export function audioHandler(intake, {devices, privateOrigin, captureUrl, deviceCapture, video, requestLimitMs, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
   const manage = devices && devicesHandler(devices, {privateOrigin, captureUrl, notify, log});
   return async (request, response) => {
+    if (requestLimitMs && !(video && VIDEO_ROUTE.test(request.url ?? ''))) limitWholeRequest(request, response, requestLimitMs);
     if (request.method === 'GET' && request.url === '/health') return health(intake, response);
     if (deviceCapture && request.url === DEVICE_CAPTURE_PATH) return deviceCapture(request, response);
     if (video && VIDEO_ROUTE.test(request.url ?? '')) return video(request, response);
@@ -373,7 +386,7 @@ if (isMainModule(import.meta.url, process.argv[1])) {
   const uploads = {maxBytes: config.maxBytes, idleMs: config.idleTimeoutMs, spoolDir};
   const timeouts = {headersTimeout: 30000, requestTimeout: MAX_UPLOAD_MS};
   const captureUrl = deviceCaptureUrl(devicesUrl);
-  // A movie may take hours to arrive over Wi-Fi, so the private listener has no whole-request limit: the idle limit is its guard.
+  // A movie may take hours to arrive over Wi-Fi, so the private listener itself has no whole-request limit; its handler applies the limit to everything but video.
   const privateTimeouts = {headersTimeout: 30000, requestTimeout: 0};
   const videoSpool = join(spoolDir, 'video');
   await clearVideoSpool(videoSpool);
@@ -381,7 +394,7 @@ if (isMainModule(import.meta.url, process.argv[1])) {
     derivedRoot: config.video?.derivedRoot ?? join(data, 'generated/video'), spoolDir: videoSpool, timeZone: config.timeZone, maxAttempts: config.maxAttempts,
     ffmpeg: config.transcriber?.ffmpeg, notify: (text) => slack.notice(noticeChannel.channelId, text)});
   const capture = http.createServer(timeouts, captureHandler(intake, uploads));
-  const audio = http.createServer(privateTimeouts, audioHandler(intake, {devices, privateOrigin: config.privateOrigin, captureUrl: captureUrl.href, notify,
+  const audio = http.createServer(privateTimeouts, audioHandler(intake, {devices, privateOrigin: config.privateOrigin, captureUrl: captureUrl.href, notify, requestLimitMs: MAX_UPLOAD_MS,
     deviceCapture: captureHandler(intake, {...uploads, devices, signedPath: captureUrl.pathname}),
     video: videoHandler(video, {devices, signedBase: deviceVideoUrl(devicesUrl).pathname, idleMs: config.idleTimeoutMs})}));
   capture.listen(Number(config.capturePort ?? 8800), '127.0.0.1');
