@@ -53,6 +53,17 @@ class ArtifactManagerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "session already made artifact learning/1"):
             self.promote("slack:a", project="health")
 
+    def test_renderer_runs_under_a_runtime_path_with_spaces(self):
+        script = self.root / "runtime with spaces.mjs"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_bytes(VERSIONING.read_bytes())
+        with patch.object(am, "VERSIONING", script):
+            self.promote("s:a", "Draft")
+            self.assertIn("data-footer-history", (self.review / "learning/1.footer.html").read_text())
+            script.write_text("")
+            with self.assertRaisesRegex(ValueError, "empty history"):
+                am.render_version({"id": "draft"}, "history")
+
     def test_projection_serves_live_versions_history_diffs_footers_and_redirects(self) -> None:
         self.promote("slack:a", "Draft")
         self.promote("slack:a", "Final", body="<p>final</p>")
@@ -64,6 +75,13 @@ class ArtifactManagerTests(unittest.TestCase):
         self.assertEqual((live / "index.html").resolve(), (self.root / "revisions/learning/1-v2/index.html").resolve())
         self.assertEqual((live / "versions/1/index.html").resolve(), (self.root / "revisions/learning/1-v1/index.html").resolve())
         grid = (live / "versions/index.html").read_text()
+        self.assertIn('class="artifact-current" href="/artifacts/learning/1/"', grid)
+        self.assertIn('class="artifact-current" href="/artifacts/learning/1/versions/1/"', grid)
+        self.assertIn("Version 2 · Live", grid)
+        for name in ("index.html", "history/index.html", "2/diff/index.html", "1.crumbs.html", "2.crumbs.html"):
+            self.assertIn('href="/artifacts/learning/1/">Back to live', (live / "versions" / name).read_text())
+        self.assertIn('>Version 1</span>', (live / "versions/1.crumbs.html").read_text())
+        self.assertNotIn('Back to live', (self.review / "learning/1.crumbs.html").read_text())
         self.assertEqual(grid.count('class="card artifact-card"'), 2)
         self.assertIn('href="/artifacts/learning/1/versions/2/diff/">Diff from 1', grid)
         self.assertIn('href="/artifacts/learning/1/versions/history/"', grid)
@@ -357,8 +375,8 @@ class ArtifactManagerTests(unittest.TestCase):
                  "1.crumbs.html": f'{project}<span class="sep">/</span><span class="current">Final</span>',
                  "1/versions/index.html": f'{artifact}<span class="current">Versions</span>',
                  "1/versions/history/index.html": f'{versions}<span class="current">History</span>',
-                 "1/versions/1.crumbs.html": f'{versions}<span class="current">1</span>',
-                 "1/versions/2/diff/index.html": f'{versions}<a href="/artifacts/learning/1/versions/2/">2</a><span class="sep">/</span><span class="current">Diff</span>'}
+                 "1/versions/1.crumbs.html": f'{versions}<span class="current">Version 1</span>',
+                 "1/versions/2/diff/index.html": f'{versions}<a href="/artifacts/learning/1/">Version 2</a><span class="sep">/</span><span class="current">Diff</span>'}
         for name, trail in pages.items():
             self.assertIn(f'<nav class="os-breadcrumbs" aria-label="Breadcrumb">{trail}</nav>', (live / name).read_text(), name)
         self.assertIn('<header class="os-shell-header"><nav', (live / "index.html").read_text())

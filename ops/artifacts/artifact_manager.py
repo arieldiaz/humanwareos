@@ -93,6 +93,12 @@ def version_url(project_id: str, number: int, version: int) -> str:
     return f"{artifact_url(project_id, number)}{VERSIONS}/{version}/"
 
 
+def view_url(project_id: str, artifact: dict, version: int) -> str:
+    if version == artifact["current_version"]:
+        return artifact_url(project_id, artifact["number"])
+    return version_url(project_id, artifact["number"], version)
+
+
 def breadcrumbs(project: dict, artifact: dict | None = None, version: int = 0, view: str = "") -> str:
     """The one artifact trail: home / Artifacts / project / artifact / Versions / n, plus History or Diff."""
     trail = [("/", BRAND), ("/artifacts/", "Artifacts"), (address_url(project["id"]), project["name"])]
@@ -104,12 +110,15 @@ def breadcrumbs(project: dict, artifact: dict | None = None, version: int = 0, v
         if view == "history":
             trail.append((f"{url}{VERSIONS}/history/", "History"))
         if version:
-            trail.append((version_url(project["id"], artifact["number"], version), str(version)))
+            trail.append((view_url(project["id"], artifact, version), f"Version {version}"))
         if view == DIFF:
             trail.append((f"{version_url(project['id'], artifact['number'], version)}{DIFF}/", "Diff"))
     links = [f'<a href="{html.escape(url)}">{html.escape(label)}</a>' for url, label in trail[:-1]]
     links.append(f'<span class="current">{html.escape(trail[-1][1])}</span>')
-    return '<nav class="os-breadcrumbs" aria-label="Breadcrumb">' + '<span class="sep">/</span>'.join(links) + '</nav>'
+    nav = '<nav class="os-breadcrumbs" aria-label="Breadcrumb">' + '<span class="sep">/</span>'.join(links) + '</nav>'
+    if artifact and (version or view):
+        nav += f'<a class="os-header-public-link artifact-live" href="{url}">Back to live</a>'
+    return nav
 
 
 def iso_date(*labels: str) -> str:
@@ -132,8 +141,11 @@ def render_version(item: dict, command: str, version_id: str = "", diff: str | N
             patch.flush()
             args.append(patch.name)
         node = os.environ.get("NODE_BIN") or shutil.which("node") or "/opt/homebrew/bin/node"
-        return subprocess.run([node, str(VERSIONING), *args], input=json.dumps(item),
-                              capture_output=True, text=True, check=True).stdout
+        output = subprocess.run([node, str(VERSIONING), *args], input=json.dumps(item),
+                                capture_output=True, text=True, check=True).stdout
+        if not output.strip():
+            raise ValueError(f"empty {command} for {item['id']}")
+        return output
 
 
 def versioned_item(project_id: str, artifact: dict) -> dict:
@@ -142,11 +154,11 @@ def versioned_item(project_id: str, artifact: dict) -> dict:
     for version in artifact["versions"]:
         k = version["number"]
         record = {"id": f"v{k}", "number": k, "title": version["title"], "date_label": version["date_label"],
-                  "url": version_url(project_id, number, k)}
+                  "url": view_url(project_id, artifact, k)}
         if version.get("date"):
             record["date"] = version["date"]
         if k > 1:
-            record |= {"supersedes": f"v{k - 1}", "diff_url": f"{record['url']}{DIFF}/"}
+            record |= {"supersedes": f"v{k - 1}", "diff_url": f"{version_url(project_id, number, k)}{DIFF}/"}
         versions.append(record)
     return {"id": f"{project_id}-{number}", "title": artifact_title(artifact),
             "url": artifact_url(project_id, number), "current_version": f"v{artifact['current_version']}",
@@ -187,8 +199,8 @@ def project_page(project: dict) -> str:
 def versions_page(project: dict, artifact: dict, footer: str) -> str:
     """Every version as a rendered card, newest first, linking its diff and the history list."""
     project_id, number, count = project["id"], artifact["number"], len(artifact["versions"])
-    cards = [card(version_url(project_id, number, version["number"]), version["title"], version["date_label"],
-                  f'Version {version["number"]}',
+    cards = [card(view_url(project_id, artifact, version["number"]), version["title"], version["date_label"],
+                  f'Version {version["number"]}' + (" · Live" if version["number"] == artifact["current_version"] else ""),
                   f'<a href="{version_url(project_id, number, version["number"])}{DIFF}/">Diff from {version["number"] - 1}</a>'
                   if version["number"] > 1 else "")
              for version in reversed(artifact["versions"])]
