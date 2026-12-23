@@ -4,7 +4,10 @@ import WidgetKit
 
 @main
 struct HumanwareComplications: WidgetBundle {
-    var body: some Widget { RecordComplication() }
+    var body: some Widget {
+        RecordComplication()
+        ProteinComplication()
+    }
 }
 
 /// The Watch's one-press capture: a complication that opens the app on its
