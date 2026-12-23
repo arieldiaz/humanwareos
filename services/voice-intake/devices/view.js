@@ -2,6 +2,8 @@
 
 /** The Mac app's pairing link. The app names both hosts and asks before it does anything. */
 export const MAC_SCHEME = 'humanwareos-mac';
+/** The iOS app's pairing link, drawn as a QR code. The app does not register it: it only reads it from its own scanner. The Swift side is `PrivateNetworkPairing.scheme`. */
+export const PHONE_SCHEME = 'humanwareos-ios';
 
 const httpsUrl = (value) => {
   let url;
@@ -17,6 +19,13 @@ export function pairingLink(pairUrl, ticket, captureUrl, scheme = MAC_SCHEME) {
   const url = httpsUrl(pairUrl), capture = httpsUrl(captureUrl);
   if (!url || !capture || !/^[A-Za-z0-9_-]{43}$/.test(String(ticket))) return null;
   return `${scheme}://pair?${new URLSearchParams({url: url.href, capture: capture.href, ticket})}`;
+}
+
+/** Time left before a ticket expires, as `m:ss`, or null once it has. */
+export function timeLeft(expiresAt, now = Date.now()) {
+  const seconds = Math.ceil((expiresAt - now) / 1000);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
 const when = (iso, locale) => iso ? new Intl.DateTimeFormat(locale, {dateStyle: 'medium', timeStyle: 'short'}).format(new Date(iso)) : null;

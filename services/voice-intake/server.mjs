@@ -263,7 +263,7 @@ export function audioHandler(intake, {devices, privateOrigin, captureUrl, device
 // the app, which holds the one-time ticket and proves it holds the key.
 const PAGE = join(import.meta.dirname, 'devices');
 const ASSETS = {'/devices/': ['index.html', 'text/html; charset=utf-8'], '/devices/devices.js': ['devices.js', 'text/javascript; charset=utf-8'],
-  '/devices/view.js': ['view.js', 'text/javascript; charset=utf-8'], '/devices/devices.css': ['devices.css', 'text/css; charset=utf-8']};
+  '/devices/view.js': ['view.js', 'text/javascript; charset=utf-8'], '/devices/qr.js': ['qr.js', 'text/javascript; charset=utf-8'], '/devices/devices.css': ['devices.css', 'text/css; charset=utf-8']};
 const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 export function devicesHandler(devices, {privateOrigin, captureUrl, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {

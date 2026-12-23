@@ -250,7 +250,7 @@ test('the Devices page is served by the private listener under a strict policy',
     assert.equal(page.status, 200);
     assert.match(page.headers.get('content-security-policy'), /default-src 'none'.*connect-src 'self'.*frame-ancestors 'none'/);
     assert.match(await page.text(), /Add this Mac/);
-    for (const asset of ['devices.js', 'view.js', 'devices.css']) assert.equal((await fetch(`${manage}/devices/${asset}`)).status, 200, asset);
+    for (const asset of ['devices.js', 'view.js', 'qr.js', 'devices.css']) assert.equal((await fetch(`${manage}/devices/${asset}`)).status, 200, asset);
     assert.equal((await fetch(`${manage}/devices/../server.mjs`)).status, 404);
   });
 });

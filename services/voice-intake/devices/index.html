@@ -14,8 +14,16 @@
     <p class="eyebrow">HumanwareOS</p>
     <h1>Devices</h1>
     <p class="lede">Devices that send captures with their own key. A device makes its key itself and keeps it; this list holds only the public half. Pairing and revoking work only here, on your private domain, and every pairing is announced in Slack.</p>
-    <div class="row"><button id="add" class="primary" type="button" disabled>Add this Mac</button></div>
-    <p class="hint">Opens Helm on this Mac, which asks you to confirm before it pairs.</p>
+    <div class="row">
+      <button id="add" class="primary" type="button" disabled>Add this Mac</button>
+      <button id="add-phone" type="button" disabled>Add a phone or tablet</button>
+    </div>
+    <p class="hint">Add this Mac opens Helm on this Mac, which asks you to confirm before it pairs. Add a phone or tablet shows a code to scan in the HumanwareOS app: Settings, then Private network, then Pair.</p>
+    <section id="phone" aria-label="Pair a phone or tablet" hidden>
+      <canvas id="phone-code" role="img" aria-label="Pairing code for the HumanwareOS app"></canvas>
+      <p id="phone-left" class="hint"></p>
+      <div class="row"><button id="phone-copy" type="button">Copy the link instead</button><button id="phone-clear" type="button">Hide the code</button></div>
+    </section>
     <p id="message" role="status"></p>
     <section id="list" aria-label="Paired devices" aria-busy="true"></section>
   </main>
