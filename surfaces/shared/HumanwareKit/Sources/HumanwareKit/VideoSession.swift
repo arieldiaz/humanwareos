@@ -376,6 +376,8 @@ public enum VideoRules {
         if calendar.isDate(date, inSameDayAs: now) {
             let time = DateFormatter()
             time.calendar = calendar
+            // A formatter does not take its calendar's time zone; without this the time is the machine's.
+            time.timeZone = calendar.timeZone
             time.locale = locale
             time.timeStyle = .short
             time.dateStyle = .none
@@ -386,6 +388,7 @@ public enum VideoRules {
         }
         let day = DateFormatter()
         day.calendar = calendar
+        day.timeZone = calendar.timeZone
         day.locale = locale
         day.setLocalizedDateFormatFromTemplate("EEEdMMM")
         return day.string(from: date)
