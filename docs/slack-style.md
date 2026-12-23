@@ -12,6 +12,10 @@ The adapter preserves authored Markdown across ordinary and chunked delivery. Sp
 
 Verify authored output against delivered Slack blocks: a bold label authored by the model is a writing choice; a lost Markdown heading is a rendering defect. Delivery receipts, splitting, deduplication, and run signatures belong to the adapter. The response contract does not require glossary updates, decorative conventions, or one artifact format for every task.
 
+## Choices
+
+A reply that asks for a decision carries its choices twice: as numbered lines closing the text, and as buttons with the same labels. The numbers are the contract. A notification mirrored to a watch or a lock screen shows the text and may not show the buttons, so the human answers by tapping a button or by sending the number, and both mean the same thing. Buttons do not wait: the run ends after sending them, and the answer starts the next turn.
+
 ## Channel posts
 
 A top-level post in any channel is one short line naming the outcome, such as "MacBook backup finished". Details, reports, lists and links go in the first reply in that post's thread, never in the root. The adapter enforces this shape: a channel post lands as its first line at the root, narrowed to a leading bold title or, past 120 characters, its first sentence, leading clause or opening words, and the rest as the first reply in that thread.
