@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import HumanwareKit
@@ -405,5 +406,44 @@ struct VideoFixture {
     @Test func missedTimeIsTheGapNoTakeCovers() {
         let record = saved { $0.takes = [VideoTake(index: 1, bytes: 1, sha256: "s", startedAt: "t", durationSeconds: 3000, endedBy: .stop)] }
         #expect(record.recordedSeconds == 3000 && abs(record.missedSeconds - 749) < 0.01)
+    }
+}
+
+@Suite struct VideoMovieLengthTests {
+    /// Writes a real two-second QuickTime movie, the way the camera's own files are read back.
+    private func movie(at url: URL, seconds: Int) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264,
+                                                                           AVVideoWidthKey: 64, AVVideoHeightKey: 64])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                                          kCVPixelBufferWidthKey as String: 64, kCVPixelBufferHeightKey as String: 64])
+        writer.add(input)
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for frame in 0..<(seconds * 10) {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA, nil, &buffer)
+            let pixels = try #require(buffer)
+            #expect(adaptor.append(pixels, withPresentationTime: CMTime(value: Int64(frame), timescale: 10)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+    }
+
+    @Test func theStoreReadsTheLengthFromARealMovieAndFallsBackWhenItCannot() async throws {
+        let fixture = VideoFixture(); defer { fixture.cleanup() }
+        let url = fixture.root.appendingPathComponent("two-seconds.mov")
+        try FileManager.default.createDirectory(at: fixture.root, withIntermediateDirectories: true)
+        try await movie(at: url, seconds: 2)
+        let length = try #require(await VideoSessionStore.readMovieDuration(url))
+        #expect(abs(length - 2.0) < 0.3, "read \(length)")
+
+        let notAMovie = fixture.root.appendingPathComponent("junk.mov")
+        try Data(repeating: 7, count: 2048).write(to: notAMovie)
+        #expect(await VideoSessionStore.readMovieDuration(notAMovie) == nil)
+        #expect(await VideoSessionStore.readMovieDuration(fixture.root.appendingPathComponent("absent.mov")) == nil)
     }
 }

@@ -44,6 +44,8 @@ public final class CaptureCenter {
 
     public let environment: CaptureEnvironment
     public let recorder: VoiceRecorder
+    /// Video sessions: recorded to the app's own folder and sent to the mini over the private route.
+    public let video: VideoSessionCenter
     /// Called after enrolling or unenrolling, so the paired Watch gets the change.
     @ObservationIgnored private let credentialChanged: @MainActor () -> Void
     @ObservationIgnored private var uploads: BackgroundUploadSession!
@@ -76,6 +78,10 @@ public final class CaptureCenter {
         self.environment = environment
         self.credentialChanged = credentialChanged
         recorder = VoiceRecorder(store: environment.recordings)
+        // The pairing is read at send time; whoever builds the pairing screen supplies the store here.
+        video = VideoSessionCenter(directory: VideoSessionCenter.defaultDirectory(),
+                                   identifier: (Bundle.main.bundleIdentifier ?? "humanware") + ".video-uploads",
+                                   clientLabel: environment.configuration.clientLabel, pairing: KeychainPairingStore())
         recorder.stopsAfterSilence = true
         recorder.stopGrace = Self.stopGrace
         enrolledDevice = (try? environment.credentials.load())?.device
@@ -97,6 +103,7 @@ public final class CaptureCenter {
         // a kill or a reboot left behind is reconciled, encoded and sent, and
         // the upload session is reconciled with the tasks the system still holds.
         handOverRecordings()
+        video.launch()
     }
 
 
@@ -152,6 +159,8 @@ public final class CaptureCenter {
         // one to listen, and it ends as interrupted before the new one starts.
         if recorder.isWaitingForStop, !starting { await recorder.endWait() }
         guard !recorder.isRecording, !starting else { return false }
+        // The microphone is the camera's while a video session records.
+        if video.isRecording { throw CaptureIntentError("A video session is recording. Stop it first.") }
         starting = true
         stopAsked = false
         let identity = environment.newRecording(context: context)
@@ -457,6 +466,11 @@ public final class CaptureCenter {
     /// so its events are recorded. `done` is the system's handler, called once
     /// they are.
     public func handleBackgroundEvents(session identifier: String, done: @escaping @Sendable () -> Void) {
+        // Video sessions have their own upload session, apart from the capture queue's.
+        if identifier == video.uploadIdentifier {
+            video.handleBackgroundEvents(done: done)
+            return
+        }
         handOverRecordings()
         if identifier == uploads.identifier {
             uploads.whenEventsFinish(done)

@@ -287,7 +287,7 @@ public final class VideoSessionStore: @unchecked Sendable {
     }
 
     /// Present after the service refused this device's pairing; removed when the owner is back.
-    var isPaused: Bool { lock.withLock { FileManager.default.fileExists(atPath: directory.appendingPathComponent(".unauthorized").path) } }
+    public var isPaused: Bool { lock.withLock { FileManager.default.fileExists(atPath: directory.appendingPathComponent(".unauthorized").path) } }
 
     func setPaused(_ paused: Bool) {
         lock.withLock {
