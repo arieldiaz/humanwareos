@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import {execFileSync} from 'node:child_process';
 import {createHash, generateKeyPairSync, sign} from 'node:crypto';
 import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync} from 'node:fs';
@@ -38,7 +39,7 @@ async function serve(handler, run) {
 }
 
 // One ledger, one originals listener (`base`, with video mounted) and one capture listener (`tunnel`, which never mounts it).
-async function harness(run, {config = {}, free = async () => 1e12, working = true, idleMs = 60000, maxAttempts = 3, intake: intakeConfig = {}} = {}) {
+async function harness(run, {config = {}, free = async () => 1e12, working = true, idleMs = 60000, lingerMs = 5000, maxAttempts = 3, intake: intakeConfig = {}} = {}) {
   const env = fixture({config: {maxAttempts, ...intakeConfig}});
   const devices = new Devices(env.intake.store.db);
   const logs = [], notices = [];
@@ -47,7 +48,7 @@ async function harness(run, {config = {}, free = async () => 1e12, working = tru
   const sessions = new VideoSessions({db: env.intake.store.db, intake: env.intake, devices, evidenceRoot: join(env.root, 'evidence/video/sessions'),
     derivedRoot: join(env.root, 'generated/video'), spoolDir: join(env.root, 'spool/video'), timeZone: 'America/New_York', maxAttempts, free,
     config: {maxTakeBytes: 5000, minFreeBytes: 1000, warnBytes: 1e12, ...config}, ...tools, notify: async (text) => notices.push(text), log});
-  const video = videoHandler(sessions, {devices, signedBase: SIGNED, idleMs, log});
+  const video = videoHandler(sessions, {devices, signedBase: SIGNED, idleMs, lingerMs, log});
   const originals = audioHandler(env.intake, {devices, privateOrigin: PRIVATE, video, log});
   // Even given the devices and a signed path, the capture listener answers no video route.
   const tunnel = captureHandler(env.intake, {maxBytes: 4096, spoolDir: join(env.root, 'spool'), devices, signedPath: SIGNED, log});
@@ -91,6 +92,46 @@ function partial(base, device, path, bytes, {declared = 4000, sent = 100} = {}) 
     });
     request.on('error', (error) => (error.code === 'ECONNRESET' || error.code === 'EPIPE' ? undefined : reject(error)));
     request.write(Buffer.alloc(sent, 0x41));
+  });
+}
+
+// Sends the headers and then the declared body as fast as the listener takes it, the way a phone sends a multi-gigabyte take, until an
+// answer or a transport error. An answer decided from the headers has to arrive while the body is still pouring in.
+function flood(base, device, path, bytes, {declared = 512 * 1024 * 1024} = {}) {
+  return new Promise((resolve) => {
+    const request = http.request(`${base}/device/video${path}`, {method: 'PUT', headers: {...signedHeaders(device, path, bytes, {contentType: 'video/quicktime'}), 'content-length': String(declared)}});
+    const piece = Buffer.alloc(1024 * 1024, 0x41);
+    let written = 0, settled = false;
+    const settle = (value) => { if (!settled) { settled = true; request.destroy(); resolve(value); } };
+    const pour = () => { while (!settled && written < declared && request.write(piece)) written += piece.length; };
+    request.on('drain', pour);
+    request.on('response', (response) => {
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('end', () => settle({status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString())}));
+      response.on('error', (error) => settle({lost: error.code}));
+    });
+    // A reset can arrive a moment before an answer that is already on its way up; give the answer that moment.
+    request.on('error', (error) => setTimeout(() => settle({lost: error.code}), 200));
+    pour();
+  });
+}
+
+// The same over a bare socket, by a sender that ignores the answer and never stops: it reports the answer's status line and how long
+// the listener let it go on.
+function deaf(base, device, path, bytes, {declared}) {
+  return new Promise((resolve) => {
+    const {hostname, port} = new URL(base), began = Date.now();
+    const headers = {host: `${hostname}:${port}`, ...signedHeaders(device, path, bytes, {contentType: 'video/quicktime'}), 'content-length': String(declared)};
+    const socket = net.connect(Number(port), hostname);
+    const piece = Buffer.alloc(1024 * 1024, 0x41);
+    let heard = '', answeredAfterMs;
+    const pour = () => { while (!socket.destroyed && socket.write(piece)); };
+    socket.on('connect', () => { socket.write(`PUT /device/video${path} HTTP/1.1\r\n${Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`).join('')}\r\n`); pour(); });
+    socket.on('drain', pour);
+    socket.on('data', (chunk) => { answeredAfterMs ??= Date.now() - began; heard += chunk; });
+    socket.on('error', () => {});
+    socket.on('close', () => resolve({statusLine: heard.split('\r\n')[0], answeredAfterMs, closedAfterMs: Date.now() - began}));
   });
 }
 
@@ -162,6 +203,31 @@ test('a take already stored with the same digest is answered 200 from the header
     assert.equal(sessions.stored(SID).length, 1);
     assert.deepEqual(files(join(root, 'spool/video')), []);
   });
+});
+
+test('an answer decided from the headers reaches the device every time, though a very large body is still arriving', async () => {
+  await harness(async ({base, pair}) => {
+    const device = pair();
+    const stranger = {id: 'b'.repeat(32), privateKey: generateKeyPairSync('ec', {namedCurve: 'P-256'}).privateKey};
+    await putTake(base, device, 1, TAKE);
+    const answers = [];
+    for (let n = 0; n < 25; n++) {
+      const again = await flood(base, device, `/${SID}/takes/1`, TAKE);
+      const refused = await flood(base, stranger, `/${'c'.repeat(32)}/takes/1`, TAKE);
+      answers.push([again.status ?? again.lost, again.body?.status, refused.status ?? refused.lost, refused.body?.error]);
+    }
+    assert.deepEqual(answers, Array(25).fill([200, 'duplicate', 401, 'unknown_device']));
+  }, {config: {maxTakeBytes: 1024 * 1024 * 1024}});
+});
+
+test('a sender that ignores an early answer and never stops is cut off after the linger, not held open', async () => {
+  await harness(async ({base}) => {
+    const stranger = {id: 'b'.repeat(32), privateKey: generateKeyPairSync('ec', {namedCurve: 'P-256'}).privateKey};
+    const refused = await deaf(base, stranger, `/${SID}/takes/1`, TAKE, {declared: 64 * 1024 * 1024 * 1024});
+    assert.equal(refused.statusLine, 'HTTP/1.1 401 Unauthorized');
+    assert.ok(refused.answeredAfterMs < 300, `answered after ${refused.answeredAfterMs} ms, before the linger ran out`);
+    assert.ok(refused.closedAfterMs >= 300 && refused.closedAfterMs < 3000, `closed after ${refused.closedAfterMs} ms`);
+  }, {lingerMs: 300, config: {maxTakeBytes: 128 * 1024 * 1024 * 1024}});
 });
 
 test('a take that exists with a different digest is a conflict, and the stored file is untouched', async () => {

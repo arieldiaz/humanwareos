@@ -421,15 +421,28 @@ async function receive(request, {limit, idleMs, onChunk}) {
 
 // The wire: a signed PUT of one take, and a signed PUT of the manifest. Authentication is the paired device's signature over the path
 // it sent (`signedBase`, the private route's prefix included), checked from the headers before a byte of the body is read.
-export function videoWriter(sessions, {devices, signedBase, idleMs = 60000, maxUploads = 2, log = (entry) => console.error(JSON.stringify(entry))}) {
+export function videoWriter(sessions, {devices, signedBase, idleMs = 60000, lingerMs = 5000, maxUploads = 2, log = (entry) => console.error(JSON.stringify(entry))}) {
   const receiving = new Set();
   let windowStart = 0, logged = 0;
   const quiet = () => { const now = Date.now(); if (now - windowStart >= 60000) { windowStart = now; logged = 0; } return ++logged > 10; };
   return async (request, response) => {
     const requestId = randomUUID(), started = Date.now(), url = request.url ?? '';
     const take = TAKE_ROUTE.exec(url), manifest = MANIFEST_ROUTE.exec(url);
-    const close = () => { response.setHeader('connection', 'close'); response.once('finish', () => request.destroy()); };
-    if (request.method !== 'PUT' || !(take || manifest)) { close(); return send(response, 404, {error: 'not_found'}); }
+    // An answer given while the body is still arriving closes the connection, but not at once: closing with bytes unread resets it, and
+    // the reset can reach the device before the answer does. So the answer is written whole, what still arrives is discarded until the
+    // device stops or `lingerMs` passes, and only then does the response end.
+    let early = false;
+    const close = () => { early = !request.destroyed; response.setHeader('connection', 'close'); response.once('finish', () => request.destroy()); };
+    const answer = (status, value) => {
+      if (!early) return send(response, status, value);
+      const body = Buffer.from(JSON.stringify(value));
+      response.writeHead(status, {...HEADERS, 'content-type': 'application/json; charset=utf-8', 'content-length': body.length});
+      response.write(body);
+      const end = () => { clearTimeout(timer); request.off('close', end); response.end(); };
+      const timer = setTimeout(end, lingerMs);
+      request.once('close', end).resume();
+    };
+    if (request.method !== 'PUT' || !(take || manifest)) { close(); return answer(404, {error: 'not_found'}); }
     const signedPath = signedBase + url.slice(DEVICE_VIDEO_PATH.length);
     let deviceId = null, received = 0, path, file, slot = null;
     const cleanup = async () => { await file?.close().catch(() => {}); file = undefined; if (path) await rm(path, {force: true}).catch(() => {}); };
@@ -437,7 +450,7 @@ export function videoWriter(sessions, {devices, signedBase, idleMs = 60000, maxU
       await cleanup();
       if (!request.readableEnded) close();
       if (deviceId || !quiet()) log({at: new Date().toISOString(), event: 'video_rejected', requestId, status, reason, elapsedMs: Date.now() - started, receivedBytes: received, ...(deviceId ? {deviceId} : {})});
-      send(response, status, {error: reason, ...extra, requestId, message: MESSAGES[reason] ?? 'Not sent: bad request'});
+      answer(status, {error: reason, ...extra, requestId, message: MESSAGES[reason] ?? 'Not sent: bad request'});
     };
     try {
       const auth = devices.authenticate(request, {maxBytes: take ? sessions.maxTakeBytes : MAX_MANIFEST_BYTES, path: signedPath});
@@ -451,7 +464,7 @@ export function videoWriter(sessions, {devices, signedBase, idleMs = 60000, maxU
         const index = Number(take[2]), known = sessions.take(sessionId, index);
         if (known) {
           close();
-          return known.sha256 === auth.digest ? send(response, 200, {status: 'duplicate', bytes: known.bytes, sha256: known.sha256}) : send(response, 409, {error: 'take_conflict'});
+          return known.sha256 === auth.digest ? answer(200, {status: 'duplicate', bytes: known.bytes, sha256: known.sha256}) : answer(409, {error: 'take_conflict'});
         }
         if (owner && owner.state !== 'receiving') return await fail(409, 'session_complete');
         const key = `${deviceId}:${auth.digest}`;
