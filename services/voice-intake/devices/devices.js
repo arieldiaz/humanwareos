@@ -121,7 +121,7 @@ addPhone.addEventListener('click', async () => {
     phone.hidden = false;
     const tick = () => {
       const left = timeLeft(until);
-      if (left) { $('phone-left').textContent = `Scan this in the HumanwareOS app, under Settings, Private network, Pair. The code works once and expires in ${left}.`; return; }
+      if (left) { $('phone-left').textContent = `Scan this in Helm on the phone, under Settings, Private network, Pair. The code works once and expires in ${left}.`; return; }
       hidePhone();
       say('That code expired. Click Add a phone or tablet for a new one.');
     };
