@@ -20,6 +20,7 @@
 	<key>Humanware</key>
 	<dict>
 		<key>CaptureHost</key><string>$(HW_CAPTURE_HOST)</string>
+		<key>TodayKeychainGroup</key><string>$(AppIdentifierPrefix)$(HW_BUNDLE_ID).watchkitapp</string>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key><string>Record a voice note to send to your inbox.</string>
 	<key>UIBackgroundModes</key><array><string>audio</string></array>

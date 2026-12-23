@@ -24,11 +24,13 @@ public struct RootView: View {
 
     /// `center` lives as long as the app, so a recording started from the
     /// Lock Screen before this screen existed is the one it shows.
-    public init(center: CaptureCenter) {
+    /// `onFeed` hears of each successful read of the dashboard feed.
+    public init(center: CaptureCenter, onFeed: (@MainActor (DashboardSnapshot) -> Void)? = nil) {
         let environment = center.environment
         _center = State(initialValue: center)
         _threads = State(initialValue: ThreadsModel(endpoint: environment.configuration.threadsURL, cache: environment.threadCache))
-        _dashboard = State(initialValue: DashboardModel(endpoint: environment.configuration.dashboardURL, cache: environment.dashboardCache))
+        _dashboard = State(initialValue: DashboardModel(endpoint: environment.configuration.dashboardURL, cache: environment.dashboardCache,
+                                                  onRead: onFeed))
         _health = State(initialValue: HealthSync(center: center))
         helm = environment.configuration.todayURL
     }

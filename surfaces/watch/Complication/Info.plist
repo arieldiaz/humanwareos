@@ -10,6 +10,10 @@
 	<key>CFBundlePackageType</key><string>XPC!</string>
 	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>Humanware</key>
+	<dict>
+		<key>TodayKeychainGroup</key><string>$(AppIdentifierPrefix)$(HW_BUNDLE_ID).watchkitapp</string>
+	</dict>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string>

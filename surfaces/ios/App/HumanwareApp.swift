@@ -11,7 +11,7 @@ struct HumanwareIOSApp: App {
     var body: some Scene {
         WindowGroup {
             switch delegate.runtime {
-            case .success(let runtime): RootView(center: runtime.center)
+            case .success(let runtime): RootView(center: runtime.center, onFeed: { runtime.watch.relay($0) })
             case .failure(let error): ConfigurationProblemView(detail: String(describing: error))
             }
         }

@@ -47,9 +47,12 @@ public struct TodayGlance: Sendable, Equatable {
 
     /// Where today is between nothing and the goal, from 0 to 1. Nil without
     /// both numbers; past the goal it stays at 1 while the number keeps counting.
-    public var fraction: Double? {
-        guard let eaten, let target = proteinTargetGrams, target > 0 else { return nil }
-        return min(1, max(0, Double(eaten.proteinGrams) / Double(target)))
+    public var fraction: Double? { Self.fraction(proteinGrams: eaten?.proteinGrams, targetGrams: proteinTargetGrams) }
+
+    /// The same, for the Watch's complication (`WatchTodayUpdate.Glance`).
+    public static func fraction(proteinGrams: Int?, targetGrams: Int?) -> Double? {
+        guard let proteinGrams, let targetGrams, targetGrams > 0 else { return nil }
+        return min(1, max(0, Double(proteinGrams) / Double(targetGrams)))
     }
 
     /// The date of `instant` in `zone`, in the feed's form.
