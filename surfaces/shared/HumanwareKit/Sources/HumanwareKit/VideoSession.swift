@@ -122,8 +122,10 @@ public struct VideoDeliveryState: Codable, Sendable, Equatable {
     public var lastError: String?
     public var claim: VideoUploadClaim?
     public var refusal: VideoRefusal?
-    /// When the manifest answered 200. Nil until then.
+    /// When the manifest answered 200, or the mini said it already held the finished session. Nil until then.
     public var deliveredAt: Date?
+    /// The mini already held this session, complete, with other details: a tag or note changed after it answered 200.
+    public var lateChange = false
     /// Answers of "arrived damaged" in a row; three in a row refuse the session.
     public var damaged = 0
 }
@@ -255,6 +257,8 @@ public struct VideoSessionRow: Identifiable, Equatable, Sendable {
     /// `Today, 16:02 · 2.8 GB`
     public let detail: String
     public let state: VideoSessionState
+    /// The tag or note was changed after the mini had the finished session, and did not reach it.
+    public let lateChange: Bool
 
     /// `Sending 41%`, `Waiting for Wi-Fi`, `Sent · kept 30 days`.
     public var status: String {
@@ -270,6 +274,7 @@ public struct VideoSessionRow: Identifiable, Equatable, Sendable {
     /// A second line for what needs saying beyond the status.
     public var note: String? {
         if case .waiting(let why) = state { return why.detail }
+        if case .sent = state, lateChange { return "Your later tag or note did not reach the mini. Add it in the session's thread." }
         return nil
     }
     public var progress: Double? { if case .sending(let share) = state { share } else { nil } }
@@ -294,7 +299,8 @@ public struct VideoSessionRow: Identifiable, Equatable, Sendable {
             let detail = ([when, VideoRules.sizeText(record.totalBytes)] as [String?]).compactMap { $0 }.joined(separator: " · ")
             return VideoSessionRow(id: record.id, title: title, detail: detail,
                                    state: record.state(paired: paired, paused: paused, progress: progress[record.id],
-                                                       onWiFi: onWiFi, now: now))
+                                                       onWiFi: onWiFi, now: now),
+                                   lateChange: record.delivery.lateChange)
         }
     }
 }

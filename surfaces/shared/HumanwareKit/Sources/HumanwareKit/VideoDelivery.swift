@@ -43,6 +43,9 @@ enum VideoOutcome: Equatable {
     case missing([Int])
     /// The service will not accept this session as it is.
     case refused(reason: String, message: String)
+    /// The manifest answered 409 session_complete: the mini already holds every take and
+    /// the finished session, with other details. The footage is safe, so this is delivered.
+    case alreadyComplete
     /// The body arrived and did not match its digest.
     case damaged
     /// The pairing is missing, wrong or revoked; retrying will not help.
@@ -359,6 +362,15 @@ public actor VideoDelivery {
             }
             // Sent again at once the first time round; a mini that keeps asking waits its turn.
             if let updated, updated.delivery.attempts >= 2 { restart(updated, backoff: true) }
+        case .alreadyComplete:
+            store.change(id) {
+                $0.delivery.deliveredAt = at
+                $0.delivery.lateChange = true
+                $0.delivery.lastError = nil
+                $0.delivery.attempts = 0
+                $0.events.append(VideoEvent(at: VideoRules.iso(at), kind: "late-change",
+                                            detail: "The mini already had the finished session; a later tag or note did not reach it."))
+            }
         case .refused(let reason, let message):
             store.change(id) { $0.delivery.refusal = VideoRefusal(reason: reason, message: message) }
         case .unauthorized:
@@ -433,7 +445,9 @@ public actor VideoDelivery {
             case "take_conflict":
                 return .refused(reason: "take_conflict", message: "Your mini already has a different \(step.words) for this session.")
             case "session_complete":
-                return .refused(reason: "session_complete", message: "Your mini already has this session with different details.")
+                // On the manifest the footage is safe on the mini; on a take it is a new take after completion.
+                if case .manifest = step { return .alreadyComplete }
+                return .refused(reason: "session_complete", message: "Your mini had already finished this session, so \(step.words) was not added.")
             case "take_mismatch":
                 let which = (reply?.takes ?? []).map { "take \($0)" }.joined(separator: ", ")
                 return .refused(reason: "take_mismatch", message: "Your mini's copy of \(which.isEmpty ? "a take" : which) differs from this iPhone's.")

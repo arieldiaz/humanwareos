@@ -225,6 +225,55 @@ struct VideoFixture {
         #expect(take.durationSeconds == 61.3 && take.endedBy == .error)
     }
 
+    @Test func theSessionsFolderIsOutOfBackupsAtStartAndAgainAtLaunch() throws {
+        let fixture = VideoFixture(); defer { fixture.cleanup() }
+        func excluded(_ url: URL) throws -> Bool? { try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup }
+        let record = try fixture.store.begin(settings: VideoFixture.settings, client: "ios/1", location: nil)
+        #expect(try excluded(fixture.store.directory) == true)
+        #expect(try excluded(fixture.store.sessionDirectory(record.id)) == true)
+
+        // The mark lost (a folder recreated by a restore): the next launch sets it again.
+        var url = fixture.store.directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = false
+        try url.setResourceValues(values)
+        #expect(try excluded(url) == false)
+        let relaunched = VideoSessionStore(directory: fixture.store.directory, freeSpace: { 50_000_000_000 })
+        try relaunched.prepareRoot()
+        #expect(try excluded(url) == true)
+    }
+
+    @Test func recoveryAtLaunchAlsoRestoresTheBackupMark() async throws {
+        let fixture = VideoFixture(); defer { fixture.cleanup() }
+        _ = try fixture.store.begin(settings: VideoFixture.settings, client: "ios/1", location: nil)
+        var url = fixture.store.directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = false
+        try url.setResourceValues(values)
+        let relaunched = VideoSessionStore(directory: fixture.store.directory, freeSpace: { 50_000_000_000 })
+        await relaunched.recoverInterrupted()
+        #expect(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    @Test func noManifestEverListsAnEmptyTakeOrOneWithoutANumericLength() async throws {
+        let fixture = VideoFixture(movieLength: nil); defer { fixture.cleanup() }
+        // A recovered take whose movie cannot be read still carries a number, from the clock.
+        let record = try fixture.store.begin(settings: VideoFixture.settings, client: "ios/1", location: nil)
+        try Data(count: 64).write(to: try fixture.store.openTake(record.id).url)
+        try Data().write(to: fixture.store.takeURL(record.id, 2))
+        let relaunched = VideoSessionStore(directory: fixture.store.directory, now: { fixture.clock.date },
+                                           freeSpace: { 50_000_000_000 }, movieDuration: { _ in nil })
+        let session = try #require(await relaunched.recoverInterrupted().first)
+        let data = try #require(session.manifest).encoded()
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let takes = try #require(object["takes"] as? [[String: Any]])
+        #expect(takes.count == 1)
+        for take in takes {
+            #expect((take["bytes"] as? Int ?? 0) >= 1)
+            #expect(take["durationSeconds"] is NSNumber)
+        }
+    }
+
     @Test func aTakeWithNoBytesIsDroppedAndAnEmptySessionIsRemoved() async throws {
         let fixture = VideoFixture(); defer { fixture.cleanup() }
         let record = try fixture.store.begin(settings: VideoFixture.settings, client: "ios/1", location: nil)

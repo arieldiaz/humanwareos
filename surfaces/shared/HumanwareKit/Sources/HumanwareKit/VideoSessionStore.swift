@@ -73,13 +73,29 @@ public final class VideoSessionStore: @unchecked Sendable {
 
     /// Commits a new session's record, then returns it. When this returns the
     /// session survives a kill; only then may the screen say "recording".
+    /// Makes the sessions folder and marks it out of device backups, every time:
+    /// `CaptureStore.prepare` does both only when it creates the folder, and the
+    /// mark can be lost if the folder is ever recreated, so it is set again at
+    /// each start and each launch. The mark on a folder covers everything in it.
+    ///
+    /// File protection: the folder and each session's folder are created with
+    /// `completeUntilFirstUserAuthentication` (`CaptureStore.prepare`), and
+    /// `session.json` and the manifest's body files are written with the same
+    /// class (`CaptureStore.write`). A take's movie is created by the camera
+    /// inside its session folder; the recorder sets the same class on it when it starts.
+    func prepareRoot() throws {
+        let root = CaptureStore(directory: directory)
+        try root.prepare()
+        try CaptureStore.excludeFromBackup(directory)
+    }
+
     public func begin(settings: VideoSettings, client: String, location: CaptureLocation?) throws -> VideoSessionRecord {
         if let free = freeSpace(), free < Self.startNeedsFreeBytes { throw VideoSessionError.lowStorage }
         let record = VideoSessionRecord(sessionId: VideoRules.newSessionId(), startedAt: VideoRules.iso(now()), client: client,
                                         location: location, settings: settings)
         try lock.withLock {
             do {
-                try CaptureStore(directory: directory).prepare()
+                try prepareRoot()
                 try folder(record.id).prepare()
                 try save(record)
             } catch {
@@ -160,6 +176,7 @@ public final class VideoSessionStore: @unchecked Sendable {
     /// ends at the last moment its files show. A session with no bytes is removed.
     @discardableResult
     public func recoverInterrupted() async -> [VideoSessionRecord] {
+        try? prepareRoot()
         let open = lock.withLock { readAll().filter { $0.phase == .recording && !live.contains($0.id) } }
         var recovered: [VideoSessionRecord] = []
         for record in open {

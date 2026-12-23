@@ -244,7 +244,6 @@ private struct UnreadablePairing: PairingStore {
 
     @Test func theManifestsRefusalsAreReadToo() async throws {
         let cases: [(FakeUploads.Reply, String)] = [
-            (error(409, "session_complete"), "different details"),
             (error(409, "take_mismatch", extra: #","takes":[1]"#), "take 1"),
             (error(400, "malformed"), "could not read the session's details"),
         ]
@@ -258,6 +257,38 @@ private struct UnreadablePairing: PairingStore {
             #expect(message.contains(words), "\(message)")
             #expect(rig.bodies(record.id).isEmpty)
         }
+    }
+
+    @Test func aManifestChangedAfterTheMiniFinishedTheSessionIsDeliveredNotRefused() async throws {
+        let rig = try VideoRig(); defer { rig.cleanup() }
+        let record = try await rig.fixture.session()
+        let delivery = rig.process()
+        await rig.launch(delivery)
+        try await rig.answer(stored())
+        try await rig.answer(error(409, "session_complete"))
+        let done = try rig.record(record.id)
+        #expect(try rig.state(record.id) == .sent)
+        #expect(abs(try #require(done.delivery.deliveredAt).timeIntervalSince(rig.fixture.clock.date)) < 1)
+        #expect(done.delivery.lateChange && done.delivery.refusal == nil && done.delivery.claim == nil)
+        #expect(done.events.last?.kind == "late-change")
+        #expect(rig.open.isEmpty && rig.bodies(record.id).isEmpty)
+        let row = VideoSessionRow.list([done], paired: true, paused: false)[0]
+        #expect(row.status == "Sent · kept 30 days" && !row.canRetry && !row.isUndelivered && !row.isWarning)
+        #expect(row.note?.contains("did not reach the mini") == true && row.note?.contains("thread") == true)
+        // The thirty-day rule applies as for any sent session.
+        rig.fixture.clock.advance(30 * 24 * 3600 + 1)
+        await delivery.send(now: false)
+        #expect(rig.store.record(record.id) == nil)
+    }
+
+    @Test func aTakeRefusedBecauseTheSessionWasAlreadyCompleteStaysRefused() async throws {
+        let rig = try VideoRig(); defer { rig.cleanup() }
+        let record = try await rig.fixture.session()
+        await rig.launch(rig.process())
+        try await rig.answer(error(409, "session_complete"))
+        guard case .refused(let message) = try rig.state(record.id) else { Issue.record("expected a refusal"); return }
+        #expect(message.contains("already finished this session") && message.contains("take 1"))
+        #expect(try !rig.record(record.id).delivery.lateChange && rig.record(record.id).delivery.deliveredAt == nil)
     }
 
     @Test func backoffGrowsThenTheOwnerBeingHereSendsAtOnce() async throws {
