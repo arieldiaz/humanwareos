@@ -5,4 +5,7 @@
 .os-breadcrumbs a{color:var(--os-muted)!important;text-decoration:none!important}.os-breadcrumbs a:hover{color:var(--os-ink)!important}.os-breadcrumbs .current{color:var(--os-ink);font-weight:600}.os-breadcrumbs .sep{color:var(--os-faint)}
 .os-header-action{appearance:none;flex:0 0 auto;border:1px solid var(--os-line);border-radius:7px;padding:7px 11px;background:var(--os-panel);color:var(--os-ink);font:600 12px/1.2 var(--os-font);cursor:pointer;white-space:nowrap}.os-header-action:hover{background:var(--os-panel-2)}.os-header-action[disabled]{opacity:.55;cursor:wait}.os-header-public-link{flex:0 0 auto;color:var(--os-muted)!important;font:600 12px/1.2 var(--os-font);text-decoration:none!important;white-space:nowrap}
 @media(max-width:640px){:root{--os-gutter:14px}}
-.artifact-actions{display:flex;flex:0 0 auto;gap:14px;align-items:center}
+.artifact-live{margin-left:auto;text-decoration:underline!important}
+.os-shell-header:has(.artifact-live) .os-breadcrumbs{overflow:hidden;justify-content:flex-end}
+.os-shell-header:has(.artifact-live) .os-breadcrumbs> *{flex:none}
+@media(max-width:640px){.os-shell-header:has(.artifact-live){gap:8px}:is(.artifact-registry-bar,.os-shell-header:has(.artifact-live)) .os-breadcrumbs>:not(.current){display:none}.artifact-registry-bar .current{overflow:hidden;text-overflow:ellipsis}}

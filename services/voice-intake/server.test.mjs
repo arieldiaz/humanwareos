@@ -217,3 +217,22 @@ test('a spooled upload gives intake.accept the same form as parsing the body dir
   await clearSpool(dir);
   assert.deepEqual([existsSync(join(dir, stale[0])), existsSync(join(dir, stale[1]))], [false, true]);
 });
+
+// A stand-in for a route that reads a body: it answers 200 once the whole body has arrived.
+const swallow = (request, response) => { request.resume().on('end', () => response.writeHead(200, {'content-type': 'application/json'}).end('{"status":"read"}')); };
+function slowPut(base, path, {pieces, gap}) {
+  return new Promise((resolve) => {
+    const request = http.request(`${base}${path}`, {method: 'PUT', headers: {'content-length': pieces}}, (response) => { response.resume().on('end', () => resolve(response.statusCode)); });
+    request.on('error', () => resolve('closed'));
+    (async () => { for (let sent = 0; sent < pieces && !request.destroyed; sent += 1) { request.write('x'); await wait(gap); } if (!request.destroyed) request.end(); })();
+  });
+}
+
+test('the private listener cuts a request that outlasts the whole-request limit, except a video upload', async () => {
+  const {intake} = fixture();
+  await serve(audioHandler(intake, {deviceCapture: swallow, video: swallow, requestLimitMs: 120}), async (base) => {
+    assert.ok([408, 'closed'].includes(await slowPut(base, '/device/capture', {pieces: 12, gap: 40})), 'a capture that takes four limits is cut');
+    assert.equal(await slowPut(base, `/device/video/${'a'.repeat(32)}/takes/1`, {pieces: 12, gap: 40}), 200, 'a movie takes as long as it takes');
+    assert.equal(await slowPut(base, '/device/capture', {pieces: 2, gap: 10}), 200, 'a capture inside the limit is untouched');
+  });
+});

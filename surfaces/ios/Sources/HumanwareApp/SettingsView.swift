@@ -53,6 +53,11 @@ struct SettingsView: View {
                     } label: {
                         LabeledContent("Recordings on this device", value: "\(center.recordingRows.count)")
                     }
+                    NavigationLink {
+                        VideoSessionsScreen(center: center.video)
+                    } label: {
+                        LabeledContent("Video sessions", value: "\(center.video.rows.count)")
+                    }
                 }
                 Section("This device") {
                     NavigationLink {
@@ -60,6 +65,7 @@ struct SettingsView: View {
                     } label: {
                         LabeledContent("Credential", value: center.enrolledDevice ?? "Not enrolled")
                     }
+                    PrivateNetworkLink(center: center)
                 }
                 Section("About") {
                     LabeledContent("Version", value: center.environment.configuration.clientLabel)

@@ -1,6 +1,6 @@
 # Voice channel
 
-The voice channel is a first-party adapter around ordinary OpenClaw agent sessions. It has two modes: conversational turns, where the client speaks and listens, and capture intake, where a recording or captured item becomes owner work in the Slack intake channel. Neither adds an agent, memory store, Slack mirror, or cloud speech provider.
+The voice channel is a first-party adapter around ordinary OpenClaw agent sessions. It has two modes: conversational turns, where the client speaks and listens, and capture intake, where a recording or captured item becomes owner work in the Slack intake channel. Neither adds an agent, memory store, Slack mirror, or cloud speech.
 
 Budget: 1,000 words.
 
@@ -30,10 +30,10 @@ The service binds to loopback behind the instance's private network boundary. Ev
 
 **Dispatch.** The confirmed root determines the canonical Slack thread session key, so owner replies continue it. The turn is admitted through the gateway's `agent` method with protected credential resolution, explicit Slack account, channel, and thread, `deliver: true`, and a stable idempotency key. The message carries only a private request record's path, never the owner's words. The agent keeps its tools and approval boundaries. An unknown admission is reconciled from `agent.wait` on the stable run id or held, never re-executed.
 
-**Originals.** A second loopback listener serves a stored recording, photo, or PDF by capture id under its recorded type, with byte ranges, only behind the private-domain boundary. Held rows make health fail.
+**Originals.** A second loopback listener serves a stored recording, photo, or PDF by capture id under its recorded type, with byte ranges, only behind the private-domain boundary. Held rows make health fail. [video-sessions.md](docs/video-sessions.md) owns video sessions.
 
 The instance supplies the ingress hostname and tunnel, private origin and routes, agent and any context map, Slack channel registry name, bot token, optional owner user token, time zone, whisper.cpp model file, and optional summarizer model.
 
 ## Root status
 
-Slack root workflow status remains human-controlled under `status-framework.md`; neither mode adds, removes, or replaces root status reactions.
+Root status stays human-controlled under `status-framework.md`; neither mode changes root status reactions.

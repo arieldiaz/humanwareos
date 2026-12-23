@@ -43,6 +43,13 @@ public protocol UploadSession: Sendable {
     /// Tasks the system still holds for this session, task identifier to label.
     func outstanding() async -> [Int: String]
     func cancel(_ task: Int)
+    /// How much of each running task's body the system has sent, 0 to 1, by task identifier.
+    func progress() async -> [Int: Double]
+}
+
+extension UploadSession {
+    /// Sessions that cannot say show no progress.
+    public func progress() async -> [Int: Double] { [:] }
 }
 
 /// The production session: `URLSessionConfiguration.background`, uploads
@@ -58,6 +65,7 @@ public final class BackgroundUploadSession: NSObject, UploadSession, URLSessionD
 
     public let identifier: String
     private let sharedContainer: String?
+    private let allowsCellularAccess: Bool
     private let lock = NSLock()
     private var session: URLSession?
     private var handler: Handler?
@@ -66,10 +74,13 @@ public final class BackgroundUploadSession: NSObject, UploadSession, URLSessionD
     private var finishHandlers: [@Sendable () -> Void] = []
     private var eventsFinished = false
 
-    /// - Parameter sharedContainer: the App Group, required for an extension's session.
-    public init(identifier: String, sharedContainer: String?) {
+    /// - Parameters:
+    ///   - sharedContainer: the App Group, required for an extension's session.
+    ///   - allowsCellularAccess: false keeps the session to Wi-Fi, as video sessions need.
+    public init(identifier: String, sharedContainer: String?, allowsCellularAccess: Bool = true) {
         self.identifier = identifier
         self.sharedContainer = sharedContainer
+        self.allowsCellularAccess = allowsCellularAccess
     }
 
     /// Creates the session, which starts delivering events, including those of
@@ -81,6 +92,7 @@ public final class BackgroundUploadSession: NSObject, UploadSession, URLSessionD
             let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
             configuration.sharedContainerIdentifier = sharedContainer
             configuration.isDiscretionary = false
+            configuration.allowsCellularAccess = allowsCellularAccess
             configuration.sessionSendsLaunchEvents = true
             let queue = OperationQueue()
             queue.maxConcurrentOperationCount = 1
@@ -122,6 +134,14 @@ public final class BackgroundUploadSession: NSObject, UploadSession, URLSessionD
         guard let session = try? current else { return [:] }
         return Dictionary(await session.allTasks.map { ($0.taskIdentifier, $0.taskDescription ?? "") },
                           uniquingKeysWith: { first, _ in first })
+    }
+
+    public func progress() async -> [Int: Double] {
+        guard let session = try? current else { return [:] }
+        return Dictionary(await session.allTasks.compactMap { task in
+            task.countOfBytesExpectedToSend > 0
+                ? (task.taskIdentifier, Double(task.countOfBytesSent) / Double(task.countOfBytesExpectedToSend)) : nil
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     public func cancel(_ task: Int) {

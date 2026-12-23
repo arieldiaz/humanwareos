@@ -18,11 +18,14 @@ public final class DashboardModel {
     private let endpoint: URL
     private let cache: URL
     private let session: URLSession
+    private let onRead: (@MainActor (DashboardSnapshot) -> Void)?
 
-    public init(endpoint: URL, cache: URL, session: URLSession = .shared) {
+    /// `onRead` hears of each successful read of the feed, not of the cached copy.
+    public init(endpoint: URL, cache: URL, session: URLSession = .shared, onRead: (@MainActor (DashboardSnapshot) -> Void)? = nil) {
         self.endpoint = endpoint
         self.cache = cache
         self.session = session
+        self.onRead = onRead
         if let cached = DashboardSnapshot.cached(at: cache) {
             snapshot = cached
             isStale = true
@@ -36,6 +39,7 @@ public final class DashboardModel {
         do {
             snapshot = try await DashboardSnapshot.fetch(from: endpoint, cache: cache, session: session)
             isStale = false
+            if let snapshot { onRead?(snapshot) }
             // The feed changed, so the Today widget reads it again.
             #if canImport(WidgetKit)
             WidgetCenter.shared.reloadTimelines(ofKind: CaptureWidgetKind.today)

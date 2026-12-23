@@ -6,10 +6,11 @@ import {mkdir, open, readFile, readdir, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
-import {DEVICE_CAPTURE_PATH, Devices, deviceCaptureUrl, pairingNotice} from './devices.mjs';
+import {DEVICE_CAPTURE_PATH, Devices, deviceCaptureUrl, deviceVideoUrl, pairingNotice} from './devices.mjs';
 import {SlackPoster, Store, VoiceIntake, audioGuard, healthImporter, ollamaFormatter, ollamaSummarizer, sentMessage} from './intake.mjs';
 import {isMainModule} from './shortcut.mjs';
 import {whisperCppTranscriber} from './transcriber.mjs';
+import {VIDEO_ROUTE, VideoSessions, clearVideoSpool, videoHandler} from './video.mjs';
 
 const exec = promisify(execFile);
 const HEADERS = {'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff'};
@@ -231,12 +232,27 @@ export function captureHandler(intake, {maxBytes = 95 * 1024 * 1024, idleMs = 60
 // file at /item/<id>, with byte ranges for media players. Only types the
 // capture listener recognized from their bytes are ever stored, and each is
 // served under that type with sniffing disabled. A paired device's captures
-// arrive here too (`deviceCapture`), never on the tunnel's listener.
-export function audioHandler(intake, {devices, privateOrigin, captureUrl, deviceCapture, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
+// arrive here too (`deviceCapture`), and so do its video sessions and their
+// read-back (`video`, see video.mjs), never on the tunnel's listener.
+// Node's whole-request limit belongs to a listener, and a movie needs none. So the
+// private listener is created without one, and every request there that is not a
+// video route gets the limit here (`requestLimitMs`), as it had before video.
+function limitWholeRequest(request, response, ms) {
+  const timer = setTimeout(() => {
+    if (request.complete) return;
+    if (response.headersSent) return request.destroy();
+    response.writeHead(408, {connection: 'close'}).end(() => request.destroy());
+  }, ms);
+  response.once('close', () => clearTimeout(timer));
+}
+
+export function audioHandler(intake, {devices, privateOrigin, captureUrl, deviceCapture, video, requestLimitMs, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
   const manage = devices && devicesHandler(devices, {privateOrigin, captureUrl, notify, log});
   return async (request, response) => {
+    if (requestLimitMs && !(video && VIDEO_ROUTE.test(request.url ?? ''))) limitWholeRequest(request, response, requestLimitMs);
     if (request.method === 'GET' && request.url === '/health') return health(intake, response);
     if (deviceCapture && request.url === DEVICE_CAPTURE_PATH) return deviceCapture(request, response);
+    if (video && VIDEO_ROUTE.test(request.url ?? '')) return video(request, response);
     if (manage && /^\/devices(\/|$)/.test(request.url ?? '')) return manage(request, response);
     const [, route, id] = (request.method === 'GET' && /^\/(audio|item)\/([0-9a-f]{32})$/.exec(request.url ?? '')) || [];
     const row = id && intake.store.get(id);
@@ -263,7 +279,7 @@ export function audioHandler(intake, {devices, privateOrigin, captureUrl, device
 // the app, which holds the one-time ticket and proves it holds the key.
 const PAGE = join(import.meta.dirname, 'devices');
 const ASSETS = {'/devices/': ['index.html', 'text/html; charset=utf-8'], '/devices/devices.js': ['devices.js', 'text/javascript; charset=utf-8'],
-  '/devices/view.js': ['view.js', 'text/javascript; charset=utf-8'], '/devices/devices.css': ['devices.css', 'text/css; charset=utf-8']};
+  '/devices/view.js': ['view.js', 'text/javascript; charset=utf-8'], '/devices/qr.js': ['qr.js', 'text/javascript; charset=utf-8'], '/devices/devices.css': ['devices.css', 'text/css; charset=utf-8']};
 const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 export function devicesHandler(devices, {privateOrigin, captureUrl, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
@@ -357,7 +373,8 @@ if (isMainModule(import.meta.url, process.argv[1])) {
     evidenceRoot: config.evidenceRoot ?? join(data, 'evidence/voice/captures'),
     transcribe: whisperCppTranscriber(config.transcriber), summarize: ollamaSummarizer(config.summary), format: ollamaFormatter(config.summary), guard: audioGuard(config.audioGuard),
     importHealth: healthImporter({timeZone: config.timeZone, dataRoot: data})});
-  const tick = async () => { try { await slack.verify(); intake.ready = true; await intake.drain(); } catch { intake.ready = false; } };
+  // A time lapse needs no Slack, so the video pass starts first.
+  const tick = async () => { video.drain(); try { await slack.verify(); intake.ready = true; await intake.drain(); } catch { intake.ready = false; } };
   const spoolDir = config.spoolDir ?? join(stateDir, 'spool');
   await clearSpool(spoolDir);
   // The handler enforces the idle limit; requestTimeout is only a backstop on total upload time.
@@ -369,16 +386,24 @@ if (isMainModule(import.meta.url, process.argv[1])) {
   const uploads = {maxBytes: config.maxBytes, idleMs: config.idleTimeoutMs, spoolDir};
   const timeouts = {headersTimeout: 30000, requestTimeout: MAX_UPLOAD_MS};
   const captureUrl = deviceCaptureUrl(devicesUrl);
+  // A movie may take hours to arrive over Wi-Fi, so the private listener itself has no whole-request limit; its handler applies the limit to everything but video.
+  const privateTimeouts = {headersTimeout: 30000, requestTimeout: 0};
+  const videoSpool = join(spoolDir, 'video');
+  await clearVideoSpool(videoSpool);
+  const video = new VideoSessions({db: store.db, intake, devices, config: config.video, evidenceRoot: config.video?.evidenceRoot ?? join(data, 'evidence/video/sessions'),
+    derivedRoot: config.video?.derivedRoot ?? join(data, 'generated/video'), spoolDir: videoSpool, timeZone: config.timeZone, maxAttempts: config.maxAttempts,
+    ffmpeg: config.transcriber?.ffmpeg, notify: (text) => slack.notice(noticeChannel.channelId, text)});
   const capture = http.createServer(timeouts, captureHandler(intake, uploads));
-  const audio = http.createServer(timeouts, audioHandler(intake, {devices, privateOrigin: config.privateOrigin, captureUrl: captureUrl.href, notify,
-    deviceCapture: captureHandler(intake, {...uploads, devices, signedPath: captureUrl.pathname})}));
+  const audio = http.createServer(privateTimeouts, audioHandler(intake, {devices, privateOrigin: config.privateOrigin, captureUrl: captureUrl.href, notify, requestLimitMs: MAX_UPLOAD_MS,
+    deviceCapture: captureHandler(intake, {...uploads, devices, signedPath: captureUrl.pathname}),
+    video: videoHandler(video, {devices, signedBase: deviceVideoUrl(devicesUrl).pathname, idleMs: config.idleTimeoutMs})}));
   capture.listen(Number(config.capturePort ?? 8800), '127.0.0.1');
   audio.listen(Number(config.audioPort ?? 8801), '127.0.0.1', () => {
     tick();
     const timer = setInterval(tick, 30000);
     for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => {
       clearInterval(timer);
-      capture.close(); audio.close(() => intake.idle().finally(() => { store.close(); process.exit(0); }));
+      capture.close(); audio.close(() => Promise.all([intake.idle(), video.idle()]).finally(() => { store.close(); process.exit(0); }));
     });
   });
 }
