@@ -9,12 +9,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {SlackPoster, Store} from './intake.mjs';
-import {Devices, TICKET_SECONDS, canonicalPairing, canonicalRequest, pairingNotice} from './devices.mjs';
+import {Devices, TICKET_SECONDS, canonicalPairing, canonicalRequest, deviceCaptureUrl, pairingNotice} from './devices.mjs';
 import {audioHandler, captureHandler} from './server.mjs';
 import {NOW, captureForm, fixture, itemForm} from './fixture.mjs';
 
 const PRIVATE = 'https://os.example.test';
-const CAPTURE = 'https://intake.example.test';
+const CAPTURE = deviceCaptureUrl(`${PRIVATE}/voice-intake/devices/`);
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const jwt = (claims) => `${b64({alg: 'RS256'})}.${b64(claims)}.c2ln`;
@@ -31,9 +31,10 @@ async function serve(handler, run) {
   try { return await run(`http://127.0.0.1:${server.address().port}`); } finally { server.closeAllConnections(); server.close(); }
 }
 
-// One service: the capture listener and the private listener over the same ledger.
+// One service over one ledger: `tunnel` is the edge's listener, `manage` the private one, and
+// `capture` the private one again, where a paired device sends once the route has stripped its prefix.
 // `notify` stands in for the Slack pairing notice; `notices` records what it was given.
-async function service(run, {clock, captureOptions = {}, privateOrigin = PRIVATE, captureOrigin = CAPTURE, notify} = {}) {
+async function service(run, {clock, captureOptions = {}, privateOrigin = PRIVATE, notify} = {}) {
   const env = fixture();
   let now = clock ?? NOW.getTime();
   const devices = new Devices(env.intake.store.db, {now: () => new Date(now)});
@@ -41,9 +42,11 @@ async function service(run, {clock, captureOptions = {}, privateOrigin = PRIVATE
   const logs = [], notices = [];
   const log = (entry) => logs.push(entry);
   const announce = notify === null ? undefined : async (paired) => { notices.push(paired); await notify?.(paired, {devices}); };
-  await serve(captureHandler(env.intake, {maxBytes: 4096, spoolDir, devices, log, ...captureOptions}), (capture) =>
-    serve(audioHandler(env.intake, {devices, privateOrigin, captureOrigin, notify: announce, log}), (manage) =>
-      run({...env, devices, capture, manage, spoolDir, logs, notices, advance: (ms) => { now += ms; }})));
+  const options = {maxBytes: 4096, spoolDir, log, ...captureOptions};
+  const deviceCapture = captureHandler(env.intake, {...options, devices, signedPath: CAPTURE.pathname});
+  await serve(captureHandler(env.intake, options), (tunnel) =>
+    serve(audioHandler(env.intake, {devices, privateOrigin, captureUrl: CAPTURE.href, deviceCapture, notify: announce, log}), (manage) =>
+      run({...env, devices, tunnel, capture: manage, manage, spoolDir, logs, notices, advance: (ms) => { now += ms; }})));
 }
 
 const ticketFrom = (manage, headers = {}) => fetch(`${manage}/devices/ticket`, {method: 'POST', body: '{}',
@@ -59,7 +62,7 @@ async function pairDevice(manage, {ticket, key = deviceKey(), name = 'Test Mac',
 }
 
 // A capture signed the way HumanwareKit signs one.
-async function signed(form, {id, key}, {path = '/device/capture'} = {}) {
+async function signed(form, {id, key}, {path = CAPTURE.pathname} = {}) {
   const request = new Request('http://x/', {method: 'POST', body: form});
   const body = Buffer.from(await request.arrayBuffer());
   const contentType = request.headers.get('content-type');
@@ -99,13 +102,13 @@ test('a device pairs with a fresh ticket, is announced, and is listed; the ticke
     const issued = await ticketFrom(manage);
     assert.equal(issued.status, 201);
     const {ticket, expiresAt, captureUrl} = await issued.json();
-    assert.equal(captureUrl, `${CAPTURE}/device/capture`, 'the page learns the capture address to put in the link');
+    assert.equal(captureUrl, 'https://os.example.test/voice-intake/device/capture', 'the page learns the capture address to put in the link');
     assert.match(ticket, /^[A-Za-z0-9_-]{43}$/);
     assert.equal(Date.parse(expiresAt) - NOW.getTime(), TICKET_SECONDS * 1000);
     const {response, body, key} = await pairDevice(manage, {ticket});
     assert.equal(response.status, 201);
     assert.match(body.deviceId, /^[0-9a-f]{32}$/);
-    assert.equal(body.captureUrl, `${CAPTURE}/device/capture`);
+    assert.equal(body.captureUrl, captureUrl);
     const listed = await (await fetch(`${manage}/devices/list`)).json();
     assert.deepEqual(listed.devices.map(d => [d.id, d.name, d.model, d.pairedAt, d.lastCaptureAt, d.revokedAt]),
       [[body.deviceId, 'Test Mac', 'Mac15,3', NOW.toISOString(), null, null]]);
@@ -173,13 +176,11 @@ test('only the private origin\'s own page can ask for a ticket or revoke, and a 
   });
 });
 
-test('pairing is refused when the instance names no capture origin or has no way to tell the owner, and the page is told', async () => {
-  for (const options of [{captureOrigin: null}, {notify: null}]) {
-    await service(async ({manage}) => {
-      assert.deepEqual([(await ticketFrom(manage)).status], [503]);
-      assert.equal((await (await fetch(`${manage}/devices/list`)).json()).pairing, false);
-    }, options);
-  }
+test('pairing is refused when there is no way to tell the owner, and the page is told', async () => {
+  await service(async ({manage}) => {
+    assert.deepEqual([(await ticketFrom(manage)).status], [503]);
+    assert.equal((await (await fetch(`${manage}/devices/list`)).json()).pairing, false);
+  }, {notify: null});
 });
 
 test('a pairing that cannot be announced is undone, and the app is told it could not be confirmed', async () => {
@@ -225,14 +226,19 @@ test('the notice is one bot post to the given channel with no capture metadata, 
   await assert.rejects(poster.notice('C0OPS', 'hello'), /slack_confirmation_missing/);
 });
 
-test('the public capture listener answers no pairing or device-management route', async () => {
-  await service(async ({capture, manage}) => {
+test('the tunnel\'s listener answers no pairing, device-management or device-capture route, even a validly signed one', async () => {
+  await service(async ({tunnel, manage, intake}) => {
     for (const [method, path] of [['GET', '/devices'], ['GET', '/devices/'], ['GET', '/devices/list'], ['POST', '/devices/ticket'], ['POST', '/devices/pair'],
       ['POST', '/devices/revoke'], ['GET', '/devices/devices.js'], ['GET', '/device/capture'], ['GET', '/audio/x']]) {
-      const response = await fetch(`${capture}${path}`, {method, ...(method === 'POST' ? {body: '{}', headers: {'content-type': 'application/json', origin: PRIVATE}} : {})});
+      const response = await fetch(`${tunnel}${path}`, {method, ...(method === 'POST' ? {body: '{}', headers: {'content-type': 'application/json', origin: PRIVATE}} : {})});
       assert.equal(response.status, 404, `${method} ${path}`);
     }
-    assert.equal((await fetch(`${manage}/device/capture`, {method: 'POST', body: 'x'})).status, 404, 'and the private listener takes no captures');
+    const {body: paired, key} = await pairDevice(manage);
+    for (const path of [CAPTURE.pathname, '/device/capture']) {
+      assert.equal((await postSigned(tunnel, await signed(itemForm({audio: null, note: 'hello'}), {id: paired.deviceId, key}, {path}))).status, 404);
+    }
+    assert.equal(intake.store.db.prepare('SELECT count(*) AS n FROM voice_captures').get().n, 0);
+    assert.equal((await fetch(`${manage}/capture`, {method: 'POST', body: 'x'})).status, 404, 'and the private listener takes no edge captures');
   });
 });
 
@@ -343,11 +349,11 @@ test('an Access assertion on the device path does not stand in for a signature',
 });
 
 test('a device signature on /capture does not stand in for the edge or name a device', async () => {
-  await service(async ({manage, capture, intake, devices}) => {
+  await service(async ({manage, tunnel, capture, intake, devices}) => {
     const {body: paired, key} = await pairDevice(manage);
     const request = await signed(itemForm({audio: null, note: 'hello'}), {id: paired.deviceId, key}, {path: '/capture'});
     // /capture trusts only the edge in front of it; whatever reaches it is the edge's admission, and the device headers are not read.
-    const response = await fetch(`${capture}/capture`, {method: 'POST', body: request.body, headers: request.headers});
+    const response = await fetch(`${tunnel}/capture`, {method: 'POST', body: request.body, headers: request.headers});
     const {captureId} = await response.json();
     assert.equal(intake.store.get(captureId).device_id, null);
     assert.equal(devices.get(paired.deviceId).last_capture_at, null);
@@ -556,9 +562,9 @@ test('requests that name no known device log a few rejections a minute and then 
 });
 
 test('a request for no route is answered 404 and its connection closed while the body is still owed', async () => {
-  await service(async ({capture, logs}) => {
-    for (const head of ['POST /device/capture?x=1', 'GET /device/capture', 'POST /elsewhere']) {
-      const answer = await rawRequest(capture, `${head} HTTP/1.1\r\nhost: x\r\ncontent-length: 100000\r\ncontent-type: text/plain\r\n\r\nstart`);
+  await service(async ({tunnel, logs}) => {
+    for (const head of ['POST /device/capture', 'POST /device/capture?x=1', 'GET /device/capture', 'POST /elsewhere']) {
+      const answer = await rawRequest(tunnel, `${head} HTTP/1.1\r\nhost: x\r\ncontent-length: 100000\r\ncontent-type: text/plain\r\n\r\nstart`);
       assert.match(answer.text, /^HTTP\/1.1 404/, head);
       assert.match(answer.text, /connection: close/i, head);
       assert(answer.closed, `${head}: the server closed the connection without waiting for the body`);

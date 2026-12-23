@@ -4,6 +4,8 @@ import {createHash, createPublicKey, randomBytes, verify} from 'node:crypto';
 // public half. The contract is "Paired devices" in services/voice-intake/README.md.
 
 export const DEVICE_CAPTURE_PATH = '/device/capture';
+// Where a paired device sends: beside the Devices page, on the private origin and the same private-domain route.
+export const deviceCaptureUrl = (devicesUrl) => new URL(`..${DEVICE_CAPTURE_PATH}`, devicesUrl);
 export const SIGNATURE_VERSION = 'HUMANWARE-DEVICE-SIGNATURE-V1';
 export const PAIRING_VERSION = 'HUMANWARE-DEVICE-PAIRING-V1';
 export const HEADERS = {device: 'x-humanware-device', digest: 'x-humanware-content-sha256', signature: 'x-humanware-signature'};
@@ -117,8 +119,9 @@ export class Devices {
   // body is read: well-formed headers, a declared length (if any) within the
   // limit, a known, confirmed and unrevoked device, and a signature over the
   // canonical request. Costs one primary-key lookup and at most one P-256
-  // verification; a valid signature always passes. Returns {device} or {reason}.
-  authenticate(request, {maxBytes}) {
+  // verification; a valid signature always passes. `path` is the one the device
+  // signed, which a route that strips its prefix hides from request.url. Returns {device} or {reason}.
+  authenticate(request, {maxBytes, path = request.url}) {
     const header = (name) => { const value = request.headers[name]; return typeof value === 'string' ? value : null; };
     const deviceId = header(HEADERS.device), digest = header(HEADERS.digest), signature = header(HEADERS.signature);
     const contentType = header('content-type'), length = header('content-length');
@@ -128,7 +131,7 @@ export class Devices {
     const device = this.get(deviceId);
     if (!device || !device.confirmed_at) return {status: 401, reason: 'unknown_device'};
     if (device.revoked_at) return {status: 401, reason: 'revoked_device', deviceId};
-    const message = canonicalRequest({method: request.method, path: request.url, deviceId, contentType, digest});
+    const message = canonicalRequest({method: request.method, path, deviceId, contentType, digest});
     if (!verifySignature(device.public_key, message, signature)) return {status: 401, reason: 'bad_signature', deviceId};
     return {device, digest};
   }
