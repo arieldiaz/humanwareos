@@ -17,7 +17,6 @@ export const VIDEO_DEFAULTS = {maxTakeBytes: 32 * GIB, minFreeBytes: 20 * GIB, w
 const MANIFEST_SCHEMA = 'humanware.video-session/1';
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_NOTE_CHARS = 20_000;
-const SESSION = /^[0-9a-f]{32}$/;
 const TAKE_ROUTE = /^\/device\/video\/([0-9a-f]{32})\/takes\/([1-9][0-9]?)$/;
 const MANIFEST_ROUTE = /^\/device\/video\/([0-9a-f]{32})$/;
 const READ_ROUTE = /^\/video\/([0-9a-f]{32})(\/(?:timelapse\.mp4|poster\.jpg|take\/[1-9][0-9]?)?)?$/;
