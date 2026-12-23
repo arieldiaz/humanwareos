@@ -34,7 +34,7 @@ public final class CaptureCenter {
     public private(set) var recordings: [RecordingManifest] = []
     public private(set) var status: Status = .idle
     public private(set) var enrolledDevice: String?
-    /// This phone's pairing with the private network, if it has one. Stored and shown only: captures do not use it yet.
+    /// This phone's pairing with the private network, if it has one. Video sessions sign with it; other captures do not use it.
     public private(set) var pairedDevice: PairedDevice?
     /// Last thing worth telling the owner, such as "Sent" or why saving failed.
     public private(set) var notice: String?
@@ -46,6 +46,8 @@ public final class CaptureCenter {
 
     public let environment: CaptureEnvironment
     public let recorder: VoiceRecorder
+    /// Video sessions: recorded to the app's own folder and sent to the mini over the private route.
+    public let video: VideoSessionCenter
     /// Called after enrolling or unenrolling, so the paired Watch gets the change.
     @ObservationIgnored private let credentialChanged: @MainActor () -> Void
     @ObservationIgnored private let pairing: PrivateNetworkPairing
@@ -79,11 +81,15 @@ public final class CaptureCenter {
                 pairing: PrivateNetworkPairing? = nil) {
         self.environment = environment
         self.credentialChanged = credentialChanged
-        // The pairing sits in the same Keychain access group as the credential, so the share extension can read it too.
+        // The pairing sits in the same Keychain access group as the credential.
         self.pairing = pairing ?? PrivateNetworkPairing(
             configuration: environment.configuration, device: environment.device,
             store: KeychainPairingStore(accessGroup: environment.configuration.keychainGroup))
         recorder = VoiceRecorder(store: environment.recordings)
+        // Video reads the pairing at send time from the one store the pairing screen writes.
+        video = VideoSessionCenter(directory: VideoSessionCenter.defaultDirectory(),
+                                   identifier: (Bundle.main.bundleIdentifier ?? "humanware") + ".video-uploads",
+                                   clientLabel: environment.configuration.clientLabel, pairing: self.pairing.store)
         recorder.stopsAfterSilence = true
         recorder.stopGrace = Self.stopGrace
         enrolledDevice = (try? environment.credentials.load())?.device
@@ -106,6 +112,7 @@ public final class CaptureCenter {
         // a kill or a reboot left behind is reconciled, encoded and sent, and
         // the upload session is reconciled with the tasks the system still holds.
         handOverRecordings()
+        video.launch()
     }
 
 
@@ -161,6 +168,8 @@ public final class CaptureCenter {
         // one to listen, and it ends as interrupted before the new one starts.
         if recorder.isWaitingForStop, !starting { await recorder.endWait() }
         guard !recorder.isRecording, !starting else { return false }
+        // The microphone is the camera's while a video session records.
+        if video.isRecording { throw CaptureIntentError("A video session is recording. Stop it first.") }
         starting = true
         stopAsked = false
         let identity = environment.newRecording(context: context)
@@ -466,6 +475,11 @@ public final class CaptureCenter {
     /// so its events are recorded. `done` is the system's handler, called once
     /// they are.
     public func handleBackgroundEvents(session identifier: String, done: @escaping @Sendable () -> Void) {
+        // Video sessions have their own upload session, apart from the capture queue's.
+        if identifier == video.uploadIdentifier {
+            video.handleBackgroundEvents(done: done)
+            return
+        }
         handOverRecordings()
         if identifier == uploads.identifier {
             uploads.whenEventsFinish(done)
@@ -550,15 +564,18 @@ extension CaptureCenter {
     /// Reads a scanned or pasted pairing link and checks it names this build's private host. Throws for the owner's sentence (`pairingSentence`).
     public func pairingProposal(for text: String) throws -> PairingProposal { try pairing.proposal(for: text) }
 
-    /// Pairs this phone, once the owner has confirmed the proposal. Sending is untouched: no capture is rerouted.
+    /// Pairs this phone, once the owner has confirmed the proposal. Video sessions that were waiting for a pairing start to send; no other capture is rerouted.
     public func pair(_ proposal: PairingProposal) async throws {
         pairedDevice = try await pairing.pair(proposal)
+        await video.refresh()
+        video.send()
     }
 
     /// Removes the pairing from this phone. Revoking it is the owner's separate step on the Devices page.
     public func forgetPairing() throws {
         try pairing.forget()
         pairedDevice = nil
+        Task { await video.refresh() }
     }
 
     public func pairingSentence(for error: Error) -> String { pairing.sentence(for: error) }

@@ -65,7 +65,8 @@ public struct PrivateNetworkPairing: Sendable {
 
     let privateHost: String
     let device: CaptureDevice
-    let store: any PairingStore
+    /// Where the pairing is kept. Video sessions read the same store when they send.
+    public let store: any PairingStore
     let transport: PairingTransport
     let makeKey: @Sendable () throws -> DeviceKey
 

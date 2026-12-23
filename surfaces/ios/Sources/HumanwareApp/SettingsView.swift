@@ -53,6 +53,11 @@ struct SettingsView: View {
                     } label: {
                         LabeledContent("Recordings on this device", value: "\(center.recordingRows.count)")
                     }
+                    NavigationLink {
+                        VideoSessionsScreen(center: center.video)
+                    } label: {
+                        LabeledContent("Video sessions", value: "\(center.video.rows.count)")
+                    }
                 }
                 Section("This device") {
                     NavigationLink {
