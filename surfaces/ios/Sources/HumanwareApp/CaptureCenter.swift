@@ -141,7 +141,8 @@ public final class CaptureCenter {
     }
 
     /// How long a start waits before each further try at an audio session
-    /// the system refused while the intent runs: five tries in 2.5 s.
+    /// the system refused, or a recorder that failed on a session that did
+    /// activate, while the intent runs: five tries in 2.5 s.
     static let promptRetries: [Duration] = [.milliseconds(250), .milliseconds(500), .milliseconds(750), .seconds(1)]
     /// The same once the intent has returned, after `lateDelay`: five more
     /// tries, the last 8 s after it returned.
@@ -160,9 +161,12 @@ public final class CaptureCenter {
     /// With the app not in front the audio system has refused the session
     /// when Siri ran the start, and granted it seconds later to the Action
     /// button. Why is not documented; that Siri still holds the audio while
-    /// the intent runs is an inference. So that start tries again while the
-    /// intent runs and, still refused, returns and keeps trying (`startLate`),
-    /// in case Siri lets go only once the intent has returned.
+    /// the intent runs is an inference. A session that activated has also
+    /// failed to start the recorder (`audioFailed`). So that start tries again
+    /// while the intent runs and, still failing, returns and keeps trying
+    /// (`startLate`), in case Siri lets go only once the intent has returned.
+    /// A headset the system offered and did not route is not asked for again
+    /// (`headsetNotRouted`), by the late tries either.
     private func start(_ request: HandsFreeRequest?) async throws -> Bool {
         // Siri asked to start while a recording ran: Siri interrupted that
         // one to listen, and it ends as interrupted before the new one starts.
@@ -189,9 +193,9 @@ public final class CaptureCenter {
             try await recorder.start(identity, mixing: background, retryAfter: background ? Self.promptRetries : [], since: asked)
         } catch {
             report?.sessionTries = recorder.sessionTries
-            if background, recorder.sessionRefused, !stopAsked, var report {
+            if background, recorder.audioFailed, !stopAsked, var report {
                 report.returnedWithout = Date().timeIntervalSince(asked)
-                startLate(identity, report, asked: asked)
+                startLate(identity, report, asked: asked, skippingHeadset: recorder.headsetNotRouted)
                 return true
             }
             starting = false
@@ -208,7 +212,7 @@ public final class CaptureCenter {
 
     /// The intent has returned without a recording. Tries for a few seconds
     /// more with the Live Activity still up, then records or fails for good.
-    private func startLate(_ identity: CaptureIdentity, _ report: HandsFreeReport, asked: Date) {
+    private func startLate(_ identity: CaptureIdentity, _ report: HandsFreeReport, asked: Date, skippingHeadset: Bool) {
         let work = BackgroundWork("Start recording")
         late = Task {
             var report = report
@@ -216,7 +220,8 @@ public final class CaptureCenter {
             do {
                 // Stop cancels this task: the waits end and the last refusal is thrown.
                 try Task.checkCancellation()
-                try await recorder.start(identity, mixing: !Self.isInFront, retryAfter: Self.lateRetries, since: asked)
+                try await recorder.start(identity, mixing: !Self.isInFront, retryAfter: Self.lateRetries, since: asked,
+                                         skippingHeadset: skippingHeadset)
                 report.sessionTries = (report.sessionTries ?? []) + recorder.sessionTries
                 starting = false
                 began(identity, report)

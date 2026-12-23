@@ -42,24 +42,39 @@ public enum CueTone: String, CaseIterable, Sendable {
     }
 }
 
-/// One try at the audio session during a start: how long after the start was
-/// asked for, which setup, and the audio system's error if it refused.
+/// One try during a start: how long after the start was asked for, which
+/// setup, and the error if it failed. A try at the audio session that
+/// activated says what input the route had right after (`input`, `none` when
+/// it had none; nil where no build read it). The recorder failing on an
+/// activated session is a try of its own, with setup `recorder`.
 public struct SessionTry: Codable, Sendable, Equatable {
     public var after: Double
     public var setup: String
     public var error: String?
+    public var input: String?
 
-    public init(after: Double, setup: String, error: (any Error)? = nil) {
+    public init(after: Double, setup: String, error: (any Error)? = nil, input: String? = nil) {
         self.after = after
         self.setup = setup
         self.error = error.map { "\(($0 as NSError).domain) \(($0 as NSError).code)" }
+        self.input = input
     }
+
+    /// A failure that has no error code, in words.
+    public init(after: Double, setup: String, failure: String) {
+        self.after = after
+        self.setup = setup
+        self.error = failure
+    }
+
+    /// The result as the note prints it: the error, or `activated` with the input.
+    var result: String { error ?? ("activated" + (input.map { ", input: \($0)" } ?? "")) }
 }
 
 /// What a hands-free recording (on the iPhone started by Siri, Shortcuts, the
 /// Action button or a control; on the Watch by Siri, the Action button or the
 /// complication) leaves behind when something goes wrong, or when it started
-/// only after the audio session was refused: one plain-text note queued as a
+/// only after an earlier try failed: one plain-text note queued as a
 /// capture marked `diagnostic`, so the failure names itself in the inbox. It holds no audio, no transcript and no place. It is kept while the
 /// recording runs (`keep`), so a process that the system ends mid-recording
 /// is reported at the next launch.
@@ -145,8 +160,9 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
     /// Whether the failure tone was heard, for a start that failed.
     public var failureTone: String?
 
-    /// The start got a session only after the audio system had refused one.
-    public var startedAfterRefusal: Bool {
+    /// The start recorded only after an earlier try failed: the audio system
+    /// refused the session, or the recorder could not start on one that activated.
+    public var startedAfterFailedTry: Bool {
         guard let tries = sessionTries, tries.last?.error == nil else { return false }
         return tries.contains { $0.error != nil }
     }
@@ -183,7 +199,7 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
                 lines.append("  detail: \(message)")
             }
         }
-        if faults.isEmpty, startedAfterRefusal { lines.append("Nothing failed: recording started after the audio session was refused first") }
+        if faults.isEmpty, startedAfterFailedTry { lines.append("Nothing failed: recording started after an earlier try failed (the audio session refused, or the recorder could not start on it)") }
         lines.append("Started: \(startedAt.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))")
         if let startedBy { lines.append("Started by: \(startedBy)") }
         lines.append("\(platform ?? "iOS"): \(os)")
@@ -192,7 +208,7 @@ public struct HandsFreeReport: Codable, Sendable, Equatable {
         if let session { lines.append("Audio session: \(session)") }
         if let sessionTries, !sessionTries.isEmpty {
             lines.append("Audio session tries, in seconds after the start was asked for:")
-            lines += sessionTries.map { String(format: "  +%.2f s ", $0.after) + "\($0.setup): \($0.error ?? "activated")" }
+            lines += sessionTries.map { String(format: "  +%.2f s ", $0.after) + "\($0.setup): \($0.result)" }
             if let returnedWithout {
                 lines.append(String(format: "  the intent returned at +%.2f s with no recording yet; later tries ran after it", returnedWithout))
             }
@@ -240,13 +256,13 @@ extension HandsFreeReport {
     }
 
     /// The report to send once its recording has ended, or nil when nothing
-    /// went wrong and the start got its audio session at the first try.
+    /// went wrong and the start recorded at the first try.
     public func ended(_ manifest: RecordingManifest, endDetail: String?) -> HandsFreeReport? {
         var report = self
         if manifest.state != .saved {
             report.faults.append(.init(step: "Recording ended interrupted", message: manifest.interruption))
         }
-        guard !report.faults.isEmpty || report.startedAfterRefusal else { return nil }
+        guard !report.faults.isEmpty || report.startedAfterFailedTry else { return nil }
         report.savedSeconds = manifest.duration
         report.interruption = manifest.interruption
         report.endDetail = endDetail
