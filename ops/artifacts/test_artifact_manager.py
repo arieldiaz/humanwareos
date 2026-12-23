@@ -57,7 +57,9 @@ class ArtifactManagerTests(unittest.TestCase):
         script = self.root / "runtime with spaces.mjs"
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_bytes(VERSIONING.read_bytes())
-        with patch.object(am, "VERSIONING", script):
+        link = self.root / "current.mjs"
+        link.symlink_to(script)
+        with patch.object(am, "VERSIONING", link):
             self.promote("s:a", "Draft")
             self.assertIn("data-footer-history", (self.review / "learning/1.footer.html").read_text())
             script.write_text("")
