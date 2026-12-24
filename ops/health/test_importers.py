@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
@@ -27,13 +28,6 @@ SECRETS = {"id": "client-id-xyz", "secret": "client-secret-xyz", "old": "refresh
 oauth.PAUSE = 0
 
 
-def keys(prefix, refresh=SECRETS["old"]):
-    env = {f"{prefix}_CLIENT_ID": SECRETS["id"], f"{prefix}_CLIENT_SECRET": SECRETS["secret"], "HUMANWARE_TIME_ZONE": ZONE}
-    if refresh:
-        env[f"{prefix}_REFRESH_TOKEN"] = refresh
-    return env
-
-
 class Fake:
     """A provider that answers from fixtures and remembers every call, in order."""
 
@@ -49,16 +43,6 @@ class Fake:
 
     def to(self, part):
         return [c for c in self.calls if c["url"].endswith(part)]
-
-
-class Store:
-    def __init__(self, fail=False):
-        self.saved, self.fail, self.order = {}, fail, []
-
-    def __call__(self, name, value):
-        if self.fail:
-            raise oauth.ProviderError("doppler exited 1")
-        self.saved[name] = value
 
 
 # Oura -----------------------------------------------------------------------------------------
@@ -103,10 +87,24 @@ class Base(unittest.TestCase):
         self.root = Path(self.dir.name)
         os.environ["HUMANWARE_DATA_ROOT"] = self.dir.name
         self.addCleanup(os.environ.pop, "HUMANWARE_DATA_ROOT", None)
+        # The credentials directory is outside the data root, as on the host.
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.creds = Path(holder.name) / "health"
 
-    def run_cli(self, provider, *argv, env, send, store, now=NOW):
+    def keys(self, name, refresh=SECRETS["old"]):
+        """An environment pointing at a credentials directory, with the provider's file written when `refresh` is not False."""
+        env = {oauth.CREDENTIALS_ENV: str(self.creds), "HUMANWARE_TIME_ZONE": ZONE}
+        if refresh is not False:
+            oauth.write_credentials(name, env, {"clientId": SECRETS["id"], "clientSecret": SECRETS["secret"], "refreshToken": refresh})
+        return env
+
+    def stored(self, name):
+        return json.loads((self.creds / f"{name}.json").read_text())
+
+    def run_cli(self, provider, *argv, env, send, now=NOW):
         out = io.StringIO()
-        status = oauth.cli(provider, list(argv), env=env, send=send, store=store, stdout=out, now=now)
+        status = oauth.cli(provider, list(argv), env=env, send=send, stdout=out, now=now)
         return status, (json.loads(out.getvalue()) if out.getvalue() else None)
 
     def log_lines(self):
@@ -128,11 +126,11 @@ class Base(unittest.TestCase):
 class OuraImport(Base):
     DOCS = {"sleep": [SLEEP, NAP, REST, DELETED], "daily_sleep": [DAILY_SLEEP], "daily_readiness": [READINESS], "daily_activity": [ACTIVITY], "workout": [WORKOUT]}
 
-    def sync(self, *argv, fake=None, store=None, env=None):
+    def sync(self, *argv, fake=None, env=None):
         fake = fake or oura_fake(self.DOCS)
-        store = store or Store()
-        status, result = self.run_cli(oura.Oura(), "sync", *argv, env=env or keys("OURA"), send=fake, store=store)
-        return status, result, fake, store
+        env = env or self.keys("oura")
+        status, result = self.run_cli(oura.Oura(), "sync", *argv, env=env, send=fake)
+        return status, result, fake, env
 
     def test_the_first_run_takes_the_whole_history_and_maps_each_record(self):
         status, result, fake, _ = self.sync()
@@ -169,15 +167,15 @@ class OuraImport(Base):
         self.assertEqual(len([l for l in self.log_lines() if l["externalId"] == "daily_activity:a1"]), 2, "the first count is still on file")
 
     def test_the_refresh_token_is_replaced_before_it_is_used_and_nothing_secret_is_kept_or_printed(self):
-        store = Store()
         fake = oura_fake(self.DOCS)
-        status, result, *_ = self.sync(fake=fake, store=store)
-        self.assertEqual(store.saved, {"OURA_REFRESH_TOKEN": SECRETS["new"]})
+        status, result, *_ = self.sync(fake=fake)
+        self.assertEqual(self.stored("oura"), {"clientId": SECRETS["id"], "clientSecret": SECRETS["secret"], "refreshToken": SECRETS["new"]})
         refresh = fake.to("/oauth/token")
         self.assertEqual(len(refresh), 1)
         self.assertEqual({k: refresh[0]["form"][k] for k in ("grant_type", "refresh_token")}, {"grant_type": "refresh_token", "refresh_token": SECRETS["old"]})
         self.assertIs(fake.calls[0], refresh[0], "the token call comes first")
         self.assertNoSecrets(json.dumps(result), self.everything_on_disk())
+        self.assertEqual(oct((self.creds / "oura.json").stat().st_mode & 0o777), "0o600")
         state = self.root / "operations/state/health/oura.json"
         self.assertEqual(oct(state.stat().st_mode & 0o777), "0o600")
         self.assertEqual(json.loads(state.read_text())["cursorDay"], "2026-03-04")
@@ -187,11 +185,12 @@ class OuraImport(Base):
         err = io.StringIO()
         real, sys.stderr = sys.stderr, err
         try:
-            status, result, *_ = self.sync(fake=fake, store=Store(fail=True))
+            with unittest.mock.patch.object(oauth, "update_credentials", side_effect=oauth.ProviderError("could not write the file")):
+                status, result, *_ = self.sync(fake=fake)
         finally:
             sys.stderr = real
         self.assertEqual(status, 1)
-        self.assertIn("authorize again", err.getvalue())
+        self.assertIn("connect it again", err.getvalue())
         self.assertNoSecrets(err.getvalue())
         self.assertEqual(len(fake.calls), 1, "only the token call was made")
         self.assertEqual(self.log_lines(), [])
@@ -217,10 +216,23 @@ class OuraImport(Base):
 
     def test_without_a_refresh_token_a_sync_says_it_is_not_authorized_and_calls_nothing(self):
         fake = oura_fake(self.DOCS)
-        status, result = self.run_cli(oura.Oura(), "sync", env=keys("OURA", refresh=None), send=fake, store=Store())
-        self.assertEqual((status, fake.calls), (oauth.NOT_AUTHORIZED, []))
-        status, _ = self.run_cli(oura.Oura(), "sync", env={"OURA_REFRESH_TOKEN": "x", "HUMANWARE_TIME_ZONE": ZONE}, send=fake, store=Store())
-        self.assertEqual((status, fake.calls), (1, []), "a missing client id is a failure")
+        err = io.StringIO()
+        real, sys.stderr = sys.stderr, err
+        try:
+            status, _ = self.run_cli(oura.Oura(), "sync", env=self.keys("oura", refresh=False), send=fake)
+            self.assertEqual((status, fake.calls), (oauth.NOT_AUTHORIZED, []), "no file at all")
+            env = self.keys("oura", refresh=False)
+            oauth.write_credentials("oura", env, {"clientId": SECRETS["id"], "clientSecret": SECRETS["secret"]})
+            status, _ = self.run_cli(oura.Oura(), "sync", env=env, send=fake)
+            self.assertEqual((status, fake.calls), (oauth.NOT_AUTHORIZED, []), "keys but no refresh token yet")
+            oauth.write_credentials("oura", env, {"refreshToken": "x"})
+            status, _ = self.run_cli(oura.Oura(), "sync", env=env, send=fake)
+            self.assertEqual((status, fake.calls), (1, []), "a missing client id is a failure")
+        finally:
+            sys.stderr = real
+        self.assertIn("lacks clientId, clientSecret", err.getvalue())
+        status, _ = self.run_cli(oura.Oura(), "sync", env={"HUMANWARE_TIME_ZONE": ZONE}, send=fake)
+        self.assertEqual((status, fake.calls), (1, []), "an unset credentials directory is a failure, not 'not authorized'")
 
 
 # Withings -------------------------------------------------------------------------------------
@@ -253,16 +265,16 @@ def withings_fake(groups, updatetime=1_772_650_000, per_page=None):
 
 
 class WithingsImport(Base):
-    def sync(self, *argv, fake=None, store=None, env=None):
+    def sync(self, *argv, fake=None, env=None):
         fake = fake or withings_fake(GROUPS)
-        store = store or Store()
-        status, result = self.run_cli(withings.Withings(), "sync", *argv, env=env or keys("WITHINGS"), send=fake, store=store)
-        return status, result, fake, store
+        env = env or self.keys("withings")
+        status, result = self.run_cli(withings.Withings(), "sync", *argv, env=env, send=fake)
+        return status, result, fake, env
 
     def test_weight_composition_and_blood_pressure_arrive_in_the_right_units_and_domains(self):
-        status, result, fake, store = self.sync()
+        status, result, fake, _ = self.sync()
         self.assertEqual(status, 0)
-        self.assertEqual(store.saved, {"WITHINGS_REFRESH_TOKEN": SECRETS["new"]})
+        self.assertEqual(self.stored("withings")["refreshToken"], SECRETS["new"])
         token = fake.to("/v2/oauth2")[0]["form"]
         self.assertEqual({k: token[k] for k in ("action", "grant_type", "refresh_token")}, {"action": "requesttoken", "grant_type": "refresh_token", "refresh_token": SECRETS["old"]})
         meas = fake.to("/measure")[0]["form"]
@@ -311,87 +323,84 @@ class WithingsImport(Base):
         self.assertNoSecrets(err.getvalue())
 
 
-# Authorization, transport, storage --------------------------------------------------------------
+# Transport and storage ---------------------------------------------------------------------------
 
-class Authorization(Base):
-    def approve(self, provider, env, answer, extra_query=None, wrong_first=False):
-        store, fake, seen = Store(), Fake({"/oauth/token": answer, "/v2/oauth2": answer}), {}
+class CredentialFile(Base):
+    def test_the_file_is_private_whole_and_in_its_own_private_directory(self):
+        env = self.keys("withings")
+        self.assertEqual(oct(self.creds.stat().st_mode & 0o777), "0o700")
+        self.assertEqual(oct((self.creds / "withings.json").stat().st_mode & 0o777), "0o600")
+        self.assertEqual(self.stored("withings"), {"clientId": SECRETS["id"], "clientSecret": SECRETS["secret"], "refreshToken": SECRETS["old"]})
+        self.assertEqual(sorted(p.name for p in self.creds.iterdir()), ["withings.json"], "no temp file or lock file is left beside it")
+        self.assertEqual(oauth.load_credentials("withings", env)["refreshToken"], SECRETS["old"])
+        self.assertEqual(oauth.load_credentials("oura", env), {}, "a provider with no file has nothing stored")
 
-        def announce(url):
-            parts = urllib.parse.urlsplit(url)
-            seen["url"], seen["query"] = url, dict(urllib.parse.parse_qsl(parts.query))
+    def test_a_write_that_fails_leaves_the_old_file_whole_and_no_temp_file(self):
+        env = self.keys("withings")
+        with unittest.mock.patch.object(oauth.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(oauth.ProviderError, "could not write the withings credentials file"):
+                oauth.update_credentials("withings", env, refreshToken=SECRETS["new"])
+        self.assertEqual(self.stored("withings")["refreshToken"], SECRETS["old"])
+        self.assertEqual(sorted(p.name for p in self.creds.iterdir()), ["withings.json"])
 
-            def browser():
-                redirect = seen["query"]["redirect_uri"]
-                if wrong_first:
-                    try:
-                        urllib.request.urlopen(f"{redirect}?code=forged&state=wrong")
-                    except urllib.error.HTTPError as error:
-                        seen["wrong"] = error.code
-                        error.close()
-                urllib.request.urlopen(f"{redirect}?code=the-code&state={seen['query']['state']}").read()
-            threading.Thread(target=browser).start()
+    def test_an_update_keeps_the_other_fields_and_writers_take_turns(self):
+        env = self.keys("withings")
+        threads = [threading.Thread(target=lambda: [oauth.update_credentials("withings", env, refreshToken=f"token-{i}") for i in range(30)]) for _ in range(4)]
+        threads.append(threading.Thread(target=lambda: [oauth.update_credentials("withings", env, clientId=f"id-{i}") for i in range(30)]))
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        stored = self.stored("withings")
+        self.assertEqual((stored["clientId"], stored["clientSecret"]), ("id-29", SECRETS["secret"]))
+        self.assertTrue(stored["refreshToken"].startswith("token-"))
 
-        result = oauth.authorize(provider, env, fake, store, announce, port=0, wait=10)
-        return result, store, fake, seen
+    def test_delete_removes_the_file_and_says_whether_there_was_one(self):
+        env = self.keys("withings")
+        self.assertTrue(oauth.delete_credentials("withings", env))
+        self.assertFalse((self.creds / "withings.json").exists())
+        self.assertFalse(oauth.delete_credentials("withings", env))
 
-    def test_oura_approval_is_caught_on_this_machine_and_the_refresh_token_is_stored(self):
-        answer = {"access_token": SECRETS["access"], "refresh_token": SECRETS["new"], "expires_in": 86_400}
-        result, store, fake, seen = self.approve(oura.Oura(), keys("OURA", refresh=None), answer, wrong_first=True)
-        query = seen["query"]
-        self.assertEqual((query["scope"], query["response_type"], query["code_challenge_method"]), ("daily workout", "code", "S256"))
-        self.assertTrue(query["redirect_uri"].startswith("http://localhost:") and query["redirect_uri"].endswith("/callback"))
-        self.assertEqual(seen["wrong"], 400, "a redirect with the wrong state is turned away")
-        exchange = fake.to("/oauth/token")[0]["form"]
-        self.assertEqual((exchange["grant_type"], exchange["code"], exchange["redirect_uri"]), ("authorization_code", "the-code", query["redirect_uri"]))
-        self.assertTrue(len(exchange["code_verifier"]) >= 43, "PKCE verifier sent with the code")
-        self.assertEqual(store.saved, {"OURA_REFRESH_TOKEN": SECRETS["new"]})
-        self.assertEqual(result, {"provider": "oura", "authorized": True, "stored": "OURA_REFRESH_TOKEN"})
-        self.assertNoSecrets(seen["url"], allow=(SECRETS["id"],))
-        self.assertNoSecrets(json.dumps(result))
+    def test_an_unreadable_file_is_named_without_its_content(self):
+        env = self.keys("withings", refresh=False)
+        self.creds.mkdir(mode=0o700, parents=True)
+        (self.creds / "withings.json").write_text("[\"" + SECRETS["secret"])
+        with self.assertRaises(oauth.ProviderError) as caught:
+            oauth.load_credentials("withings", env)
+        self.assertNoSecrets(str(caught.exception))
+        with self.assertRaisesRegex(oauth.ProviderError, "HUMANWARE_HEALTH_CREDENTIALS_DIR"):
+            oauth.load_credentials("withings", {})
 
-    def test_withings_approval_asks_for_metrics_only_and_trades_the_code_at_once(self):
-        answer = {"status": 0, "body": {"userid": 1, "access_token": SECRETS["access"], "refresh_token": SECRETS["new"], "expires_in": 10_800}}
-        result, store, fake, seen = self.approve(withings.Withings(), keys("WITHINGS", refresh=None), answer)
-        self.assertEqual(seen["query"]["scope"], "user.metrics")
-        self.assertNotIn("code_challenge", seen["query"])
-        form = fake.to("/v2/oauth2")[0]["form"]
-        self.assertEqual((form["action"], form["grant_type"], form["code"]), ("requesttoken", "authorization_code", "the-code"))
-        self.assertEqual(store.saved, {"WITHINGS_REFRESH_TOKEN": SECRETS["new"]})
+    def test_the_new_refresh_token_is_stored_before_the_new_access_token_is_used(self):
+        seen = {}
 
-    def test_a_denied_or_missing_approval_stores_nothing(self):
-        store = Store()
+        def getmeas(call):
+            seen["stored_when_data_was_asked_for"] = self.stored("withings")["refreshToken"]
+            return {"status": 0, "body": {"updatetime": 1_772_650_000, "measuregrps": [], "more": 0}}
+        fake = withings_fake([])
+        fake.routes["/measure"] = getmeas
+        status, *_ = self.run_cli(withings.Withings(), "sync", env=self.keys("withings"), send=fake)
+        self.assertEqual((status, seen["stored_when_data_was_asked_for"]), (0, SECRETS["new"]))
 
-        def deny(url):
-            query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
-            threading.Thread(target=lambda: urllib.request.urlopen(f"{query['redirect_uri']}?error=access_denied&state={query['state']}").read()).start()
-        with self.assertRaisesRegex(oauth.ProviderError, "access_denied"):
-            oauth.authorize(oura.Oura(), keys("OURA", refresh=None), Fake({}), store, deny, port=0, wait=10)
-        with self.assertRaisesRegex(oauth.ProviderError, "no approval arrived"):
-            oauth.authorize(oura.Oura(), keys("OURA", refresh=None), Fake({}), store, lambda url: None, port=0, wait=0.2)
-        self.assertEqual(store.saved, {})
+    def test_withings_without_a_stored_refresh_token_is_not_authorized_yet(self):
+        fake = withings_fake(GROUPS)
+        err = io.StringIO()
+        real, sys.stderr = sys.stderr, err
+        try:
+            status, _ = self.run_cli(withings.Withings(), "sync", env=self.keys("withings", refresh=False), send=fake)
+        finally:
+            sys.stderr = real
+        self.assertEqual((status, fake.calls), (oauth.NOT_AUTHORIZED, []))
+        self.assertIn("not authorized yet", err.getvalue())
+
+    def test_a_sync_leaves_its_counts_beside_its_time_and_no_secret(self):
+        env = self.keys("withings")
+        status, result = self.run_cli(withings.Withings(), "sync", env=env, send=withings_fake(GROUPS))
+        state = json.loads((self.root / "operations/state/health/withings.json").read_text())
+        self.assertEqual(state["lastCounts"], {"fetched": 6, "created": 6, "revised": 0, "unchanged": 0, "removed": 0, "skipped": 1})
+        self.assertEqual(state["lastSuccessAt"], "2026-03-04T20:00:00-05:00")
+        self.assertNoSecrets(json.dumps(state), self.everything_on_disk())
 
 
 class Plumbing(Base):
-    def test_a_secret_is_written_through_the_personal_login_with_the_value_on_standard_input(self):
-        seen = {}
-
-        def run(command, **kwargs):
-            seen.update(command=command, **kwargs)
-            return type("Done", (), {"returncode": 0})()
-        env = {"HUMANWARE_HEALTH_DOPPLER_PROJECT": "p-core", "HUMANWARE_HEALTH_DOPPLER_CONFIG": "prd", "DOPPLER_TOKEN": "service-token", "HUMANWARE_DOPPLER_BIN": "/bin/doppler"}
-        oauth.doppler_store("OURA_REFRESH_TOKEN", SECRETS["new"], env, run)
-        self.assertEqual(seen["command"][:4], ["/bin/doppler", "secrets", "set", "OURA_REFRESH_TOKEN"])
-        self.assertNotIn(SECRETS["new"], " ".join(seen["command"]))
-        self.assertEqual(seen["input"], SECRETS["new"].encode())
-        self.assertNotIn("DOPPLER_TOKEN", seen["env"], "the read-only service token must not override the login")
-        with self.assertRaisesRegex(oauth.ProviderError, "HUMANWARE_HEALTH_DOPPLER_PROJECT"):
-            oauth.doppler_store("X", "v", {}, run)
-        failing = lambda command, **kw: type("Done", (), {"returncode": 1, "stderr": SECRETS["new"].encode()})()
-        with self.assertRaises(oauth.ProviderError) as caught:
-            oauth.doppler_store("X", SECRETS["new"], env, failing)
-        self.assertNoSecrets(str(caught.exception))
-
     def test_the_http_transport_waits_out_a_rate_limit_and_names_a_failure_without_its_body(self):
         hits = []
 

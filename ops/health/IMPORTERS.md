@@ -39,89 +39,43 @@ The app sends what HealthKit gave it and nothing computed, and every sum is here
 
 ```sh
 python3 ops/health/oura.py --tz <zone> sync [--since YYYY-MM-DD]
-python3 ops/health/oura.py --tz <zone> auth
 python3 ops/health/withings.py --tz <zone> sync [--since YYYY-MM-DD]
-python3 ops/health/withings.py --tz <zone> auth
 ```
 
-`sync` pulls everything the first time and afterwards what changed since the last good run with a safety overlap (a week for Oura, whose ring syncs late; a day for Withings). `--since` reaches back again. Sync state is `operations/state/health/<provider>.json` (a cursor, no secrets); losing it only repeats a backfill. A run holds a lock per provider. Output is one JSON line of counts. Exit 0 succeeded, 1 failed (message on standard error, never a secret), 3 not authorized yet.
+`sync` pulls everything the first time and afterwards what changed since the last good run with a safety overlap (a week for Oura, whose ring syncs late; a day for Withings). `--since` reaches back again. Sync state is `operations/state/health/<provider>.json` (a cursor, the time and counts of the last good run, no secrets); losing it only repeats a backfill. A run holds a lock per provider. Output is one JSON line of counts. Exit 0 succeeded, 1 failed (message on standard error, never a secret), 3 not authorized yet (no refresh token is stored).
 
 ## Credentials
 
-Resolved only through the instance secret manager, as for `STRAVA_*`: the instance's run script hydrates them with `ops/openclaw/runtime/secret-env-exec.sh` and execs the importer. Proposed keys, scope `core`:
+One file per provider, `<dir>/<provider>.json`, in the directory `HUMANWARE_HEALTH_CREDENTIALS_DIR` names. The instance chooses it: outside source and outside the data root, mode 0700, the file mode 0600. The file holds `clientId`, `clientSecret` and `refreshToken` and is replaced whole, by a temp file in the same directory and a rename, so a reader sees the old file or the new one. Nothing else holds these values: no secret manager, no environment, no state file. This is the owner-entered exception in [`AGENTS.md`](../../AGENTS.md): a key for a read-only personal data connection, written only by this code.
 
-| Key | Holds |
-| --- | --- |
-| `OURA_CLIENT_ID`, `OURA_CLIENT_SECRET` | the app the owner registers with Oura |
-| `OURA_REFRESH_TOKEN` | written by `auth`, replaced on every sync |
-| `WITHINGS_CLIENT_ID`, `WITHINGS_CLIENT_SECRET` | the app the owner registers with Withings |
-| `WITHINGS_REFRESH_TOKEN` | written by `auth`, replaced on every sync |
-
-Both providers rotate the refresh token (see below), so a sync must write the new one back. Strava's does not rotate and needs no write. The write follows how the ingest service stores user tokens: the host's personal `doppler` login, `doppler secrets set <KEY>` with the value on standard input and `DOPPLER_TOKEN` removed from the environment (the per-service tokens are read-only), to the project and config named by `HUMANWARE_HEALTH_DOPPLER_PROJECT` and `HUMANWARE_HEALTH_DOPPLER_CONFIG`. Those two are the same project and config the run script reads the keys from. The new token is stored before the new access token is used. If it cannot be stored (three tries) the run stops before pulling anything and says to run `auth` again; for Oura the old token is already spent, for Withings it stays valid a few hours. Access tokens are never stored.
+The file is written by two things. The [connect page](#connecting-withings) saves the keys and, after sign-in, the first refresh token. `sync` replaces the refresh token on every run, because both providers rotate it (see below); a writer takes the directory lock first, so none rewrites a stale copy. The new token is stored before the new access token is used. If it cannot be stored (three tries) the run stops before pulling anything and says to connect again; for Oura the old token is already spent, for Withings it stays valid a few hours. Access tokens are never stored. Deleting the file is the revoke path: nothing can sync until the owner connects again.
 
 ## What the providers' current documentation says
 
 Read on 2026-12-13.
 
-- **Oura API v2.** Authentication is OAuth2 only; the authentication page documents no personal access tokens. Authorize `https://cloud.ouraring.com/oauth/authorize`, token `https://api.ouraring.com/oauth/token`. The refresh token is single-use: every refresh returns a new pair and invalidates the old. PKCE (S256) is recommended and used. A non-empty `User-Agent` is required. The redirect URI must exactly match one registered on the app. Scopes asked for: `daily` and `workout`.
-- **Withings.** OAuth2 authorization code flow, scope `user.metrics`. Authorize `https://account.withings.com/oauth2_user/authorize2`, token `POST https://wbsapi.withings.net/v2/oauth2` with `action=requesttoken`, using the client secret in the body (signing is the alternative). The authorization code lives 30 seconds. The access token lasts 3 hours, the refresh token 1 year. Every refresh returns a new refresh token and the old one expires 8 hours after the new one is issued or once the new access token is used. The `redirect_uri` must be set as a Callback URL on the app (several may be listed, separated by commas) and match it. Withings' own sample registers `http://localhost:5000/get_token`; the pages I could read do not say whether https is required, so whether the dashboard accepts the `http://localhost` callback below is unverified until it is entered.
+- **Oura API v2.** Authentication is OAuth2 only; the authentication page documents no personal access tokens. Authorize `https://cloud.ouraring.com/oauth/authorize`, token `https://api.ouraring.com/oauth/token`. The refresh token is single-use: every refresh returns a new pair and invalidates the old. PKCE (S256) is recommended. A non-empty `User-Agent` is required. The redirect URI must exactly match one registered on the app. Scopes needed: `daily` and `workout`.
+- **Withings.** OAuth2 authorization code flow, scope `user.metrics`. Authorize `https://account.withings.com/oauth2_user/authorize2`, token `POST https://wbsapi.withings.net/v2/oauth2` with `action=requesttoken`, using the client secret in the body (signing is the alternative). The authorization code lives 30 seconds. The access token lasts 3 hours, the refresh token 1 year. Every refresh returns a new refresh token and the old one expires 8 hours after the new one is issued or once the new access token is used. The `redirect_uri` must be set as a Callback URL on the app and match it. Withings accepts only https callbacks and refuses `localhost`, so the redirect cannot land on the host itself; it lands on the connect page below.
 
-## One-time authorization
+## Connecting Withings
 
-The redirect is `http://localhost:8765/callback`. `auth` listens there on the host for one request, checks the state, trades the code at once (so Withings' 30 seconds are not a problem), stores the refresh token, and prints nothing secret. The owner's only steps are registering the app and approving access.
+`withings_connect.py` is a small service that listens on loopback and that the instance's web server mounts on its private origin at `/withings/`. It uses only the standard library. The origin comes from the instance's `config/surfaces/domain.json` (`privateOrigin`) and the listen address from `config/services/withings.json` (`listen`, loopback only; `mount`, default `/withings/`), so the callback Withings must be given is `<privateOrigin>/withings/callback`. The redirect happens in the owner's own browser, so the callback only has to be reachable from his phone.
 
-**Oura**
+1. At <https://developer.withings.com/dashboard/> create an application (the free public data API) with the page's callback URL, which the page shows with a copy control. Copy its client id and client secret.
+2. On the phone, open `<privateOrigin>/withings/`, paste both, and tap Connect.
+3. Sign in at Withings with the account that has the scale or cuff and allow access to health measurements.
+4. The browser returns to the page, which says Withings is connected and shows the last sync and its counts. The first sync, started at once, pulls the whole history; the hourly job keeps it current.
 
-1. Signed in to Oura, open <https://cloud.ouraring.com/oauth/applications> and create an application. Redirect URI: `http://localhost:8765/callback`. Scopes: `daily` and `workout` only. Fill the remaining required fields (name, contact email) as you like.
-2. Copy the client id and client secret into the secret manager, scope `core`, as `OURA_CLIENT_ID` and `OURA_CLIENT_SECRET`.
-3. On the host, run the instance's `run.sh oura auth`. It prints a URL and tries to open it. Open it in a browser on the host, sign in, and allow access. The page then says authorized.
-4. Run `run.sh oura sync` once to backfill, or wait for the hourly run.
-
-**Withings**
-
-1. Signed in at <https://developer.withings.com/dashboard/>, create an application (the free public data API). Callback URL: `http://localhost:8765/callback`. Copy the client id and client secret.
-2. Put them in the secret manager, scope `core`, as `WITHINGS_CLIENT_ID` and `WITHINGS_CLIENT_SECRET`.
-3. On the host, run `run.sh withings auth`, open the URL it prints in a browser on the host, sign in with the Withings account that has the scale or cuff, and allow access to health measurements.
-4. Run `run.sh withings sync`.
-
-If the browser is on another machine, first run `ssh -L 8765:127.0.0.1:8765 <host>` from it so the redirect reaches the host, then open the URL there. If either dashboard refuses an `http://localhost` callback, the redirect moves to an https URL on the instance's private domain, which needs a route there.
+Connect saves the keys and sends the browser to Withings with a random state that works once and expires in ten minutes. The callback checks the state, trades the code at once (Withings' lives thirty seconds), stores the refresh token and starts `withings.py sync` in the background. A failed exchange says so in plain words and keeps the keys, so Connect can be tapped again without typing them. Disconnect deletes the credentials file. The secret is a password field with autocomplete off and is never in any response, a URL, a log line or an error; every response is `no-store`; a form post is refused unless its `Origin` or `Referer` is the private origin. Oura has no connect page and no `auth` command: until it has one, its file must be written by hand in the format above, and `sync` exits 3 without it.
 
 ## What the instance supplies
 
 The framework ships the code; the instance schedules it, as it does for the other jobs.
 
-- `services/health/run.sh` in the instance, in the style of `services/reviews/run.sh`:
-
-```sh
-#!/bin/sh
-set -eu
-HERE=$(cd "$(dirname "$0")" && pwd)
-RUNTIME_ROOT="${HUMANWARE_RUNTIME_ROOT:-$(cd "$HERE/../../.." && pwd)}"
-export HUMANWARE_DOPPLER_ENV_FILE="${HUMANWARE_DOPPLER_ENV_FILE:-<the instance bootstrap file>}"
-EXEC="$RUNTIME_ROOT/framework/ops/openclaw/runtime/secret-env-exec.sh"
-HEALTH="$RUNTIME_ROOT/framework/ops/health"
-run() {
-  provider=$1; shift
-  upper=$(printf '%s' "$provider" | tr '[:lower:]' '[:upper:]')
-  "$EXEC" "${upper}_CLIENT_ID=core/${upper}_CLIENT_ID" "${upper}_CLIENT_SECRET=core/${upper}_CLIENT_SECRET" \
-    "${upper}_REFRESH_TOKEN?=core/${upper}_REFRESH_TOKEN" -- /usr/bin/python3 "$HEALTH/$provider.py" "$@"
-}
-case "${1:-}" in
-  oura|withings) provider=$1; shift; run "$provider" "$@" ;;
-  sync)
-    status=0
-    for provider in oura withings; do
-      run "$provider" sync || [ "$?" -eq 3 ] || status=1
-    done
-    /usr/bin/python3 "$HEALTH/health.py" rebuild >/dev/null || status=1
-    exit $status ;;
-  *) echo "usage: run.sh oura|withings sync|auth | run.sh sync" >&2; exit 64 ;;
-esac
-```
-
-- An entry in `services/services.json`: name `health-sync`, `source` `health`, command `["/bin/sh", "{runtime}/config/services/health/run.sh", "sync"]`, trigger `{"everySeconds": 3600}`, `lowPriority` true, environment `HUMANWARE_DATA_ROOT` `{dataRoot}`, `HUMANWARE_TIME_ZONE`, `HUMANWARE_HEALTH_DOPPLER_PROJECT`, `HUMANWARE_HEALTH_DOPPLER_CONFIG`, and `PATH` including the Doppler binary's directory, and logs under the host's log directory.
-- The six keys registered in the credential-posture register.
+- `services/health/run.sh` in the instance, in the style of `services/reviews/run.sh`: it sets `HUMANWARE_HEALTH_CREDENTIALS_DIR`, runs `oura.py` or `withings.py` with the arguments given, and for `sync` runs both then `health.py rebuild`, tolerating exit 3.
+- An entry in `services/services.json` named `health-sync` (`everySeconds` 3600, `lowPriority`, with `HUMANWARE_DATA_ROOT` and `HUMANWARE_TIME_ZONE`), and a kept-running entry for `withings_connect.py` with the same two variables and `HUMANWARE_HEALTH_CREDENTIALS_DIR`.
+- `services/withings.json` (`listen`), and a route in the web server that proxies `/withings/` to it with the prefix removed. Both belong to the private origin, which is tailnet-only.
 
 ## Tests
 
-Run with the rest of `ops/health`. `test_apple_health.py` writes made-up documents to a temporary data root: it proves the mapping, the choice of one app's night, that a second import creates nothing, and that the document the app's encoder wrote is read; it does not prove HealthKit's own answers or that a phone has ever sent one. Fixtures are written from the providers' published API shapes, a fake transport stands in for the network, and a local HTTP server exercises the retry and the redirect listener. They prove the mapping, idempotence, token rotation order, and that no secret reaches output, state or log; they do not prove the live APIs still answer in these shapes.
+Run with the rest of `ops/health`. `test_apple_health.py` writes made-up documents to a temporary data root: it proves the mapping, the choice of one app's night, that a second import creates nothing, and that the document the app's encoder wrote is read; it does not prove HealthKit's own answers or that a phone has ever sent one. Fixtures are written from the providers' published API shapes and a fake transport stands in for the network. A local HTTP server exercises the retry and runs the connect page itself, which a fake Withings answers: save keys, the redirect, a state that works once and expires, the exchange, a failed exchange, the origin check and Disconnect. They prove the mapping, idempotence, the credentials file's mode and atomic write, token rotation order, and that no secret reaches a response, a log, output or state; they do not prove the live APIs still answer in these shapes or that Withings accepts the callback URL.

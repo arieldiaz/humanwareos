@@ -88,6 +88,9 @@ for lib in "$FRAMEWORK"/ops/lib/*.py; do [ -f "$DEPENDENCY_BUILD/framework/ops/l
 # Capture intake hands an Apple Health document to ops/health/apple_health.py in the runtime copy, which imports oauth.py's state writer.
 [ -f "$DEPENDENCY_BUILD/framework/ops/health/apple_health.py" ]
 [ -f "$DEPENDENCY_BUILD/framework/ops/health/oauth.py" ]
+# The Withings connect page is a kept-running service started from the runtime copy; it imports oauth.py, health.py and withings.py beside it.
+[ -f "$DEPENDENCY_BUILD/framework/ops/health/withings_connect.py" ]
+[ -f "$DEPENDENCY_BUILD/framework/ops/health/withings.py" ]
 # The instance installer builds its signed service app and renders its jobs from the runtime copy.
 [ -x "$DEPENDENCY_BUILD/framework/surfaces/macos/service-app/build.sh" ]
 [ -f "$DEPENDENCY_BUILD/framework/surfaces/macos/service-app/launcher.c" ]

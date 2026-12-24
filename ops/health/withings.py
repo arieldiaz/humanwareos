@@ -6,7 +6,7 @@ groups changed since the last good run (with a day of overlap); the first run as
 A group's own id keys its events, so a re-run adds nothing and a corrected group is restated.
 Groups Withings marks as possibly belonging to another person on a shared device (attrib 1) or
 entered during account creation (attrib 4) are skipped and reported. A group deleted at Withings
-is not removed here. Run through the instance's health run.sh (IMPORTERS.md).
+is not removed here. The owner connects the account on the page withings_connect.py serves; run the importer through the instance's health run.sh (IMPORTERS.md).
 """
 from __future__ import annotations
 
