@@ -37,7 +37,8 @@ APPLE_HEALTH = "apple_health"
 INTEGRATIONS = (("oura", "Oura", ("oura",), ("sleep",)), ("apple_watch", "Apple Watch", ("watch",), ("workouts",)),
                 ("withings", "Withings", ("withings", "health mate"), ("weight",)), ("omron", "OMRON", ("omron",), ("blood pressure",)))
 SUPPLIES = {"sleep": "sleep", "readiness": "readiness", "activity": "calories burned and steps", "heart": "heart rate",
-            "workout": "workouts", "weight": "weight", "body_measurement": "body composition", "blood_pressure": "blood pressure"}
+            "workout": "workouts", "weight": "weight", "body_measurement": "body composition", "blood_pressure": "blood pressure",
+            "metric": "other measurements"}
 # Resting energy is recorded only while a watch is worn. A day whose resting energy is under this share of the
 # owner's typical day is a day the watch came off, and takes the typical figure.
 RESTING_COMPLETE = 0.9

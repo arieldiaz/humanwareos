@@ -2,8 +2,8 @@
 """Apple Health importer: what the owner's devices wrote to Apple Health, into the health log.
 
 The iPhone app reads Apple Health (HealthKit) with one read permission and sends the last
-two weeks as one JSON document through the capture queue; capture intake hands the stored
-document to `import`. There is no provider API here and no credential of any kind. Apple
+two weeks of daily rows, and every reading of the types a person measures on purpose, as one JSON
+document through the capture queue; capture intake hands the stored document to `import`. There is no provider API here and no credential of any kind. Apple
 Health already holds what Oura, Withings, OMRON and the Apple Watch wrote, so this one
 importer replaces three vendor integrations. All arithmetic is here, never in the app:
 the app sends HealthKit's own values (a daily sum, a fraction, an interval) and this file
@@ -16,8 +16,10 @@ from __future__ import annotations
 import argparse
 from datetime import date, datetime, timedelta
 import json
+import math
 import os
 from pathlib import Path
+import re
 import sys
 from zoneinfo import ZoneInfo
 
@@ -32,6 +34,17 @@ MAX_BYTES = 8 * 1024 * 1024
 SLEEP_GAP = timedelta(hours=2)
 ASLEEP = ("core", "deep", "rem", "asleep")
 STAGES = ASLEEP + ("awake", "inBed")
+METRIC_NAME = re.compile(r"^[A-Za-z0-9]{1,64}$")
+FIELD_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,31}$")
+# The HealthKit identifiers (less their prefix) whose rows are written with privacy `private`: reproductive and
+# sexual health, and mental health. They stay out of `day`, `range`, `query`, the index and the dashboard unless
+# asked for. A test holds every name here to a type the app reads.
+PRIVATE = frozenset((
+    "BasalBodyTemperature", "BleedingAfterMenopause", "BleedingAfterPregnancy", "BleedingDuringPregnancy", "BreastPain",
+    "CervicalMucusQuality", "Contraceptive", "HotFlashes", "InfrequentMenstrualCycles", "IntermenstrualBleeding",
+    "IrregularMenstrualCycles", "Lactation", "MenopausalState", "MenstrualFlow", "OvulationTestResult", "PelvicPain",
+    "PersistentIntermenstrualBleeding", "Pregnancy", "PregnancyTestResult", "ProgesteroneTestResult",
+    "ProlongedMenstrualPeriods", "SexualActivity", "VaginalDryness", "StateOfMind", "GAD7Assessment", "PHQ9Assessment"))
 
 
 class Unreadable(Exception):
@@ -53,14 +66,17 @@ def text(value, limit: int = 80) -> str:
 
 
 def num(value) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise Unreadable("not a number")
     return float(value)
 
 
 def event(domain: str, kind: str, occurred_at, day: str, external_id: str, payload: dict) -> dict:
-    return {"domain": domain, "type": kind, "occurredAt": occurred_at.isoformat(timespec="seconds"), "day": day,
-            "source": SOURCE, "externalId": external_id, "payload": payload}
+    row = {"domain": domain, "type": kind, "occurredAt": occurred_at.isoformat(timespec="seconds"), "day": day,
+           "source": SOURCE, "externalId": external_id, "payload": payload}
+    if payload.get("metric") in PRIVATE:
+        row["privacy"] = "private"
+    return row
 
 
 def identifier(value) -> str:
@@ -115,6 +131,58 @@ def workout_event(row: dict, zone: ZoneInfo) -> dict:
     if row.get("meters") is not None:
         fields["distanceMeters"] = round(num(row["meters"]), 1)
     return sample_event("workout", "session", "workout", row, zone, fields)
+
+
+def metric_name(value) -> str:
+    name = text(value, 64)
+    if not METRIC_NAME.match(name):
+        raise Unreadable("odd metric name")
+    return name
+
+
+def percent(unit: str) -> float:
+    """HealthKit holds a percentage as a fraction of one; the log holds percent, as it does for body fat."""
+    return 100.0 if unit == "%" else 1.0
+
+
+def metric_day_event(row: dict, zone: ZoneInfo) -> dict:
+    """One quantity type for one local day, from HealthKit's own statistics: `metric:daily`, `daily:<Type>:<day>`."""
+    name, unit = metric_name(row.get("type")), text(row.get("unit"), 24)
+    day = date.fromisoformat(row["day"]).isoformat()
+    values = {key: round(num(row[key]) * percent(unit), 4) for key in ("sum", "min", "avg", "max", "last") if row.get(key) is not None}
+    if not values:
+        raise Unreadable("a day with no numbers")
+    payload = {"metric": name, "unit": unit, **values, "via": "Apple Health"}
+    return event("metric", "daily", datetime.fromisoformat(day).replace(tzinfo=zone), day, f"daily:{name}:{day}", payload)
+
+
+def metric_sample_event(row: dict, zone: ZoneInfo) -> dict:
+    """One reading of a type a person measures on purpose, with the app that wrote it: `metric:sample`, `sample:<Type>:<UUID>`."""
+    name, unit = metric_name(row.get("type")), text(row.get("unit"), 24)
+    return sample_event("metric", "sample", f"sample:{name}", row, zone, {"metric": name, "unit": unit, "value": round(num(row["value"]) * percent(unit), 4)})
+
+
+def category_event(row: dict, zone: ZoneInfo) -> dict:
+    """How many samples of one category value a local day held, and for how long: `metric:category`, `category:<Type>:<day>:<value>`."""
+    name, day = metric_name(row.get("type")), date.fromisoformat(row["day"]).isoformat()
+    value, count = num(row["value"]), num(row["count"])
+    if value != int(value) or count != int(count) or count < 0:
+        raise Unreadable("not whole numbers")
+    payload = {"metric": name, "value": int(value), "count": int(count), "seconds": round(num(row["seconds"]), 1), "via": "Apple Health"}
+    return event("metric", "category", datetime.fromisoformat(day).replace(tzinfo=zone), day, f"category:{name}:{day}:{int(value)}", payload)
+
+
+def record_event(row: dict, zone: ZoneInfo) -> dict:
+    """An electrocardiogram, a state of mind or a scored assessment as a few HealthKit numbers: `metric:record`, `record:<Type>:<UUID>`."""
+    name, values = metric_name(row.get("type")), row.get("numbers")
+    if not isinstance(values, dict) or not values or len(values) > 16:
+        raise Unreadable("no numbers")
+    fields = {}
+    for key, value in values.items():
+        if not FIELD_NAME.match(str(key)) or key in ("metric", "via"):
+            raise Unreadable("odd field name")
+        fields[key] = round(num(value), 4)
+    return sample_event("metric", "record", f"record:{name}", row, zone, {"metric": name, **fields})
 
 
 def union_seconds(spans: list) -> int:
@@ -211,7 +279,8 @@ def events_from(document: dict, default_zone: ZoneInfo) -> tuple:
         first_day = None
     events, skipped = [], []
     for name, build in (("days", activity_event), ("weights", weight_event), ("bodyFat", body_fat_event),
-                        ("bloodPressure", blood_pressure_event), ("workouts", workout_event)):
+                        ("bloodPressure", blood_pressure_event), ("workouts", workout_event), ("metrics", metric_day_event),
+                        ("samples", metric_sample_event), ("categories", category_event), ("records", record_event)):
         rows = document.get(name) or []
         for row in rows if isinstance(rows, list) else []:
             try:

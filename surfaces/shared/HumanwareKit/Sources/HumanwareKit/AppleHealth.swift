@@ -1,7 +1,7 @@
 import Foundation
 
-/// The Apple Health document the phone sends: what HealthKit holds for the last
-/// two weeks, as HealthKit gave it. It carries no arithmetic beyond what HealthKit
+/// The Apple Health document the phone sends: what HealthKit holds, as HealthKit gave it: the last
+/// two weeks of daily rows, and every reading of the types a person measures on purpose, across all time. It carries no arithmetic beyond what HealthKit
 /// itself does (a daily sum with its sources de-duplicated): `ops/health/apple_health.py`
 /// turns it into events and does every sum, so a number is never computed in two places.
 ///
@@ -28,9 +28,19 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
     public var bloodPressure: [BloodPressure]
     public var sleep: [SleepSample]
     public var workouts: [Workout]
+    /// Every other quantity type, one row per local day (see `HealthTypes.dailyQuantities`). Added to `/1` as optional fields:
+    /// an importer that does not know them ignores them, and a document without them still imports.
+    public var metrics: [MetricDay]
+    /// The sparse quantity types, one row per reading, across all time (see `HealthTypes.sparseQuantities`).
+    public var samples: [Sample]
+    /// Category types, one row per local day and value.
+    public var categories: [CategoryDay]
+    /// Electrocardiograms, states of mind and scored assessments, across all time.
+    public var records: [Record]
 
     public init(generatedAt: String, timeZone: String, fromDay: String, toDay: String, days: [Day] = [], weights: [Weight] = [],
-                bodyFat: [BodyFat] = [], bloodPressure: [BloodPressure] = [], sleep: [SleepSample] = [], workouts: [Workout] = []) {
+                bodyFat: [BodyFat] = [], bloodPressure: [BloodPressure] = [], sleep: [SleepSample] = [], workouts: [Workout] = [],
+                metrics: [MetricDay] = [], samples: [Sample] = [], categories: [CategoryDay] = [], records: [Record] = []) {
         schema = Self.schema
         self.generatedAt = generatedAt
         self.timeZone = timeZone
@@ -42,6 +52,10 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
         self.bloodPressure = bloodPressure
         self.sleep = sleep
         self.workouts = workouts
+        self.metrics = metrics
+        self.samples = samples
+        self.categories = categories
+        self.records = records
     }
 
     /// One local day's sums. HealthKit de-duplicates the apps that wrote energy and steps; a missing number means no samples, never zero.
@@ -127,9 +141,78 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
         }
     }
 
-    /// How many samples it holds: days with data, readings, sleep intervals and workouts.
+    /// One quantity type's numbers for one local day, as HealthKit's statistics gave them: `sum` for a cumulative type;
+    /// `min`, `avg`, `max` and `last` (the most recent) for a discrete one. A number HealthKit did not give is absent.
+    /// `type` is the HealthKit identifier less its prefix, and `unit` is the unit every number is in.
+    public struct MetricDay: Codable, Sendable, Equatable {
+        public var type: String
+        public var day: String
+        public var unit: String
+        public var sum: Double?
+        public var min: Double?
+        public var avg: Double?
+        public var max: Double?
+        public var last: Double?
+
+        public init(type: String, day: String, unit: String, sum: Double? = nil, min: Double? = nil, avg: Double? = nil, max: Double? = nil, last: Double? = nil) {
+            self.type = type; self.day = day; self.unit = unit
+            self.sum = sum; self.min = min; self.avg = avg; self.max = max; self.last = last
+        }
+    }
+
+    /// One reading of a sparse quantity type. `id` is the sample's UUID, `via` the app or device that wrote it.
+    public struct Sample: Codable, Sendable, Equatable {
+        public var type: String
+        public var id: String
+        public var at: String
+        public var unit: String
+        public var value: Double
+        public var via: String
+
+        public init(type: String, id: String, at: String, unit: String, value: Double, via: String) {
+            self.type = type; self.id = id; self.at = at; self.unit = unit; self.value = value; self.via = via
+        }
+    }
+
+    /// One local day's samples of one category type with one value: how many, and for how many seconds in all.
+    /// `value` is HealthKit's own number for the category value; its meaning is the type's.
+    public struct CategoryDay: Codable, Sendable, Equatable {
+        public var type: String
+        public var day: String
+        public var value: Int
+        public var count: Int
+        public var seconds: Double
+
+        public init(type: String, day: String, value: Int, count: Int, seconds: Double) {
+            self.type = type; self.day = day; self.value = value; self.count = count; self.seconds = seconds
+        }
+    }
+
+    /// A record that is not a quantity or a category: a few numbers, HealthKit's own, under the names the reader gives them.
+    public struct Record: Codable, Sendable, Equatable {
+        public var type: String
+        public var id: String
+        public var at: String
+        public var numbers: [String: Double]
+        public var via: String
+
+        public init(type: String, id: String, at: String, numbers: [String: Double], via: String) {
+            self.type = type; self.id = id; self.at = at; self.numbers = numbers; self.via = via
+        }
+    }
+
+    /// How many rows it holds: days with data, readings, sleep intervals, workouts and every other row.
     public var sampleCount: Int {
         days.count + weights.count + bodyFat.count + bloodPressure.count + sleep.count + workouts.count
+            + metrics.count + samples.count + categories.count + records.count
+    }
+
+    /// How many kinds of measurement it carries, by name: the quantity, category and record types with any row,
+    /// plus the ones that have their own arrays. What the Settings row shows, so an empty read is visible.
+    public var metricCount: Int {
+        Set(metrics.map(\.type) + samples.map(\.type) + categories.map(\.type) + records.map(\.type)).count
+            + (days.isEmpty ? 0 : 1) + (weights.isEmpty ? 0 : 1) + (bodyFat.isEmpty ? 0 : 1) + (bloodPressure.isEmpty ? 0 : 1)
+            + (sleep.isEmpty ? 0 : 1) + (workouts.isEmpty ? 0 : 1)
     }
 
     /// The bytes that are queued: sorted keys, so the same read is the same file.
@@ -176,9 +259,12 @@ public struct HealthWindow: Sendable, Equatable {
     /// A document for this window, with what was read filled in by the caller.
     public func document(days: [AppleHealthDocument.Day] = [], weights: [AppleHealthDocument.Weight] = [], bodyFat: [AppleHealthDocument.BodyFat] = [],
                          bloodPressure: [AppleHealthDocument.BloodPressure] = [], sleep: [AppleHealthDocument.SleepSample] = [],
-                         workouts: [AppleHealthDocument.Workout] = []) -> AppleHealthDocument {
+                         workouts: [AppleHealthDocument.Workout] = [], metrics: [AppleHealthDocument.MetricDay] = [],
+                         samples: [AppleHealthDocument.Sample] = [], categories: [AppleHealthDocument.CategoryDay] = [],
+                         records: [AppleHealthDocument.Record] = []) -> AppleHealthDocument {
         AppleHealthDocument(generatedAt: AppleHealthDocument.timestamp(now), timeZone: calendar.timeZone.identifier, fromDay: fromDay, toDay: toDay,
-                            days: days, weights: weights, bodyFat: bodyFat, bloodPressure: bloodPressure, sleep: sleep, workouts: workouts)
+                            days: days, weights: weights, bodyFat: bodyFat, bloodPressure: bloodPressure, sleep: sleep, workouts: workouts,
+                            metrics: metrics, samples: samples, categories: categories, records: records)
     }
 }
 
@@ -194,13 +280,19 @@ public struct HealthSyncState: Codable, Sendable, Equatable {
     /// The last read, sent or not, so a phone with nothing to send does not read on every foreground.
     public var lastReadAt: Date?
     public var lastError: String?
+    /// What the last sent document held, for the Settings row: how many kinds of measurement, and how many weigh-ins.
+    public var lastMetricCount: Int?
+    public var lastWeightCount: Int?
 
-    public init(askedAt: Date? = nil, lastSentAt: Date? = nil, lastSampleCount: Int? = nil, lastReadAt: Date? = nil, lastError: String? = nil) {
+    public init(askedAt: Date? = nil, lastSentAt: Date? = nil, lastSampleCount: Int? = nil, lastReadAt: Date? = nil, lastError: String? = nil,
+                lastMetricCount: Int? = nil, lastWeightCount: Int? = nil) {
         self.askedAt = askedAt
         self.lastSentAt = lastSentAt
         self.lastSampleCount = lastSampleCount
         self.lastReadAt = lastReadAt
         self.lastError = lastError
+        self.lastMetricCount = lastMetricCount
+        self.lastWeightCount = lastWeightCount
     }
 
     public enum Phase: Sendable, Equatable {
@@ -251,6 +343,8 @@ public enum HealthSyncError: Error, Sendable, Equatable {
     case unavailable
     /// The permission has not been asked for, so there is nothing to read.
     case notAsked
+    /// The document is larger than capture intake takes, so nothing was queued.
+    case tooLarge(bytes: Int)
 }
 
 /// Reads Apple Health. The phone's implementation uses HealthKit; tests use a fake.
@@ -258,6 +352,8 @@ public protocol HealthReading: Sendable {
     var isAvailable: Bool { get }
     /// Shows the system's read permission sheet. It returns when the sheet is dismissed, whatever was chosen.
     func requestAccess() async throws
+    /// Whether HealthKit would show its permission sheet now: true when a type has never been asked about, as after an update that reads more.
+    func needsAccessRequest() async -> Bool
     func read(window: HealthWindow) async throws -> AppleHealthDocument
 }
 
@@ -266,6 +362,7 @@ public struct UnavailableHealthReader: HealthReading {
     public init() {}
     public var isAvailable: Bool { false }
     public func requestAccess() async throws { throw HealthSyncError.unavailable }
+    public func needsAccessRequest() async -> Bool { false }
     public func read(window: HealthWindow) async throws -> AppleHealthDocument { throw HealthSyncError.unavailable }
 }
 
@@ -300,16 +397,27 @@ public actor HealthSyncer {
         try current.save(to: stateFile)
     }
 
-    /// Reads and queues when the permission was asked and the last read was more than half an hour ago.
-    /// Returns how many samples were queued, or nil when it was not time or a run was already under way.
+    /// Capture intake takes a health document up to 4 MB. A larger one is refused here, in words, rather than held there.
+    public static let maxBytes = 3_500_000
+
+    /// Reads and queues when the permission was asked and the last read was more than half an hour ago, or when
+    /// an update made HealthKit's permission sheet due again. Returns how many rows were queued, or nil when it
+    /// was not time or a run was already under way.
     @discardableResult
     public func syncIfDue() async throws -> Int? {
-        guard !running, current.isDue(now: now()) else { return nil }
+        guard !running, current.askedAt != nil else { return nil }
+        let due = current.isDue(now: now())
+        guard due else {
+            guard await reader.needsAccessRequest() else { return nil }
+            return try await syncNow()
+        }
         return try await syncNow()
     }
 
-    /// Reads the last two weeks and queues them. Nothing is queued when Apple Health holds nothing for them,
-    /// which is also what a refused permission looks like. Returns the number of samples queued.
+    /// Reads and queues what Apple Health holds. Nothing is queued when it holds nothing, which is also what a
+    /// refused permission looks like; the counts of what was read are kept either way. If HealthKit says its
+    /// permission sheet is due (the app now reads more than when it was last asked), the sheet is shown first.
+    /// Returns the number of rows queued.
     @discardableResult
     public func syncNow() async throws -> Int {
         guard current.askedAt != nil else { throw HealthSyncError.notAsked }
@@ -318,11 +426,19 @@ public actor HealthSyncer {
         defer { running = false }
         let started = now()
         do {
+            if await reader.needsAccessRequest() {
+                try await reader.requestAccess()
+                current.askedAt = started
+            }
             let document = try await reader.read(window: HealthWindow(now: started, calendar: calendar))
             let count = document.sampleCount
             current.lastReadAt = started
+            current.lastMetricCount = document.metricCount
+            current.lastWeightCount = document.weights.count
             if count > 0 {
-                try await queue.enqueue(CaptureDraft(.file(try document.encoded(), fileName: AppleHealthDocument.fileName),
+                let bytes = try document.encoded()
+                guard bytes.count <= Self.maxBytes else { throw HealthSyncError.tooLarge(bytes: bytes.count) }
+                try await queue.enqueue(CaptureDraft(.file(bytes, fileName: AppleHealthDocument.fileName),
                                                      context: AppleHealthDocument.context, capturedAt: started))
                 current.lastSentAt = started
                 current.lastSampleCount = count

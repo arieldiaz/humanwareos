@@ -42,6 +42,7 @@ xcodebuild archive -project Humanware.xcodeproj -scheme Humanware -configuration
   CURRENT_PROJECT_VERSION="$BUILD" "$@"
 # Nothing is uploaded if the start or the stop could no longer run on a locked iPhone.
 "$HERE/check-intent-metadata.py" "$WORK/Humanware.xcarchive/Products/Applications/Humanware.app"
+"$HERE/check-health-types.py"
 xcodebuild -exportArchive -archivePath "$WORK/Humanware.xcarchive" \
   -exportOptionsPlist Config/ExportOptions.plist -exportPath "$WORK/export" "$@"
 echo "Uploaded build $BUILD"

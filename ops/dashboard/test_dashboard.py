@@ -156,6 +156,15 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(rows["apple_watch"]["lastAt"], "2026-03-04T17:00:00-08:00")
         self.assertNotIn("sources", self.build())
 
+    def test_every_other_apple_health_measurement_is_a_supply_and_a_private_one_is_not_in_the_file_at_all(self):
+        self.log("metric", "daily", "2026-03-04T00:00:00-08:00", {"metric": "HeartRate", "unit": "count/min", "avg": 70, "via": "Apple Health"}, "apple_health")
+        with health.Log(self.root, ZONE, WEDNESDAY) as log:
+            log.add({"domain": "metric", "type": "category", "occurredAt": "2026-03-04T00:00:00-08:00", "source": "apple_health", "privacy": "private",
+                     "externalId": "category:MenstrualFlow:2026-03-04:2", "payload": {"metric": "MenstrualFlow", "value": 2, "via": "Apple Health"}})
+        built = self.build()
+        self.assertEqual(self.integrations()["apple_health"]["supplies"], ["other measurements"])
+        self.assertNotIn("MenstrualFlow", json.dumps(built))
+
     def test_a_day_the_watch_came_off_and_today_take_the_typical_resting_energy_and_say_so(self):
         for day, resting in (("2026-02-27", 2200), ("2026-02-28", 2300), ("2026-03-01", 2250), ("2026-03-02", 2240), ("2026-03-03", 900)):
             self.log("activity", "daily", f"{day}T00:00:00-08:00", {"activeCalories": 500, "restingCalories": resting, "totalCalories": 500 + resting, "via": "Apple Health"}, "apple_health")

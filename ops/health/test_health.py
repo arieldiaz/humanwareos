@@ -273,6 +273,16 @@ class HealthLog(unittest.TestCase):
         self.assertEqual(self.run_tool("query", "--source", "meals")["count"], 1)
         self.assertEqual(len(self.run_tool("query", "--limit", "1")["entries"]), 1)
 
+    def test_a_day_counts_the_metric_rows_but_does_not_list_a_hundred_of_them(self):
+        self.run_tool("add", body=weigh("2026-03-03T08:00:00-05:00", 80, "a"))
+        for name in ("HeartRate", "StepCount"):
+            self.run_tool("add", body={"domain": "metric", "type": "daily", "occurredAt": "2026-03-03T00:00:00-05:00", "source": "apple_health",
+                                       "externalId": f"daily:{name}:2026-03-03", "payload": {"metric": name, "unit": "count", "sum": 1}})
+        day = self.run_tool("day", "2026-03-03")
+        self.assertEqual(day["domains"], {"weight": 1, "metric": 2})
+        self.assertEqual([e["domain"] for e in day["entries"]], ["weight"])
+        self.assertEqual(self.run_tool("query", "--domain", "metric", "--from", "2026-03-03", "--to", "2026-03-03")["count"], 2)
+
     def test_a_line_cut_short_by_a_crash_is_counted_and_costs_nothing_else(self):
         self.run_tool("add", body=weigh("2026-03-04T08:00:00-05:00", 80, "a"))
         log = self.root / "evidence/health/events/2026-03.jsonl"

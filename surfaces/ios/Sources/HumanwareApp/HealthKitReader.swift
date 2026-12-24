@@ -3,11 +3,19 @@
 import HealthKit
 import HumanwareKit
 
-/// Reads Apple Health, read-only, for `HealthSyncer`: the last two weeks of daily sums and samples,
-/// as HealthKit gives them. It does no arithmetic of its own beyond HealthKit's own de-duplicated sums;
-/// `ops/health/apple_health.py` turns the document into events.
+/// Reads Apple Health, read-only, for `HealthSyncer`, and asks for every type HealthKit lets an ordinary app read
+/// (the list is `HealthTypes`, checked against the SDK by `check-health-types.py`):
 ///
-/// iOS never says whether the owner allowed a type, so a refused type reads as no samples at all.
+/// - the last two weeks as one row per local day for every quantity type, from HealthKit's own statistics (a sum for a
+///   cumulative type; minimum, average, maximum and most recent for a discrete one), which count each moment once however
+///   many apps wrote it, and for every category type as how many samples of each value a day held and for how long (the one
+///   tally the phone makes, because HealthKit has no statistics for categories);
+/// - across all time, as individual samples with the app that wrote each and its UUID, the types a person measures on
+///   purpose (weight, body fat, blood pressure, and `HealthTypes.sparseQuantities`), the newest `sparseLimit` of each, and
+///   electrocardiograms, states of mind and scored assessments as a few numbers each.
+///
+/// It does no other arithmetic; `ops/health/apple_health.py` turns the document into events. A type the running iOS does not
+/// know is skipped. iOS never says whether the owner allowed a type, so a refused type reads as no samples at all.
 final class HealthKitReader: HealthReading, @unchecked Sendable {
     // HKHealthStore is documented as thread safe.
     private let store = HKHealthStore()
@@ -19,21 +27,36 @@ final class HealthKitReader: HealthReading, @unchecked Sendable {
         .distanceWalkingRunning, .distanceCycling, .distanceSwimming, .distanceWheelchair, .distanceDownhillSnowSports,
     ]
 
-    /// Every type read. The blood pressure correlation cannot be requested itself, only its two members.
+    private static func quantityType(_ name: String) -> HKQuantityType? {
+        HKObjectType.quantityType(forIdentifier: HKQuantityTypeIdentifier(rawValue: "HKQuantityTypeIdentifier" + name))
+    }
+
+    private static func categoryType(_ name: String) -> HKCategoryType? {
+        HKObjectType.categoryType(forIdentifier: HKCategoryTypeIdentifier(rawValue: "HKCategoryTypeIdentifier" + name))
+    }
+
+    /// Every type read. The blood pressure correlation cannot be requested itself, only its two members, which are
+    /// among the dedicated quantities. A name this iOS does not know is left out.
     private static var readTypes: Set<HKObjectType> {
-        var types: Set<HKObjectType> = [
-            HKQuantityType(.activeEnergyBurned), HKQuantityType(.basalEnergyBurned), HKQuantityType(.stepCount),
-            HKQuantityType(.bodyMass), HKQuantityType(.bodyFatPercentage),
-            HKQuantityType(.bloodPressureSystolic), HKQuantityType(.bloodPressureDiastolic),
-            HKCategoryType(.sleepAnalysis), HKObjectType.workoutType(),
-        ]
-        for id in distances { types.insert(HKQuantityType(id)) }
+        var types: Set<HKObjectType> = [HKCategoryType(.sleepAnalysis), HKObjectType.workoutType(), HKObjectType.electrocardiogramType(),
+                                        HKObjectType.stateOfMindType()]
+        let quantities = HealthTypes.dailyQuantities.map(\.name) + HealthTypes.sparseQuantities.map(\.name) + HealthTypes.dedicatedQuantities
+        for type in quantities.compactMap(quantityType) { types.insert(type) }
+        for type in HealthTypes.categories.compactMap(categoryType) { types.insert(type) }
+        types.insert(HKScoredAssessmentType(.GAD7))
+        types.insert(HKScoredAssessmentType(.PHQ9))
         return types
     }
 
     func requestAccess() async throws {
         guard isAvailable else { throw HealthSyncError.unavailable }
         try await store.requestAuthorization(toShare: [], read: Self.readTypes)
+    }
+
+    /// HealthKit says the sheet is due when any type in the set has never been asked about, as after an update that reads more.
+    func needsAccessRequest() async -> Bool {
+        guard isAvailable else { return false }
+        return (try? await store.statusForAuthorizationRequest(toShare: [], read: Self.readTypes)) == .shouldRequest
     }
 
     func read(window: HealthWindow) async throws -> AppleHealthDocument {
@@ -46,11 +69,15 @@ final class HealthKitReader: HealthReading, @unchecked Sendable {
         }
         return window.document(
             days: days,
-            weights: try await weights(window),
-            bodyFat: try await bodyFat(window),
-            bloodPressure: try await bloodPressure(window),
+            weights: try await weights(),
+            bodyFat: try await bodyFat(),
+            bloodPressure: try await bloodPressure(),
             sleep: try await sleep(window),
-            workouts: try await workouts(window))
+            workouts: try await workouts(window),
+            metrics: try await metrics(window),
+            samples: try await sparseSamples(),
+            categories: try await categories(window),
+            records: try await records())
     }
 
     // MARK: - Daily sums
@@ -74,32 +101,34 @@ final class HealthKitReader: HealthReading, @unchecked Sendable {
         HKQuery.predicateForSamples(withStart: from, end: window.now)
     }
 
-    private func weights(_ window: HealthWindow) async throws -> [AppleHealthDocument.Weight] {
-        let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: HKQuantityType(.bodyMass), predicate: overlapping(window.start, window))],
-                                            sortDescriptors: [SortDescriptor(\.startDate)])
-        return try await query.result(for: store).map {
+    /// The newest `sparseLimit` samples of one quantity type across all time, oldest first.
+    private func allTime(_ id: HKQuantityTypeIdentifier) -> HKSampleQueryDescriptor<HKQuantitySample> {
+        HKSampleQueryDescriptor(predicates: [.quantitySample(type: HKQuantityType(id))],
+                                sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)], limit: HealthTypes.sparseLimit)
+    }
+
+    private func weights() async throws -> [AppleHealthDocument.Weight] {
+        return try await allTime(.bodyMass).result(for: store).reversed().map {
             .init(id: $0.uuid.uuidString, at: AppleHealthDocument.timestamp($0.startDate),
                   kg: $0.quantity.doubleValue(for: .gramUnit(with: .kilo)), via: $0.sourceRevision.source.name)
         }
     }
 
-    private func bodyFat(_ window: HealthWindow) async throws -> [AppleHealthDocument.BodyFat] {
-        let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: HKQuantityType(.bodyFatPercentage), predicate: overlapping(window.start, window))],
-                                            sortDescriptors: [SortDescriptor(\.startDate)])
+    private func bodyFat() async throws -> [AppleHealthDocument.BodyFat] {
         // `.percent()` is a fraction of one in HealthKit.
-        return try await query.result(for: store).map {
+        return try await allTime(.bodyFatPercentage).result(for: store).reversed().map {
             .init(id: $0.uuid.uuidString, at: AppleHealthDocument.timestamp($0.startDate),
                   fraction: $0.quantity.doubleValue(for: .percent()), via: $0.sourceRevision.source.name)
         }
     }
 
     /// A reading is a correlation of one systolic and one diastolic sample; its own UUID keys it.
-    private func bloodPressure(_ window: HealthWindow) async throws -> [AppleHealthDocument.BloodPressure] {
+    private func bloodPressure() async throws -> [AppleHealthDocument.BloodPressure] {
         let query = HKSampleQueryDescriptor<HKSample>(
-            predicates: [.sample(type: HKCorrelationType(.bloodPressure), predicate: overlapping(window.start, window))],
-            sortDescriptors: [SortDescriptor(\.startDate)])
+            predicates: [.sample(type: HKCorrelationType(.bloodPressure))],
+            sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)], limit: HealthTypes.sparseLimit)
         let unit = HKUnit.millimeterOfMercury()
-        return try await query.result(for: store).compactMap { sample in
+        return try await query.result(for: store).reversed().compactMap { sample in
             guard let reading = sample as? HKCorrelation,
                   let systolic = (reading.objects(for: HKQuantityType(.bloodPressureSystolic)).first as? HKQuantitySample)?.quantity.doubleValue(for: unit),
                   let diastolic = (reading.objects(for: HKQuantityType(.bloodPressureDiastolic)).first as? HKQuantitySample)?.quantity.doubleValue(for: unit)
@@ -127,6 +156,103 @@ final class HealthKitReader: HealthReading, @unchecked Sendable {
                       stage: $0, via: sample.sourceRevision.source.name)
             }
         }
+    }
+
+    // MARK: - Every other quantity and category type
+
+    /// One row per local day for each quantity type that is not read as samples. HealthKit says by the type's aggregation
+    /// style whether its statistics are a sum or a minimum, average, maximum and most recent.
+    private func metrics(_ window: HealthWindow) async throws -> [AppleHealthDocument.MetricDay] {
+        var rows: [AppleHealthDocument.MetricDay] = []
+        for quantity in HealthTypes.dailyQuantities {
+            let unit = HKUnit(from: quantity.unit)
+            guard let type = Self.quantityType(quantity.name), type.is(compatibleWith: unit) else { continue }
+            let cumulative = type.aggregationStyle == .cumulative
+            let query = HKStatisticsCollectionQueryDescriptor(
+                predicate: .quantitySample(type: type, predicate: HKQuery.predicateForSamples(withStart: window.start, end: window.now)),
+                options: cumulative ? [.cumulativeSum] : [.discreteAverage, .discreteMin, .discreteMax, .mostRecent],
+                anchorDate: window.start, intervalComponents: DateComponents(day: 1))
+            let collection = try await query.result(for: store)
+            collection.enumerateStatistics(from: window.start, to: window.now) { statistics, _ in
+                func number(_ quantity: HKQuantity?) -> Double? { quantity?.doubleValue(for: unit) }
+                let row = cumulative
+                    ? AppleHealthDocument.MetricDay(type: quantity.name, day: window.day(statistics.startDate), unit: quantity.unit,
+                                                    sum: number(statistics.sumQuantity()))
+                    : AppleHealthDocument.MetricDay(type: quantity.name, day: window.day(statistics.startDate), unit: quantity.unit,
+                                                    min: number(statistics.minimumQuantity()), avg: number(statistics.averageQuantity()),
+                                                    max: number(statistics.maximumQuantity()), last: number(statistics.mostRecentQuantity()))
+                if row.sum != nil || row.min != nil || row.avg != nil || row.max != nil || row.last != nil { rows.append(row) }
+            }
+        }
+        return rows
+    }
+
+    /// The newest `sparseLimit` readings of each sparse type across all time, oldest first.
+    private func sparseSamples() async throws -> [AppleHealthDocument.Sample] {
+        var rows: [AppleHealthDocument.Sample] = []
+        for quantity in HealthTypes.sparseQuantities {
+            let unit = HKUnit(from: quantity.unit)
+            guard let type = Self.quantityType(quantity.name), type.is(compatibleWith: unit) else { continue }
+            let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: type)],
+                                                sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)], limit: HealthTypes.sparseLimit)
+            rows += try await query.result(for: store).reversed().map {
+                .init(type: quantity.name, id: $0.uuid.uuidString, at: AppleHealthDocument.timestamp($0.startDate),
+                      unit: quantity.unit, value: $0.quantity.doubleValue(for: unit), via: $0.sourceRevision.source.name)
+            }
+        }
+        return rows
+    }
+
+    /// How many samples of each value a local day held, and for how long, for every category type. A sample is counted on the day it began.
+    private func categories(_ window: HealthWindow) async throws -> [AppleHealthDocument.CategoryDay] {
+        var rows: [AppleHealthDocument.CategoryDay] = []
+        for name in HealthTypes.categories {
+            guard let type = Self.categoryType(name) else { continue }
+            let query = HKSampleQueryDescriptor(predicates: [.categorySample(type: type, predicate: overlapping(window.start, window))],
+                                                sortDescriptors: [SortDescriptor(\.startDate)])
+            var tally: [String: (day: String, value: Int, count: Int, seconds: Double)] = [:]
+            for sample in try await query.result(for: store) where sample.startDate >= window.start {
+                let day = window.day(sample.startDate)
+                var held = tally["\(day)/\(sample.value)"] ?? (day, sample.value, 0, 0)
+                held.count += 1
+                held.seconds += sample.endDate.timeIntervalSince(sample.startDate)
+                tally["\(day)/\(sample.value)"] = held
+            }
+            rows += tally.values.sorted { ($0.day, $0.value) < ($1.day, $1.value) }
+                .map { .init(type: name, day: $0.day, value: $0.value, count: $0.count, seconds: $0.seconds.rounded()) }
+        }
+        return rows
+    }
+
+    /// Electrocardiograms (classification, average heart rate, symptoms), states of mind (kind, valence) and
+    /// scored assessments (score, risk), across all time, as the numbers HealthKit holds. No waveforms, labels or answers.
+    private func records() async throws -> [AppleHealthDocument.Record] {
+        func recent<S: HKSample>(_ predicate: HKSamplePredicate<S>) -> HKSampleQueryDescriptor<S> {
+            HKSampleQueryDescriptor(predicates: [predicate], sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)], limit: HealthTypes.sparseLimit)
+        }
+        func record(_ type: String, _ sample: HKSample, _ numbers: [String: Double]) -> AppleHealthDocument.Record {
+            .init(type: type, id: sample.uuid.uuidString, at: AppleHealthDocument.timestamp(sample.startDate), numbers: numbers,
+                  via: sample.sourceRevision.source.name)
+        }
+        var rows: [AppleHealthDocument.Record] = []
+        let beats = HKUnit.count().unitDivided(by: .minute())
+        let ecgs = try await recent(HKSamplePredicate<HKSample>.sample(type: HKObjectType.electrocardiogramType())).result(for: store)
+        for case let ecg as HKElectrocardiogram in ecgs {
+            var numbers = ["classification": Double(ecg.classification.rawValue), "symptomsStatus": Double(ecg.symptomsStatus.rawValue)]
+            if let rate = ecg.averageHeartRate?.doubleValue(for: beats) { numbers["averageHeartRate"] = rate }
+            rows.append(record("Electrocardiogram", ecg, numbers))
+        }
+        for mind in try await recent(.stateOfMind()).result(for: store) {
+            rows.append(record("StateOfMind", mind, ["kind": Double(mind.kind.rawValue), "valence": mind.valence,
+                                                     "valenceClassification": Double(mind.valenceClassification.rawValue)]))
+        }
+        for assessment in try await recent(.gad7Assessment()).result(for: store) {
+            rows.append(record("GAD7Assessment", assessment, ["score": Double(assessment.score), "risk": Double(assessment.risk.rawValue)]))
+        }
+        for assessment in try await recent(.phq9Assessment()).result(for: store) {
+            rows.append(record("PHQ9Assessment", assessment, ["score": Double(assessment.score), "risk": Double(assessment.risk.rawValue)]))
+        }
+        return rows.reversed()
     }
 
     private func workouts(_ window: HealthWindow) async throws -> [AppleHealthDocument.Workout] {

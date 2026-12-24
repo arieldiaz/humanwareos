@@ -16,6 +16,9 @@ import apple_health  # noqa: E402
 import health  # noqa: E402
 
 ZONE = ZoneInfo("America/New_York")
+SWIFT_TYPES = Path(__file__).resolve().parents[2] / "surfaces/shared/HumanwareKit/Sources/HumanwareKit/HealthTypes.swift"
+# A document exactly as the app build before the generic rows sent it (the fixture of main at 122a29e): none of the later fields.
+OLDER_DOCUMENT = '{"bloodPressure":[{"at":"2026-12-21T13:00:00Z","diastolic":79,"id":"B-1","systolic":121,"via":"OMRON connect"}],"bodyFat":[{"at":"2026-12-21T12:05:00Z","fraction":0.187,"id":"F-1","via":"Withings"}],"days":[{"activeKcal":512.5,"day":"2026-12-21","restingKcal":1710.25,"steps":8120},{"day":"2026-12-22","steps":900}],"fromDay":"2026-12-09","generatedAt":"2026-12-22T14:20:00Z","schema":"humanware.apple-health/1","sleep":[{"end":"2026-12-21T06:00:00Z","stage":"core","start":"2026-12-21T04:00:00Z","via":"Oura"},{"end":"2026-12-21T06:30:00Z","stage":"inBed","start":"2026-12-21T06:00:00Z","via":"Oura"}],"timeZone":"America/New_York","toDay":"2026-12-22","weights":[{"at":"2026-12-21T12:05:00Z","id":"W-1","kg":80.5,"via":"Withings"}],"workouts":[{"activeKcal":310,"activity":"running","at":"2026-12-21T22:00:00Z","durationSeconds":1800,"id":"K-1","via":"Apple Watch"}]}'
 NOW = datetime(2026, 3, 5, 9, 0, tzinfo=ZONE)
 
 
@@ -191,7 +194,7 @@ class AppSent(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             result = apple_health.run(Path(__file__).resolve().parent / "apple-health.fixture.json", root, ZONE, datetime(2026, 12, 22, 10, 0, tzinfo=ZONE))
-            self.assertEqual((result["read"], result["created"], result["skipped"]), (7, 7, 0))
+            self.assertEqual((result["read"], result["created"], result["skipped"]), (15, 15, 0))
             by_domain = {e["domain"]: e for e in health.standing(root)[0]}
             activity = [e for e in health.standing(root)[0] if e["domain"] == "activity"]
             self.assertEqual([(e["day"], e["payload"]["steps"]) for e in activity], [("2026-12-21", 8120), ("2026-12-22", 900)])
@@ -201,6 +204,117 @@ class AppSent(unittest.TestCase):
             self.assertEqual((by_domain["sleep"]["day"], by_domain["sleep"]["payload"]["totalSleepSeconds"], by_domain["sleep"]["payload"]["timeInBedSeconds"]), ("2026-12-21", 7200, 9000))
             self.assertEqual((by_domain["workout"]["payload"]["activity"], by_domain["blood_pressure"]["payload"]["systolic"], by_domain["weight"]["payload"]["via"]),
                              ("running", 121.0, "Withings"))
+
+
+def metric_row(name="HeartRate", day="2026-03-04", unit="count/min", **numbers):
+    return {"type": name, "day": day, "unit": unit, **(numbers or {"min": 48, "avg": 71.5, "max": 162, "last": 66})}
+
+
+class EveryOtherMeasurement(unittest.TestCase):
+    """The rows for every quantity and category type, the sparse samples and the records: written as `metric` entries."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.addCleanup(self.directory.cleanup)
+
+    def run_import(self, doc, now=NOW):
+        path = self.root / "incoming.health"
+        path.write_text(json.dumps(doc))
+        return apple_health.run(path, self.root, ZONE, now)
+
+    def entries(self, **filters):
+        rows, _ = health.standing(self.root, include_private=True)
+        return [e for e in rows if all(e[k] == v for k, v in filters.items())]
+
+    FULL = dict(
+        metrics=[metric_row(), metric_row("StepCount", unit="count", sum=8120), metric_row("OxygenSaturation", unit="%", min=0.94, avg=0.965, max=0.99, last=0.97)],
+        samples=[{"type": "LeanBodyMass", "id": "L-1", "at": "2026-03-04T12:05:00Z", "unit": "kg", "value": 62.1, "via": "Withings"},
+                 {"type": "BloodAlcoholContent", "id": "A-1", "at": "2026-03-04T23:05:00Z", "unit": "%", "value": 0.0004, "via": "Breathalyzer"}],
+        categories=[{"type": "AppleStandHour", "day": "2026-03-04", "value": 0, "count": 11, "seconds": 39600.0}],
+        records=[{"type": "Electrocardiogram", "id": "E-1", "at": "2026-03-04T09:30:00Z", "numbers": {"classification": 1, "averageHeartRate": 68}, "via": "Apple Watch"}])
+
+    def test_a_quantity_day_is_one_metric_entry_by_type_and_day_with_what_healthkit_gave(self):
+        self.run_import(document(metrics=self.FULL["metrics"]))
+        by_id = {e["externalId"]: e for e in self.entries(domain="metric")}
+        heart = by_id["daily:HeartRate:2026-03-04"]
+        self.assertEqual((heart["type"], heart["day"], heart["occurredAt"], heart["source"], heart["privacy"]),
+                         ("daily", "2026-03-04", "2026-03-04T00:00:00-05:00", "apple_health", "normal"))
+        self.assertEqual(heart["payload"], {"metric": "HeartRate", "unit": "count/min", "min": 48.0, "avg": 71.5, "max": 162.0, "last": 66.0, "via": "Apple Health"})
+        self.assertEqual(by_id["daily:StepCount:2026-03-04"]["payload"], {"metric": "StepCount", "unit": "count", "sum": 8120.0, "via": "Apple Health"})
+        self.assertEqual(by_id["daily:OxygenSaturation:2026-03-04"]["payload"]["avg"], 96.5, "HealthKit's fraction is percent in the log, as body fat is")
+
+    def test_a_sparse_reading_keeps_its_writer_and_uuid_and_a_category_day_keeps_its_value(self):
+        self.run_import(document(**self.FULL))
+        by_id = {e["externalId"]: e for e in self.entries(domain="metric")}
+        lean = by_id["sample:LeanBodyMass:L-1"]
+        self.assertEqual((lean["type"], lean["day"], lean["occurredAt"], lean["payload"]),
+                         ("sample", "2026-03-04", "2026-03-04T07:05:00-05:00", {"metric": "LeanBodyMass", "unit": "kg", "value": 62.1, "via": "Withings"}))
+        self.assertEqual(by_id["sample:BloodAlcoholContent:A-1"]["payload"]["value"], 0.04)
+        self.assertEqual(by_id["category:AppleStandHour:2026-03-04:0"]["payload"], {"metric": "AppleStandHour", "value": 0, "count": 11, "seconds": 39600.0, "via": "Apple Health"})
+        self.assertEqual(by_id["record:Electrocardiogram:E-1"]["payload"], {"metric": "Electrocardiogram", "classification": 1.0, "averageHeartRate": 68.0, "via": "Apple Watch"})
+
+    def test_sending_it_all_again_changes_nothing_and_a_restated_day_is_revised_not_added(self):
+        doc = document(**self.FULL, weights=[{"id": "W-1", "at": "2026-03-04T12:05:00Z", "kg": 80.5, "via": "Withings"}])
+        first = self.run_import(doc)
+        self.assertEqual((first["read"], first["created"], first["skipped"]), (8, 8, 0))
+        again = self.run_import(doc, now=NOW.replace(hour=10))
+        self.assertEqual((again["created"], again["revised"], again["unchanged"]), (0, 0, 8))
+        doc["metrics"][1]["sum"] = 9400
+        changed = self.run_import(doc)
+        self.assertEqual((changed["created"], changed["revised"], changed["unchanged"]), (0, 1, 7))
+        self.assertEqual(self.entries(externalId="daily:StepCount:2026-03-04")[0]["payload"]["sum"], 9400.0)
+        self.assertEqual(len(self.entries()), 8)
+
+    def test_reproductive_and_mental_health_types_are_private_and_stay_out_of_every_view_unless_asked(self):
+        self.run_import(document(
+            categories=[{"type": "MenstrualFlow", "day": "2026-03-04", "value": 2, "count": 1, "seconds": 86400}, {"type": "AppleStandHour", "day": "2026-03-04", "value": 0, "count": 11, "seconds": 39600}],
+            samples=[{"type": "BasalBodyTemperature", "id": "T-1", "at": "2026-03-04T11:00:00Z", "unit": "degC", "value": 36.5, "via": "Oura"}],
+            records=[{"type": "StateOfMind", "id": "S-1", "at": "2026-03-04T15:00:00Z", "numbers": {"valence": 0.4, "kind": 1}, "via": "Health"}]))
+        private = sorted(e["payload"]["metric"] for e in self.entries(privacy="private"))
+        self.assertEqual(private, ["BasalBodyTemperature", "MenstrualFlow", "StateOfMind"])
+        visible, _ = health.standing(self.root)
+        self.assertEqual([e["payload"]["metric"] for e in visible], ["AppleStandHour"])
+        self.assertEqual(health.day_summary(visible, "2026-03-04")["domains"], {"metric": 1})
+        health.rebuild(self.root)
+        index = health.sql(self.root, "SELECT payload FROM events")["rows"]
+        self.assertEqual(len(index), 1, "the index never holds a private entry")
+        self.assertNotIn("MenstrualFlow", json.dumps(index))
+        self.assertEqual(len(health.standing(self.root, include_private=True)[0]), 4)
+        again = self.run_import(document(categories=[{"type": "MenstrualFlow", "day": "2026-03-04", "value": 2, "count": 1, "seconds": 86400}]))
+        self.assertEqual((again["created"], again["unchanged"]), (0, 1), "private entries are keyed and idempotent like the others")
+
+    def test_every_private_name_is_a_type_the_app_reads(self):
+        source = SWIFT_TYPES.read_text()
+        for name in sorted(apple_health.PRIVATE):
+            self.assertIn(f'"{name}"', source, f"{name} is private here but the app does not read it")
+
+    def test_rows_the_log_cannot_use_are_skipped_and_counted(self):
+        result = self.run_import(document(
+            metrics=[metric_row(min=float("nan")), metric_row("Bad Name"), {"type": "HeartRate", "day": "2026-03-04", "unit": "count/min"},
+                     metric_row(day="March 4"), metric_row("HeartRate", "2026-03-05", min=50, last=60)],
+            samples=[{"type": "LeanBodyMass", "id": "bad id", "at": "2026-03-04T12:05:00Z", "unit": "kg", "value": 62, "via": "Withings"}],
+            categories=[{"type": "AppleStandHour", "day": "2026-03-04", "value": 0.5, "count": 1, "seconds": 1},
+                        {"type": "AppleStandHour", "day": "2026-03-04", "value": 0, "count": -1, "seconds": 1}],
+            records=[{"type": "Electrocardiogram", "id": "E-9", "at": "2026-03-04T09:30:00Z", "numbers": {"via": 1}, "via": "Apple Watch"},
+                     {"type": "Electrocardiogram", "id": "E-8", "at": "2026-03-04T09:30:00Z", "numbers": {}, "via": "Apple Watch"}]))
+        self.assertEqual((result["read"], result["created"], result["skipped"]), (1, 1, 9))
+        self.assertEqual([e["externalId"] for e in self.entries(domain="metric")], ["daily:HeartRate:2026-03-05"])
+
+    def test_a_document_from_the_older_app_still_imports_to_the_same_seven_entries(self):
+        old = json.loads(OLDER_DOCUMENT)
+        for field in ("metrics", "samples", "categories", "records"):
+            self.assertNotIn(field, old)
+        result = self.run_import(old, now=datetime(2026, 12, 22, 10, 0, tzinfo=ZONE))
+        self.assertEqual((result["read"], result["created"], result["skipped"]), (7, 7, 0))
+        self.assertEqual(sorted(e["externalId"] for e in self.entries()),
+                         ["activity:2026-12-21", "activity:2026-12-22", "body_fat:F-1", "bp:B-1", "sleep:2026-12-21", "weight:W-1", "workout:K-1"])
+        self.assertEqual(self.entries(domain="metric"), [])
+
+    def test_what_a_weigh_in_from_any_time_arrives_as(self):
+        self.run_import(document(fromDay="2026-02-20", weights=[{"id": "W-OLD", "at": "2019-05-01T12:05:00Z", "kg": 91.2, "via": "Withings"}]))
+        old, = self.entries(domain="weight")
+        self.assertEqual((old["day"], old["payload"]["weightKg"]), ("2019-05-01", 91.2))
 
 
 class Command(unittest.TestCase):
