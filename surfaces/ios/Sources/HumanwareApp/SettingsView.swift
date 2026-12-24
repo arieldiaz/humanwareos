@@ -112,6 +112,14 @@ struct SettingsView: View {
         }
         if health.isAvailable, health.state.askedAt != nil {
             Button("Sync now") { Task { await health.syncNow() } }.disabled(health.working)
+            // Everything Apple Health holds, once: the last two weeks are what the app sends on its own.
+            Button(health.state.historyDoneAt != nil ? "Send all history again" : health.state.historyThrough != nil ? "Continue sending history" : "Send all history") {
+                Task { await health.sendHistory() }
+            }.disabled(health.working)
+            if let through = health.state.historyThrough {
+                Text("\(health.state.historyDoneAt != nil ? "All of it sent" : "Sent") through \(through.formatted(date: .abbreviated, time: .omitted)).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 

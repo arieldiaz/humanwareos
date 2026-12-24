@@ -59,16 +59,38 @@ final class HealthKitReader: HealthReading, @unchecked Sendable {
         return (try? await store.statusForAuthorizationRequest(toShare: [], read: Self.readTypes)) == .shouldRequest
     }
 
-    func read(window: HealthWindow) async throws -> AppleHealthDocument {
-        guard isAvailable else { throw HealthSyncError.unavailable }
+    /// One row for each local day of the window that has active energy, resting energy or steps.
+    private func days(_ window: HealthWindow) async throws -> [AppleHealthDocument.Day] {
         let active = try await dailySums(.activeEnergyBurned, unit: .kilocalorie(), window: window)
         let resting = try await dailySums(.basalEnergyBurned, unit: .kilocalorie(), window: window)
         let steps = try await dailySums(.stepCount, unit: .count(), window: window)
-        let days = Set(active.keys).union(resting.keys).union(steps.keys).sorted().map {
+        return Set(active.keys).union(resting.keys).union(steps.keys).sorted().map {
             AppleHealthDocument.Day(day: $0, activeKcal: active[$0], restingKcal: resting[$0], steps: steps[$0])
         }
+    }
+
+    /// The daily rows of any run of days, for the one-time send of the whole history: what `read` sends for its two weeks, and only that.
+    func readHistory(window: HealthWindow) async throws -> AppleHealthDocument {
+        guard isAvailable else { throw HealthSyncError.unavailable }
+        return window.document(days: try await days(window), metrics: try await metrics(window), categories: try await categories(window))
+    }
+
+    /// The oldest sample of any type read as daily rows, which is where the history begins.
+    func earliestSampleDate() async throws -> Date? {
+        guard isAvailable else { throw HealthSyncError.unavailable }
+        var earliest: Date?
+        let types: [HKSampleType] = HealthTypes.dailyQuantities.compactMap { Self.quantityType($0.name) } + HealthTypes.categories.compactMap(Self.categoryType)
+        for type in types {
+            let query = HKSampleQueryDescriptor(predicates: [.sample(type: type)], sortDescriptors: [SortDescriptor(\.startDate)], limit: 1)
+            if let first = try await query.result(for: store).first?.startDate, first < (earliest ?? .distantFuture) { earliest = first }
+        }
+        return earliest
+    }
+
+    func read(window: HealthWindow) async throws -> AppleHealthDocument {
+        guard isAvailable else { throw HealthSyncError.unavailable }
         return window.document(
-            days: days,
+            days: try await days(window),
             weights: try await weights(),
             bodyFat: try await bodyFat(),
             bloodPressure: try await bloodPressure(),

@@ -172,6 +172,11 @@ private final class FakeReader: HealthReading, @unchecked Sendable {
     var failure: (any Error)?
     /// What HealthKit's `getRequestStatusForAuthorization` would say: true until the sheet has been shown.
     var needsAccess = false
+    /// The oldest day with a sample, and the windows `readHistory` was asked for.
+    var earliest: Date?
+    private var windows: [HealthWindow] = []
+    var historyWindows: [HealthWindow] { lock.withLock { windows } }
+    var historyFailsOnCall: Int?
 
     init(_ document: AppleHealthDocument) { self.document = document }
     var isAvailable: Bool { true }
@@ -179,6 +184,20 @@ private final class FakeReader: HealthReading, @unchecked Sendable {
     var readCount: Int { lock.withLock { reads } }
     func requestAccess() async throws { lock.withLock { asked += 1; needsAccess = false } }
     func needsAccessRequest() async -> Bool { lock.withLock { needsAccess } }
+    func earliestSampleDate() async throws -> Date? { earliest }
+    /// A step count and a heart rate for each day of the window, so what is queued can be told by day.
+    func readHistory(window: HealthWindow) async throws -> AppleHealthDocument {
+        let call = lock.withLock { () -> Int in windows.append(window); return windows.count }
+        if call == historyFailsOnCall { throw ReadFailed() }
+        var days: [String] = []
+        var date = window.start
+        while date <= window.now {
+            days.append(window.day(date))
+            date = window.calendar.date(byAdding: .day, value: 1, to: date)!
+        }
+        return window.document(days: days.map { .init(day: $0, steps: 1000) },
+                               metrics: days.map { .init(type: "HeartRate", day: $0, unit: "count/min", min: 48, avg: 70, max: 150, last: 66) })
+    }
     func read(window: HealthWindow) async throws -> AppleHealthDocument {
         lock.withLock { reads += 1 }
         if let failure { throw failure }
@@ -415,4 +434,102 @@ private final class Clock: @unchecked Sendable {
         }
     }
     #endif
+}
+
+
+@Suite(.serialized) struct HealthHistoryTests {
+    private let longAgo = Date(timeIntervalSince1970: 1_797_949_200 - 155 * 86_400) // 155 days before `morning`
+
+    private func syncer(_ reader: any HealthReading, _ dir: TempDir, _ clock: Clock) -> (HealthSyncer, CaptureQueue) {
+        let queue = makeQueue(dir)
+        return (HealthSyncer(reader: reader, queue: queue, stateFile: dir.url.deletingLastPathComponent().appendingPathComponent("health-sync.json"),
+                             calendar: calendar(), now: { clock.now }), queue)
+    }
+
+    private func documents(_ queue: CaptureQueue) async throws -> [AppleHealthDocument] {
+        try await queue.pending().map { try JSONDecoder().decode(AppleHealthDocument.self, from: Data(contentsOf: try #require(queue.payloadURL($0)))) }
+            .sorted { $0.fromDay < $1.fromDay }
+    }
+
+    @Test func everyDayFromTheFirstSampleToYesterdayIsQueuedOnceInWindowsOfSixtyDaysAndNeverToday() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let reader = FakeReader(sample())
+        reader.earliest = longAgo
+        let (syncer, queue) = syncer(reader, dir, Clock(morning))
+        try await syncer.connect()
+        #expect(try await syncer.syncHistory() == 3)
+        let sent = try await documents(queue)
+        let days = sent.flatMap { $0.days.map(\.day) }
+        #expect(sent.map { $0.days.count } == [60, 60, 35])
+        #expect(days.first == "2026-07-20" && days.last == "2026-12-21", "the 22nd is today: the ordinary read has it")
+        #expect(Set(days).count == days.count, "no day twice")
+        #expect(sent.allSatisfy { $0.schema == "humanware.apple-health/1" && $0.weights.isEmpty && $0.sleep.isEmpty && $0.samples.isEmpty })
+        #expect(sent.map { [$0.fromDay, $0.toDay] } == [["2026-07-20", "2026-09-17"], ["2026-09-18", "2026-11-16"], ["2026-11-17", "2026-12-21"]])
+        let state = await syncer.state
+        #expect(state.historyDoneAt == morning && state.historyThrough != nil)
+    }
+
+    @Test func aRunThatWasCutOffContinuesAfterTheLastDayQueuedAndNothingIsSentTwice() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let reader = FakeReader(sample())
+        reader.earliest = longAgo
+        reader.historyFailsOnCall = 2
+        let (syncer, queue) = syncer(reader, dir, Clock(morning))
+        try await syncer.connect()
+        await #expect(throws: ReadFailed.self) { try await syncer.syncHistory() }
+        #expect(try await queue.pending().count == 1)
+        #expect(await syncer.state.historyDoneAt == nil)
+        #expect(try await syncer.syncHistory() == 2, "the rest, from the day after the one that was queued")
+        let days = try await documents(queue).flatMap { $0.days.map(\.day) }
+        #expect(days.count == 155 && Set(days).count == 155)
+        #expect(reader.historyWindows.map(\.fromDay) == ["2026-07-20", "2026-09-18", "2026-09-18", "2026-11-17"], "the failed window is read again, none before it")
+    }
+
+    @Test func aFinishedHistoryIsNotSentAgainUnlessAskedToStartOver() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let reader = FakeReader(sample())
+        reader.earliest = longAgo
+        let (syncer, queue) = syncer(reader, dir, Clock(morning))
+        try await syncer.connect()
+        #expect(try await syncer.syncHistory() == 3)
+        #expect(try await syncer.syncHistory() == 0, "tapped twice: nothing more")
+        #expect(try await queue.pending().count == 3)
+        #expect(try await syncer.syncHistory(restart: true) == 3, "the owner asked again; the importer changes nothing for a day it has")
+        #expect(try await queue.pending().count == 6)
+    }
+
+    @Test func aPhoneWithNothingInAppleHealthIsDoneAtOnceAndQueuesNothing() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let (syncer, queue) = syncer(FakeReader(sample()), dir, Clock(morning))
+        try await syncer.connect()
+        #expect(try await syncer.syncHistory() == 0)
+        #expect(try await queue.pending().isEmpty)
+        #expect(await syncer.state.historyDoneAt == morning)
+    }
+
+    @Test func itNeverStartsBeforeThePermissionWasAsked() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let (syncer, _) = syncer(FakeReader(sample()), dir, Clock(morning))
+        await #expect(throws: HealthSyncError.notAsked) { try await syncer.syncHistory() }
+    }
+
+    @Test func aDocumentLargerThanTheLimitIsCutAtADayAndEveryDayIsInExactlyOnePart() throws {
+        let window = HealthWindow(now: morning, calendar: calendar(), days: 14)
+        var days: [AppleHealthDocument.Day] = [], metrics: [AppleHealthDocument.MetricDay] = []
+        for offset in 0..<14 {
+            let day = window.day(calendar().date(byAdding: .day, value: offset, to: window.start)!)
+            days.append(.init(day: day, steps: 1000))
+            for type in ["HeartRate", "StepCount", "OxygenSaturation"] { metrics.append(.init(type: type, day: day, unit: "count", sum: 1)) }
+        }
+        let whole = window.document(days: days, metrics: metrics)
+        #expect(try whole.split(maxBytes: 1_000_000) == [whole])
+        let limit = try whole.encoded().count / 3
+        let parts = try whole.split(maxBytes: limit)
+        #expect(parts.count >= 3)
+        #expect(try parts.allSatisfy { try $0.encoded().count <= limit })
+        #expect(parts.flatMap { $0.days.map(\.day) } == days.map(\.day), "in order, none twice, none lost")
+        #expect(parts.flatMap(\.metrics).count == metrics.count)
+        #expect(parts.allSatisfy { Set($0.metrics.map(\.day)).isSubset(of: Set($0.days.map(\.day))) && $0.fromDay == $0.days.first?.day && $0.toDay == $0.days.last?.day })
+        #expect(try window.document(days: [days[0]]).split(maxBytes: 10).count == 1, "one day cannot be cut further")
+    }
 }

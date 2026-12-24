@@ -201,6 +201,27 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
         }
     }
 
+    /// The document cut at a day so that each part fits `maxBytes`: the days (those of `days`, `metrics` and `categories`)
+    /// are halved until every part fits, or is one day. Only a document made by `HealthReading.readHistory` has days alone,
+    /// so only those are split; the other fields stay with the first part.
+    public func split(maxBytes: Int) throws -> [AppleHealthDocument] {
+        if try encoded().count <= maxBytes { return [self] }
+        let all = Set(days.map(\.day) + metrics.map(\.day) + categories.map(\.day)).sorted()
+        guard all.count > 1 else { return [self] }
+        let middle = all.count / 2
+        func part(_ keep: ArraySlice<String>) -> AppleHealthDocument {
+            let wanted = Set(keep)
+            var copy = self
+            copy.fromDay = keep.first ?? fromDay
+            copy.toDay = keep.last ?? toDay
+            copy.days = days.filter { wanted.contains($0.day) }
+            copy.metrics = metrics.filter { wanted.contains($0.day) }
+            copy.categories = categories.filter { wanted.contains($0.day) }
+            return copy
+        }
+        return try part(all[..<middle]).split(maxBytes: maxBytes) + part(all[middle...]).split(maxBytes: maxBytes)
+    }
+
     /// How many rows it holds: days with data, readings, sleep intervals, workouts and every other row.
     public var sampleCount: Int {
         days.count + weights.count + bodyFat.count + bloodPressure.count + sleep.count + workouts.count
@@ -283,9 +304,15 @@ public struct HealthSyncState: Codable, Sendable, Equatable {
     /// What the last sent document held, for the Settings row: how many kinds of measurement, and how many weigh-ins.
     public var lastMetricCount: Int?
     public var lastWeightCount: Int?
+    /// The one-time send of every day Apple Health holds: the first day it covers, the last day queued so far (the cursor
+    /// that makes it resumable), and when it finished. Each day is the instant it began, in the phone's calendar.
+    public var historyFrom: Date?
+    public var historyThrough: Date?
+    public var historyDoneAt: Date?
 
     public init(askedAt: Date? = nil, lastSentAt: Date? = nil, lastSampleCount: Int? = nil, lastReadAt: Date? = nil, lastError: String? = nil,
-                lastMetricCount: Int? = nil, lastWeightCount: Int? = nil) {
+                lastMetricCount: Int? = nil, lastWeightCount: Int? = nil,
+                historyFrom: Date? = nil, historyThrough: Date? = nil, historyDoneAt: Date? = nil) {
         self.askedAt = askedAt
         self.lastSentAt = lastSentAt
         self.lastSampleCount = lastSampleCount
@@ -293,6 +320,9 @@ public struct HealthSyncState: Codable, Sendable, Equatable {
         self.lastError = lastError
         self.lastMetricCount = lastMetricCount
         self.lastWeightCount = lastWeightCount
+        self.historyFrom = historyFrom
+        self.historyThrough = historyThrough
+        self.historyDoneAt = historyDoneAt
     }
 
     public enum Phase: Sendable, Equatable {
@@ -355,6 +385,10 @@ public protocol HealthReading: Sendable {
     /// Whether HealthKit would show its permission sheet now: true when a type has never been asked about, as after an update that reads more.
     func needsAccessRequest() async -> Bool
     func read(window: HealthWindow) async throws -> AppleHealthDocument
+    /// The oldest day any daily-row type has a sample on, or nil when Apple Health holds none.
+    func earliestSampleDate() async throws -> Date?
+    /// Only what a day holds (`days`, `metrics`, `categories`) for the days of the window, which may be any length and any time ago.
+    func readHistory(window: HealthWindow) async throws -> AppleHealthDocument
 }
 
 /// The reader where Apple Health does not exist.
@@ -364,6 +398,8 @@ public struct UnavailableHealthReader: HealthReading {
     public func requestAccess() async throws { throw HealthSyncError.unavailable }
     public func needsAccessRequest() async -> Bool { false }
     public func read(window: HealthWindow) async throws -> AppleHealthDocument { throw HealthSyncError.unavailable }
+    public func earliestSampleDate() async throws -> Date? { throw HealthSyncError.unavailable }
+    public func readHistory(window: HealthWindow) async throws -> AppleHealthDocument { throw HealthSyncError.unavailable }
 }
 
 /// Reads Apple Health and queues what it found as one capture (context `health`), at most one run at a time.
@@ -448,6 +484,67 @@ public actor HealthSyncer {
             return count
         } catch {
             current.lastReadAt = started
+            current.lastError = String(describing: error).prefix(200).description
+            try? current.save(to: stateFile)
+            throw error
+        }
+    }
+
+    // MARK: - History
+
+    /// Days in one history read, and the size each history document stays under: half of what capture intake takes.
+    public static let historyChunkDays = 60
+    public static let historyMaxBytes = 2_000_000
+
+    /// Sends every day Apple Health holds as daily rows (`days`, `metrics`, `categories`), oldest first, in documents of at most
+    /// `historyMaxBytes` through the same durable queue, and stops before today (the ordinary read has the last two weeks).
+    /// It is resumable: the state keeps the last day queued, so a run that was cut off continues after it, and a day sent
+    /// again changes nothing in the log. With `restart` it begins again from the first day, which is the only way to send
+    /// a finished history a second time. Returns the number of documents queued by this call.
+    @discardableResult
+    public func syncHistory(restart: Bool = false, progress: @Sendable (HealthSyncState) -> Void = { _ in }) async throws -> Int {
+        guard current.askedAt != nil else { throw HealthSyncError.notAsked }
+        guard !running else { return 0 }
+        running = true
+        defer { running = false }
+        if restart { current.historyFrom = nil; current.historyThrough = nil; current.historyDoneAt = nil }
+        guard current.historyDoneAt == nil else { return 0 }
+        let started = now()
+        let today = calendar.startOfDay(for: started)
+        func day(_ offset: Int, from date: Date) -> Date { calendar.date(byAdding: .day, value: offset, to: date) ?? date }
+        do {
+            if current.historyFrom == nil {
+                guard let earliest = try await reader.earliestSampleDate() else {
+                    current.historyDoneAt = started
+                    try current.save(to: stateFile)
+                    progress(current)
+                    return 0
+                }
+                current.historyFrom = calendar.startOfDay(for: earliest)
+            }
+            var queued = 0
+            var next = current.historyThrough.map { day(1, from: $0) } ?? current.historyFrom ?? today
+            while next < today {
+                try Task.checkCancellation()
+                let last = min(day(Self.historyChunkDays - 1, from: next), day(-1, from: today))
+                let window = HealthWindow(now: day(1, from: last).addingTimeInterval(-1), calendar: calendar,
+                                          days: (calendar.dateComponents([.day], from: next, to: last).day ?? 0) + 1)
+                for part in try await reader.readHistory(window: window).split(maxBytes: Self.historyMaxBytes) where part.sampleCount > 0 {
+                    try await queue.enqueue(CaptureDraft(.file(try part.encoded(), fileName: AppleHealthDocument.fileName),
+                                                         context: AppleHealthDocument.context, capturedAt: started))
+                    queued += 1
+                }
+                current.historyThrough = last
+                try current.save(to: stateFile)
+                progress(current)
+                next = day(1, from: last)
+            }
+            current.historyDoneAt = started
+            current.lastError = nil
+            try current.save(to: stateFile)
+            progress(current)
+            return queued
+        } catch {
             current.lastError = String(describing: error).prefix(200).description
             try? current.save(to: stateFile)
             throw error

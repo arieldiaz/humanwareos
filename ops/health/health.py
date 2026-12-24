@@ -260,7 +260,11 @@ def append_line(path: Path, event: dict) -> None:
     """One event as one durable line at the end of an append-only file, mode 0600."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     # A line a crash cut short has no newline; the next event must not be joined onto it.
-    torn = path.exists() and path.stat().st_size > 0 and path.read_bytes()[-1:] != b"\n"
+    torn = False
+    if path.exists() and path.stat().st_size > 0:
+        with path.open("rb") as existing:  # the last byte only: the file can be hundreds of megabytes
+            existing.seek(-1, os.SEEK_END)
+            torn = existing.read(1) != b"\n"
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as handle:
         handle.write(("\n" if torn else "") + json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
         handle.flush()
