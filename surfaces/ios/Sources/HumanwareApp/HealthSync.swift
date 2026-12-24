@@ -60,6 +60,28 @@ public final class HealthSync {
         await sync(now: true)
     }
 
+    /// The history row: sends every day Apple Health holds, from where an earlier try stopped, or from the start when it was
+    /// finished and the owner asks again. The row shows how far it has got while it runs.
+    public func sendHistory() async {
+        await refresh()
+        guard state.askedAt != nil, !working else { return }
+        working = true
+        defer { working = false }
+        do {
+            let queued = try await syncer.syncHistory(restart: state.historyDoneAt != nil) { [weak self] state in
+                Task { @MainActor in self?.state = state }
+            }
+            problem = nil
+            if queued > 0 {
+                await center.refresh()
+                center.send()
+            }
+        } catch {
+            problem = Self.sentence(error)
+        }
+        await refresh()
+    }
+
     private func sync(now: Bool) async {
         guard !working || now else { return }
         await refresh()
