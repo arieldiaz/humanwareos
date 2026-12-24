@@ -18,6 +18,8 @@ Generate or edit images straight into the staged directory with `image_generator
 
 The image tool does not promise transparency. `remove_background.swift <INPUT> <OUTPUT.png>` cuts the foreground out with macOS Vision as an sRGB RGBA PNG at full size; write the cutout beside `index.html` as a derived asset and keep its source in `originals/`.
 
+`create` refuses a page, stylesheet, or SVG that links or imports a font host or declares `@font-face`, naming the file and line; artifacts use the device's own fonts. Older revisions are immutable and unchecked.
+
 Never write the revision store, registry, or projection by hand. Verify the store and projection with `artifact_manager.py verify`, and rebuild the projection with `rebuild`.
 
 `migrate --sessions <FILE>` converts a pre-schema-3 registry: it groups revisions strictly by creating session (`{"<project>/<revision>": "<session>"|null}`), numbers artifacts and versions by date, keeps old addresses as redirects, and prints the plan with the current registry checksum. It writes only with `--write`; rehearse against a copied store first.
