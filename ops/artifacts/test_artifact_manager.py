@@ -114,6 +114,23 @@ class ArtifactManagerTests(unittest.TestCase):
         self.assertIn("invalid or duplicate artifact number: learning/1", errors)
         self.assertIn("versions are not numbered 1..N: learning/1", errors)
 
+    def test_a_new_artifact_may_not_download_a_font(self) -> None:
+        self.promote("s", body="<p>clean</p>")
+        for name, text, expected in (
+            ("index.html", document(body='<link href="https://fonts.googleapis.com/css2?family=Inter" rel="stylesheet">'), r"index.html:1: downloads a font"),
+            ("site.css", '/* a */\n@import url("https://fonts.bunny.net/css?family=x");', r"site.css:2: downloads a font"),
+            ("site.css", "@font-face { font-family: X; src: local(X) }", r"site.css:1: downloads a font"),
+        ):
+            source = Path(self.temporary.name) / f"bad-{expected[:6]}-{name}"
+            source.mkdir(exist_ok=True)
+            (source / "index.html").write_text(document(body="<p>x</p>"))
+            (source / name).write_text(text)
+            with self.assertRaisesRegex(ValueError, expected):
+                am.create(Namespace(root=self.root, review_root=self.review, source=str(source), project="learning",
+                                    project_name="Learning", session="other", title="T", date="22 Aug 2026"))
+        self.assertEqual(len(am.load_registry(self.root)["projects"][0]["artifacts"]), 1)
+        self.assertEqual(am.validate_fonts(self.source), [])
+
     def test_originals_travel_into_the_revision_only_with_matching_provenance(self) -> None:
         originals = self.source / "originals"
         originals.mkdir()

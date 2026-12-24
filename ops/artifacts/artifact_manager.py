@@ -43,6 +43,8 @@ LEGACY_LABEL = re.compile(r"\s*(?:·\s*(?:[A-Z]?\d+(?:\.\d+)?|[A-Z]\d*)|\((?:[rv
 DATE_FORMATS = ("%Y-%m-%d", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "%b %d %Y")
 ARTIFACT_ADDRESS = re.compile(r"(?:.*/artifacts/)?([a-z0-9-]+)/(\d+)(?:/versions/(\d+))?/?")
 ORIGINALS, PROVENANCE = "originals", "provenance.json"
+FONT_HOSTS = re.compile(r"fonts\.googleapis\.com|fonts\.gstatic\.com|typekit\.net|fonts\.bunny\.net", re.I)
+FONT_FACE = re.compile(r"@font-face", re.I)
 
 
 # Registry: projects own artifacts numbered 1..N and the next number to assign; artifacts own versions numbered 1..N.
@@ -230,6 +232,18 @@ def validate_document(path: Path, projects: list[str]) -> list[str]:
             errors.append(f"artifact-project is {match.group(1)!r}, expected one of {projects!r}")
     if SHELL_SCRIPT_REFERENCE not in document:
         errors.append("missing artifact-shell.js")
+    return errors
+
+
+def validate_fonts(source: Path) -> list[str]:
+    """A new artifact uses the device's own fonts: no font host in a page or stylesheet, and no @font-face."""
+    errors = []
+    for path in sorted(source.rglob("*")):
+        if path.suffix.lower() not in (".html", ".htm", ".css", ".svg") or not path.is_file() or ORIGINALS in path.relative_to(source).parts:
+            continue
+        for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+            if FONT_HOSTS.search(line) or FONT_FACE.search(line):
+                errors.append(f"{path.relative_to(source).as_posix()}:{number}: downloads a font ({line.strip()[:80]}); use the device's own fonts")
     return errors
 
 
@@ -508,7 +522,7 @@ def create(args: argparse.Namespace) -> None:
                                               frozenset(entry.name for entry in on_disk.iterdir()) if on_disk.is_dir() else frozenset())
     source = Path(args.source).resolve()
     errors = (validate_document(source / "index.html", [project["id"], *project.get("aliases", [])])
-              if (source / "index.html").is_file() else ["missing index.html"]) + validate_media(source)
+              if (source / "index.html").is_file() else ["missing index.html"]) + validate_fonts(source) + validate_media(source)
     if errors:
         raise ValueError("artifact contract failed:\n- " + "\n- ".join(errors))
     target = revisions_root(args.root) / project["id"] / current(artifact)["revision"]
