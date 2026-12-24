@@ -16,6 +16,9 @@ function status(row) {
   }
 }
 
+// Withings is connected on its own page until its data arrives directly rather than through Apple Health.
+const connectLink = (row) => row.id === 'withings' && row.through && [' ', el('a', {href: '/withings/'}, 'Connect Withings')];
+
 const when = (stamp) => (stamp ? `${monthDay(stamp.slice(0, 10))}, ${clock(stamp)}` : '\u2013');
 const sentence = (words) => { const text = words.join(', '); return text ? text[0].toUpperCase() + text.slice(1) : '\u2013'; };
 
@@ -25,7 +28,7 @@ function render(data) {
       el('th', {scope: 'col'}, 'Supplies'), el('th', {scope: 'col'}, 'Latest'))),
     el('tbody', {}, (data.integrations ?? []).map((row) => el('tr', {'data-state': row.state},
       el('th', {scope: 'row'}, row.name),
-      el('td', {}, status(row)),
+      el('td', {}, status(row), connectLink(row)),
       // What it is for, until its data arrives.
       el('td', {}, sentence(row.supplies ?? [])),
       el('td', {}, when(row.lastAt)))))));

@@ -94,12 +94,6 @@ def windows(first: date, last: date):
 
 class Oura(oauth.Provider):
     name = "oura"
-    authorize_url = "https://cloud.ouraring.com/oauth/authorize"
-    scope = "daily workout"
-    pkce = True
-
-    def authorize_params(self, client_id, redirect_uri):
-        return {"scope": self.scope}
 
     def token_request(self, fields):
         return f"{API}/oauth/token", dict(fields)
