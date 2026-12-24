@@ -156,7 +156,7 @@ class Connect:
         refresh = '<meta http-equiv="refresh" content="5">' if running else ""
         script = f"<script>{SCRIPT}</script>" if not connected and not broken else ""
         document = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-                    '<meta name="color-scheme" content="light dark"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer">'
+                    '<meta name="color-scheme" content="light dark"><meta name="robots" content="noindex"><meta name="referrer" content="same-origin">'
                     f'{refresh}<title>Withings · HumanwareOS</title><style>{STYLE}</style></head><body><main>' + "".join(body) + f"</main>{script}</body></html>")
         return status, document.encode()
 
@@ -255,7 +255,8 @@ def make_handler(app: Connect):
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Referrer-Policy", "no-referrer")
+            # Not no-referrer: under it a browser sends "Origin: null" with the page's own form, which the origin check refuses.
+            self.send_header("Referrer-Policy", "same-origin")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy", POLICY)
             if location:

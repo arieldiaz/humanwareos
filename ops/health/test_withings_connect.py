@@ -113,7 +113,8 @@ class Page(unittest.TestCase):
         self.assertIn("default-src 'none'", headers["content-security-policy"])
         self.assertIn(wc.digest(wc.SCRIPT), headers["content-security-policy"])
         self.assertIn(wc.digest(wc.STYLE), headers["content-security-policy"])
-        self.assertEqual(headers["referrer-policy"], "no-referrer")
+        self.assertEqual(headers["referrer-policy"], "same-origin", "no-referrer would make a browser post the form with Origin: null")
+        self.assertIn('<meta name="referrer" content="same-origin">', page)
 
     def test_connect_saves_the_keys_and_sends_the_browser_to_withings_with_a_fresh_state(self):
         location, query = self.connect()
