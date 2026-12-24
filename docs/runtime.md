@@ -4,7 +4,7 @@ Budget: 1,200 words. Over it, consolidate.
 
 ## Gateway continuity
 
-Before designing a runtime change, read the current `docs/runtime.md`. Prefer a switch, then a proven live reload. Keep logic in services or scripts loaded through `current`; OpenClaw patches force a restart. Before merge, report the candidate’s deploy path against the active build using `scripts/openclaw-cutover.sh path`. If restart is required, redesign or explain why neither alternative works and obtain explicit approval before merging.
+Before designing a runtime change, read the current `docs/runtime.md`. Prefer a switch, then a proven live reload. Keep logic in services or scripts loaded through `current`; OpenClaw patches force a restart. Before merge, report the candidate’s deploy path against the active build using `scripts/openclaw-runtime.sh path`. If restart is required, redesign or explain why neither alternative works and obtain explicit approval before merging.
 
 ## Build inputs and output
 

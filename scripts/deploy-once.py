@@ -19,7 +19,7 @@ import subprocess
 import sys
 import uuid
 
-PREFIX = 'com.humanwareos.cutover.'
+PREFIX = 'com.humanwareos.deploy.'
 OPENCLAW = os.environ.get('OPENCLAW_BIN') or shutil.which('openclaw') or '/opt/homebrew/bin/openclaw'
 DEPLOY = Path(__file__).resolve().with_name('openclaw-deploy.sh')
 
@@ -113,7 +113,7 @@ def submit(framework, instance, approval, version=None, label=None):
         raise ValueError('run the launcher from the framework checkout being deployed')
     data = Path(load_manifest(instance)['paths']['dataRoot'])
     label = label or PREFIX + uuid.uuid4().hex
-    directory = data / 'generated/reports/cutover-jobs' / label
+    directory = data / 'generated/reports/deploy-jobs' / label
     directory.mkdir(parents=True, mode=0o700)
     path = directory / 'job.plist'
     with path.open('xb') as stream:
@@ -210,7 +210,7 @@ def launch(args):
                               manifest['paths']['dataRoot']])
     approval = write_approval(manifest, args)
     label = PREFIX + uuid.uuid4().hex
-    report = Path(manifest['paths']['dataRoot']) / 'generated/reports/cutover-jobs' / label
+    report = Path(manifest['paths']['dataRoot']) / 'generated/reports/deploy-jobs' / label
     wake = None
     try:
         wake = schedule_wake(args, approval.stem, report, report_channel(instance, manifest, args.channel),

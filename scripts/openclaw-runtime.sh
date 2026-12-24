@@ -17,10 +17,10 @@ PACKAGE_TARGET=${OPENCLAW_PACKAGE_ROOT:-/opt/homebrew/lib/node_modules/openclaw}
 LAUNCHCTL=${LAUNCHCTL:-/bin/launchctl}
 CURL=${CURL:-/usr/bin/curl}
 
-# Builds and cutover transactions are rebuildable. Keep the newest KEEP of each
+# Builds and deploy transactions are rebuildable. Keep the newest KEEP of each
 # plus whatever `current` points at, so a rollback target always survives.
 # A build the live OpenClaw config still references (its secret provider) also
-# survives: a prepared but unactivated cutover must not strand the gateway.
+# survives: a prepared but unactivated deploy must not strand the gateway.
 prune() {
   [ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage
   local runtime_root=$1 data=$2 keep=${3:-3} current="" name live_config="$HOME/.openclaw/openclaw.json"
@@ -75,18 +75,18 @@ $(/usr/bin/plutil -convert xml1 -o - "$plist")" || return 1
     esac
     rm -rf "$code"
   done < <(find "$runtime_root/gateway-code" -mindepth 1 -maxdepth 1 -type d -mmin +1440 2>/dev/null)
-  if [ -d "$data/operations/cutovers" ]; then
-    ls -1 "$data/operations/cutovers" | grep '^openclaw-' | sort -r | tail -n +"$((keep + 1))" | while IFS= read -r name; do
-      rm -rf "$data/operations/cutovers/$name"
+  if [ -d "$data/operations/deploy-transactions" ]; then
+    ls -1 "$data/operations/deploy-transactions" | grep '^openclaw-' | sort -r | tail -n +"$((keep + 1))" | while IFS= read -r name; do
+      rm -rf "$data/operations/deploy-transactions/$name"
     done
   fi
   # An approval is valid for at most 30 minutes, so an older pending file can never be consumed.
   if [ -d "$data/operations/control/restart-approvals/pending" ]; then
     find "$data/operations/control/restart-approvals/pending" -name '*.json' -mmin +31 -delete
   fi
-  # Finished one-shot cutover jobs stay registered in launchd until something boots them out.
+  # Finished one-shot deploy jobs stay registered in launchd until something boots them out.
   if command -v launchctl >/dev/null 2>&1; then
-    launchctl list 2>/dev/null | awk '$3 ~ /^com\.humanwareos\.cutover\./ && $1 == "-" {print $3}' | while IFS= read -r label; do
+    launchctl list 2>/dev/null | awk '$3 ~ /^com\.humanwareos\.deploy\./ && $1 == "-" {print $3}' | while IFS= read -r label; do
       launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
     done
   fi
@@ -320,7 +320,7 @@ prepare() {
   runtime=$(printf '%s\n' "$output" | /usr/bin/sed -n 's/^build-runtime: built //p' | /usr/bin/tail -n 1)
   [ -d "$runtime" ] || { echo "OpenClaw prepare did not produce a runtime" >&2; exit 1; }
   build_id=$($JQ -r '.buildId' "$runtime/manifest.json")
-  transaction="$data/operations/cutovers/openclaw-$build_id"
+  transaction="$data/operations/deploy-transactions/openclaw-$build_id"
   mkdir -p "$transaction"
   chmod 700 "$transaction"
   /usr/bin/python3 "$framework/scripts/openclaw-package-transaction.py" stage --transaction "$transaction" --version "$version"
@@ -348,7 +348,7 @@ activate() {
   [ "$#" -eq 2 ] || usage
   local prepared approval framework instance runtime transaction version data runtime_root current control instance_id db
   local port report previous_runtime live_state live_config config_rollback workspace_rollback state_rollback candidate_package candidate_bin candidate_config active=1 previous_patch_set="" stock_needed=0
-  local cutover_started=0 state_backed_up=0 package_installed=0 config_replaced=0 workspace_applied=0 runtime_switched=0
+  local switch_started=0 state_backed_up=0 package_installed=0 config_replaced=0 workspace_applied=0 runtime_switched=0
   prepared=$(CDPATH= cd -- "$(dirname "$1")" && pwd)/$(basename "$1")
   approval=$(CDPATH= cd -- "$(dirname "$2")" && pwd)/$(basename "$2")
   $JQ -e '.schemaVersion == 1' "$prepared" >/dev/null
@@ -435,7 +435,7 @@ activate() {
     trap - EXIT HUP INT TERM
     if [ "$status" -ne 0 ]; then
       set +e
-      if [ "$cutover_started" -eq 1 ]; then
+      if [ "$switch_started" -eq 1 ]; then
         "$OPENCLAW_BIN" gateway stop --disable --force --json >/dev/null 2>&1
       fi
       if [ "$state_backed_up" -eq 1 ]; then
@@ -485,7 +485,7 @@ activate() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
-  cutover_started=1
+  switch_started=1
   if [ "$active" -eq 0 ] && $JQ -e '.service.loaded == false and .port.status == "free"' "$report/gateway-pre-suspend-status.json" >/dev/null; then
     $JQ -n '{action:"stop",ok:true,result:"already-stopped",message:"Gateway service is not loaded and its port is free."}' > "$report/gateway-stop.json"
   else

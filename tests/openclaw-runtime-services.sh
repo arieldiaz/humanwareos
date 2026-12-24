@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-CUTOVER="$ROOT/scripts/openclaw-cutover.sh"
+RUNTIME_SCRIPT="$ROOT/scripts/openclaw-runtime.sh"
 TEST_ROOT=$(mktemp -d)
 trap '/bin/rm -rf "$TEST_ROOT"' EXIT
 RUNTIME_ROOT="$TEST_ROOT/runtime-root"
@@ -68,7 +68,7 @@ chmod +x "$TEST_ROOT/launchctl"
 export LAUNCHCTL="$TEST_ROOT/launchctl"
 
 status=0
-output=$("$CUTOVER" services "$OLD" "$NEW" 2>&1) || status=$?
+output=$("$RUNTIME_SCRIPT" services "$OLD" "$NEW" 2>&1) || status=$?
 
 test "$(tr '\n' ' ' < "$KICKED")" = "test.code-changed test.config-changed "
 test "$status" -eq 1
@@ -77,16 +77,16 @@ case "$output" in *"not restarted: test.stale-definition"*) ;; *) echo "stale de
 case "$output" in *"not restarted: test.stale-stopped"*) ;; *) echo "stopped stale definition was hidden" >&2; exit 1 ;; esac
 # Identical builds still expose stale jobs, without restarting anything.
 : > "$KICKED"
-if "$CUTOVER" services "$NEW" "$NEW" > /dev/null 2>&1; then exit 1; fi
+if "$RUNTIME_SCRIPT" services "$NEW" "$NEW" > /dev/null 2>&1; then exit 1; fi
 test ! -s "$KICKED"
 rm "$RUNNING/test.stale-stopped" "$RUNNING/test.stale-definition"
 # Identical healthy builds restart nothing and succeed, and say how many jobs were examined.
 : > "$KICKED"
-output=$("$CUTOVER" services "$NEW" "$NEW" 2>&1)
+output=$("$RUNTIME_SCRIPT" services "$NEW" "$NEW" 2>&1)
 test ! -s "$KICKED"
 case "$output" in *"examined 5 candidate jobs"*) ;; *) echo "zero-match line missing or wrong: $output" >&2; exit 1 ;; esac
 # A build without a declaration is stated, not silent.
-output=$("$CUTOVER" services "$NEW" "$OLD" 2>&1)
+output=$("$RUNTIME_SCRIPT" services "$NEW" "$OLD" 2>&1)
 case "$output" in *"no services declaration"*) ;; *) echo "missing declaration was silent: $output" >&2; exit 1 ;; esac
 
-echo "openclaw cutover services: OK"
+echo "openclaw runtime services: OK"

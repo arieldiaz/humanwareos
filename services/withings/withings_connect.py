@@ -8,7 +8,7 @@ URL, a log line or the sync state). Connect sends the browser to Withings with a
 that works once for ten minutes; the callback trades the code at once, stores the refresh token
 and starts `withings.py sync` for the whole history. Disconnect deletes the file.
 
-It lives in `services/withings/` so a deploy restarts it when this file changes (scripts/openclaw-cutover.sh);
+It lives in `services/withings/` so a deploy restarts it when this file changes (scripts/openclaw-runtime.sh);
 it imports `health`, `oauth` and `withings` from `ops/health`, whose changes alone do not restart it.
 
 Instance choices: `config/services/withings.json` (`listen`, loopback only; `mount`, default
