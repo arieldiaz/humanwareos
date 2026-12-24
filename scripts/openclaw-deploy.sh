@@ -51,7 +51,7 @@ PINNED_VERSION=$(/usr/bin/jq -r .openclaw.version "$INSTANCE_DIR/humanware.insta
   exit 2
 }
 
-OPENCLAW_CUTOVER="$FRAMEWORK_DIR/scripts/openclaw-cutover.sh"
-test -x "$OPENCLAW_CUTOVER"
-PREPARED=$("$OPENCLAW_CUTOVER" prepare "$FRAMEWORK_DIR" "$INSTANCE_DIR")
-"$OPENCLAW_CUTOVER" activate "$PREPARED" "$APPROVAL_FILE"
+OPENCLAW_RUNTIME="$FRAMEWORK_DIR/scripts/openclaw-runtime.sh"
+test -x "$OPENCLAW_RUNTIME"
+PREPARED=$("$OPENCLAW_RUNTIME" prepare "$FRAMEWORK_DIR" "$INSTANCE_DIR")
+"$OPENCLAW_RUNTIME" activate "$PREPARED" "$APPROVAL_FILE"

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-CUTOVER="$ROOT/scripts/openclaw-cutover.sh"
+RUNTIME_SCRIPT="$ROOT/scripts/openclaw-runtime.sh"
 TEST_ROOT=$(mktemp -d)
 trap '/bin/rm -rf "$TEST_ROOT"' EXIT
 STATE="$TEST_ROOT/openclaw"
@@ -26,18 +26,18 @@ rm -f "$STATE/state/openclaw.sqlite-wal" "$STATE/state/openclaw.sqlite-shm"
 : > "$STATE/agents/behind/agent/openclaw-agent.sqlite.reindex-lock.sqlite"
 cp "$STATE/state/openclaw.sqlite" "$STATE/state/openclaw.sqlite.pre-startup-migration-x.bak"
 
-plan=$("$CUTOVER" migrations "$TEST_ROOT/candidate" "$STATE")
+plan=$("$RUNTIME_SCRIPT" migrations "$TEST_ROOT/candidate" "$STATE")
 test "$plan" = "$(printf 'state\t%s/state/openclaw.sqlite\t19\t22\nagent\t%s/agents/behind/agent/openclaw-agent.sqlite\t24\t27' "$STATE" "$STATE")"
 
 # Nothing to migrate prints nothing, so the activation skips the copies and Doctor.
 package "$TEST_ROOT/same" 2026.11.2 19 27
 database "$STATE/agents/behind/agent/openclaw-agent.sqlite" 27
-test -z "$("$CUTOVER" migrations "$TEST_ROOT/same" "$STATE")"
+test -z "$("$RUNTIME_SCRIPT" migrations "$TEST_ROOT/same" "$STATE")"
 
 # A database ahead of the package refuses before anything is stopped.
 package "$TEST_ROOT/older" 2026.9.8 19 24
 set +e
-refusal=$("$CUTOVER" migrations "$TEST_ROOT/older" "$STATE" 2>&1)
+refusal=$("$RUNTIME_SCRIPT" migrations "$TEST_ROOT/older" "$STATE" 2>&1)
 status=$?
 set -e
 [ "$status" -ne 0 ]
@@ -49,15 +49,15 @@ esac
 # A package that does not declare its schema versions is unknown, which fails closed.
 mkdir -p "$TEST_ROOT/silent"
 printf '{"name":"openclaw","version":"2026.11.2"}\n' > "$TEST_ROOT/silent/package.json"
-! "$CUTOVER" migrations "$TEST_ROOT/silent" "$STATE" 2>/dev/null
+! "$RUNTIME_SCRIPT" migrations "$TEST_ROOT/silent" "$STATE" 2>/dev/null
 
 # A database that cannot be read fails closed rather than counting as current.
 printf 'junk\n' > "$STATE/state/openclaw.sqlite"
-! "$CUTOVER" migrations "$TEST_ROOT/candidate" "$STATE" 2>/dev/null
+! "$RUNTIME_SCRIPT" migrations "$TEST_ROOT/candidate" "$STATE" 2>/dev/null
 
 # The activation checks before it drains, copies after the stop and before the first mutation,
 # runs Doctor only when a migration is pending, and restores the copies on rollback.
-line() { grep -n -F -- "$1" "$CUTOVER" | head -n 1 | cut -d: -f1; }
+line() { grep -n -F -- "$1" "$RUNTIME_SCRIPT" | head -n 1 | cut -d: -f1; }
 check=$(line 'migrations "$candidate_package" "$live_state" > "$report/migrations"')
 drain=$(line 'candidate_gateway suspend --wait 60')
 stop=$(line 'candidate_gateway stop --disable --force --json > "$report/gateway-stop.json"')
@@ -73,6 +73,6 @@ restore=$(line 'copy_database "$copy" "$(dirname "$db")"')
 rollback_start=$(line '"$OPENCLAW_BIN" gateway start --json > "$report/rollback-gateway-start.json"')
 rollback_check=$(line 'gateway status --require-rpc --json > "$report/rollback-gateway-status.json"')
 [ "$restore" -lt "$rollback_start" ] && [ "$rollback_start" -lt "$rollback_check" ] && [ "$rollback_check" -lt "$stop" ]
-grep -Fq 'migrations "$transaction/staged/node_modules/openclaw" "$HOME/.openclaw" > "$transaction/migrations"' "$CUTOVER"
+grep -Fq 'migrations "$transaction/staged/node_modules/openclaw" "$HOME/.openclaw" > "$transaction/migrations"' "$RUNTIME_SCRIPT"
 
-echo "openclaw cutover migrations: OK"
+echo "openclaw runtime migrations: OK"

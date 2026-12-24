@@ -4,7 +4,7 @@ set -euo pipefail
 # The deploy classifier and the two paths that leave the gateway running, driven through the real
 # `activate` against a fake gateway: a gateway CLI that answers from files, and a readiness endpoint.
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-CUTOVER="$ROOT/scripts/openclaw-cutover.sh"
+RUNTIME_SCRIPT="$ROOT/scripts/openclaw-runtime.sh"
 JQ=$(command -v jq)
 TEST_ROOT=$(mktemp -d)
 trap '/bin/rm -rf "$TEST_ROOT"' EXIT
@@ -38,12 +38,12 @@ build() {
   echo "$dir"
 }
 # `set -e` ignores a failure inside an AND list or behind `!`, so every assertion here is its own command.
-refute() { if "$@"; then echo "openclaw cutover live: unexpectedly true: $*" >&2; exit 1; fi; }
+refute() { if "$@"; then echo "openclaw runtime live: unexpectedly true: $*" >&2; exit 1; fi; }
 : > "$TEST_ROOT/no-migrations"
 # The answer reaches its reader in one write: a reader that stops at its first match (grep -q, head -1)
 # would otherwise close the pipe under the classifier's later lines and fail the pipeline.
 classify() {
-  "$CUTOVER" path "$1" "$2" "${3:-$1/config/openclaw/openclaw.json}" "${4:-$PACKAGE}" 2026.11.2 "${5:-$TEST_ROOT/no-migrations}" > "$TEST_ROOT/classified"
+  "$RUNTIME_SCRIPT" path "$1" "$2" "${3:-$1/config/openclaw/openclaw.json}" "${4:-$PACKAGE}" 2026.11.2 "${5:-$TEST_ROOT/no-migrations}" > "$TEST_ROOT/classified"
   cat "$TEST_ROOT/classified"
 }
 
@@ -166,7 +166,7 @@ echo "$GATEWAY_PID" > "$GATEWAY/pid"
 RUN=0
 deploy() {
   RUN=$((RUN + 1))
-  local transaction="$DATA/operations/cutovers/openclaw-run$RUN" approval="$CONTROL/restart-approvals/pending/run$RUN.json"
+  local transaction="$DATA/operations/deploy-transactions/openclaw-run$RUN" approval="$CONTROL/restart-approvals/pending/run$RUN.json"
   mkdir -p "$transaction/staged/node_modules/openclaw"
   cp "$PACKAGE/package.json" "$transaction/staged/node_modules/openclaw/"
   : > "$transaction/staged/node_modules/openclaw/openclaw.mjs"
@@ -178,7 +178,7 @@ deploy() {
   REPORT="$transaction/activation"
   : > "$GATEWAY/calls"
   NODE_BIN="$TEST_ROOT/node" OPENCLAW_BIN="$TEST_ROOT/openclaw" OPENCLAW_PACKAGE_ROOT="$PACKAGE" CURL="$TEST_ROOT/curl" \
-    LIVE_SETTLE_SECONDS=3 LIVE_REFUSAL_SECONDS=2 LIVE_SETTLE_INTERVAL=1 "$CUTOVER" activate "$transaction/prepared.json" "$approval" > "$TEST_ROOT/out" 2> "$TEST_ROOT/err"
+    LIVE_SETTLE_SECONDS=3 LIVE_REFUSAL_SECONDS=2 LIVE_SETTLE_INTERVAL=1 "$RUNTIME_SCRIPT" activate "$transaction/prepared.json" "$approval" > "$TEST_ROOT/out" 2> "$TEST_ROOT/err"
 }
 untouched_gateway() { refute grep -Eq '^gateway (stop|suspend|resume|install|start|restart)' "$GATEWAY/calls"; }
 
@@ -320,7 +320,7 @@ grep -q '^gateway suspend' "$GATEWAY/calls"
 mkdir -p "$RUNTIME_ROOT/gateway-code/code1" "$RUNTIME_ROOT/gateway-code/code2" "$RUNTIME_ROOT/gateway-code/orphan" "$RUNTIME_ROOT/gateway-code/.stage.old" "$RUNTIME_ROOT/gateway-code/young" "$RUNTIME_ROOT/gateway-code/.stage.young"
 touch -t 202601010000 "$RUNTIME_ROOT/gateway-code/code1" "$RUNTIME_ROOT/gateway-code/code2" "$RUNTIME_ROOT/gateway-code/orphan" "$RUNTIME_ROOT/gateway-code/.stage.old"
 printf '#!/bin/sh\necho "PID Status Label"\n' > "$TEST_ROOT/launchctl"; chmod +x "$TEST_ROOT/launchctl"
-LAUNCHCTL="$TEST_ROOT/launchctl" "$CUTOVER" prune "$RUNTIME_ROOT" "$DATA" 20
+LAUNCHCTL="$TEST_ROOT/launchctl" "$RUNTIME_SCRIPT" prune "$RUNTIME_ROOT" "$DATA" 20
 [ -d "$RUNTIME_ROOT/gateway-code/code1" ]
 [ -d "$RUNTIME_ROOT/gateway-code/code2" ]
 [ -d "$RUNTIME_ROOT/gateway-code/young" ]
@@ -328,4 +328,4 @@ LAUNCHCTL="$TEST_ROOT/launchctl" "$CUTOVER" prune "$RUNTIME_ROOT" "$DATA" 20
 [ ! -e "$RUNTIME_ROOT/gateway-code/orphan" ]
 [ ! -e "$RUNTIME_ROOT/gateway-code/.stage.old" ]
 
-echo "openclaw cutover live: OK"
+echo "openclaw runtime live: OK"

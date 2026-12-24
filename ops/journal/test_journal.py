@@ -24,7 +24,7 @@ class JournalTest(unittest.TestCase):
             ("2026-11-27T14:00:02Z", "user", "plan the lake trip"),
             ("2026-11-27T14:00:30Z", "assistant", "Checking the calendar."),
             ("2026-11-27T14:01:00Z", "assistant", "Saturday works. Booked the cabin."),
-            ("2026-11-27T14:05:00Z", "user", "[cron:abc check] verify the cutover"),
+            ("2026-11-27T14:05:00Z", "user", "[cron:abc check] verify the deploy"),
             ("2026-11-27T14:05:10Z", "assistant", "NO_REPLY"),
             ("2026-11-27T15:00:00Z", "user", "Owner voice capture. Read the private request record."),
             ("2026-11-27T15:00:40Z", "assistant", "Saved the game idea."),

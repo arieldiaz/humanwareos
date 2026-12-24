@@ -12,7 +12,7 @@ for (const keyed of [false, true]) test(`materializes and restores ${keyed ? "ca
     const runtime = join(root, "runtime", "current");
     const data = join(root, "data");
     const workspace = join(data, "working", "agents", "max");
-    const backup = join(data, "operations", "backups", "cutover");
+    const backup = join(data, "operations", "backups", "deploy");
     mkdirSync(join(runtime, "config"), {recursive: true});
     mkdirSync(join(runtime, "instructions", "openclaw", "max"), {recursive: true});
     mkdirSync(join(runtime, "instructions", "skills", "act"), {recursive: true});
@@ -60,7 +60,7 @@ test("projects the same canonical skills into every agent workspace", () => {
   try {
     const runtime = join(root, "runtime", "current");
     const data = join(root, "data");
-    const backup = join(data, "operations", "backups", "cutover");
+    const backup = join(data, "operations", "backups", "deploy");
     mkdirSync(join(runtime, "config"), {recursive: true});
     mkdirSync(join(runtime, "instructions", "skills", "act"), {recursive: true});
     writeFileSync(join(runtime, "instructions", "skills", "act", "SKILL.md"), "canonical act");
