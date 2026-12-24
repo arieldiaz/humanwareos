@@ -1,5 +1,3 @@
-@import url("https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap");
-
 :root {
   color-scheme: light dark;
   --artifact-canvas: #f1f1ee;
@@ -9,7 +7,7 @@
   --artifact-muted: #666660;
   --artifact-border: #d6d6d0;
   --artifact-focus: #3b6ee8;
-  --artifact-font: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --artifact-font: system-ui, sans-serif;
   --artifact-size-label: 0.75rem;
   --artifact-size-body: 0.9375rem;
   --artifact-size-small-header: 1.125rem;
