@@ -61,7 +61,7 @@ Read on 2026-12-13.
 
 `withings_connect.py` is a small service that listens on loopback and that the instance's web server mounts on its private origin at `/withings/`. It uses only the standard library. The origin comes from the instance's `config/surfaces/domain.json` (`privateOrigin`) and the listen address from `config/services/withings.json` (`listen`, loopback only; `mount`, default `/withings/`), so the callback Withings must be given is `<privateOrigin>/withings/callback`. The redirect happens in the owner's own browser, so the callback only has to be reachable from his phone.
 
-1. At <https://developer.withings.com/dashboard/> create an application (the free public data API) with the page's callback URL, which the page shows with a copy control. Copy its client id and client secret.
+1. At <https://developer.withings.com/dashboard/> create an application (the free public data API) with the page's callback URL, which the page shows with a copy control. The page itself carries these steps, numbered, beside the fields they refer to. Copy its client id and client secret.
 2. On the phone, open `<privateOrigin>/withings/`, paste both, and tap Connect.
 3. Sign in at Withings with the account that has the scale or cuff and allow access to health measurements.
 4. The browser returns to the page, which says Withings is connected and shows the last sync and its counts. The first sync, started at once, pulls the whole history; the hourly job keeps it current.

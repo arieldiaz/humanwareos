@@ -106,6 +106,8 @@ class Page(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(f'value="{ORIGIN}/withings/callback"', page)
         self.assertIn('id="copy"', page)
+        steps = [page.index(step) for step in ("1. Create a Withings app.", 'href="https://developer.withings.com/dashboard/"', "callback", "2. Paste its keys.", 'name="client_id"', "3. Connect.", "Connect</button>")]
+        self.assertEqual(steps, sorted(steps), "the page walks the owner through it in the order he does it")
         self.assertIn('name="client_secret" type="password" autocomplete="off"', page)
         self.assertIn("Connect</button>", page)
         self.assertNotIn("Disconnect", page)
