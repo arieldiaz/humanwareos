@@ -189,6 +189,8 @@ deploy_path() {
   else
     [ "$($JQ -r '.patchSet // ""' "$previous/manifest.json")" = "$($JQ -r '.patchSet // ""' "$runtime/manifest.json")" ] || because "the OpenClaw patch set changed"
     [ "$($JQ -cS '.openclaw.plugins' "$previous/config/instance.json")" = "$($JQ -cS '.openclaw.plugins' "$runtime/config/instance.json")" ] || because "the OpenClaw plugin packages changed"
+    # Secrets plans apply only while the gateway is stopped.
+    [ "$($JQ -cS '.openclaw.secretsPlans // []' "$previous/config/instance.json")" = "$($JQ -cS '.openclaw.secretsPlans // []' "$runtime/config/instance.json")" ] || because "the declared secrets plans changed"
     # Compared as values: a switch leaves the live file as written, whatever a later renderer's key order.
     [ "$($JQ -cS . "$live_config" 2>/dev/null)" = "$($JQ -cS . "$previous/config/openclaw/openclaw.json")" ] || because "the live gateway config is not the active build's"
   fi
@@ -346,7 +348,7 @@ prepare() {
 
 activate() {
   [ "$#" -eq 2 ] || usage
-  local prepared approval framework instance runtime transaction version data runtime_root current control instance_id db
+  local prepared approval framework instance runtime transaction version data runtime_root current control instance_id db plan
   local port report previous_runtime live_state live_config config_rollback workspace_rollback state_rollback candidate_package candidate_bin candidate_config active=1 previous_patch_set="" stock_needed=0
   local switch_started=0 state_backed_up=0 package_installed=0 config_replaced=0 workspace_applied=0 runtime_switched=0
   prepared=$(CDPATH= cd -- "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -493,8 +495,9 @@ activate() {
   fi
   # The first mutation below (a plugin update) already migrates the state database, so the
   # copies are taken before any of it; every database is copied so rollback restores one
-  # consistent set, including the agent registry the state database keeps.
-  if [ -s "$report/migrations" ]; then
+  # consistent set, including the agent registry the state database keeps. A declared
+  # secrets plan writes agent auth stores, so it takes the same copies.
+  if [ -s "$report/migrations" ] || $JQ -e '(.openclaw.secretsPlans // []) | length > 0' "$instance/humanware.instance.json" >/dev/null; then
     while IFS= read -r db; do
       copy_database "$db" "$state_rollback/$(dirname "${db#"$live_state"/}")"
     done < <(state_databases "$live_state")
@@ -527,6 +530,10 @@ activate() {
   if [ -s "$report/migrations" ]; then
     "$OPENCLAW_BIN" doctor --fix --non-interactive > "$report/doctor.log" 2>&1
   fi
+  # Auth stores accept writes only while the gateway is stopped; an unchanged plan writes nothing.
+  while IFS= read -r plan; do
+    "$OPENCLAW_BIN" secrets apply --from "$instance/$plan" --allow-exec --json >> "$report/secrets-apply.jsonl"
+  done < <($JQ -r '.openclaw.secretsPlans[]?' "$instance/humanware.instance.json")
   "$OPENCLAW_BIN" gateway install --force --json > "$report/gateway-install.json"
   "$OPENCLAW_BIN" gateway start --json > "$report/gateway-start.json"
   local attempt=1
