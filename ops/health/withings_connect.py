@@ -41,6 +41,7 @@ MAX_PENDING = 20
 MAX_BODY = 4096
 KEY = re.compile(r"[\x21-\x7e]{8,200}")  # printable ASCII, no spaces: what a Withings key looks like
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
+DASHBOARD = "https://developer.withings.com/dashboard/"  # where the owner creates the app whose keys the page asks for
 
 STYLE = """:root{color-scheme:light dark;--bg:#f6f7f8;--panel:#fff;--line:#d9dee5;--ink:#171a1f;--muted:#69717d;--accent:#2869d8;--bad:#c52f35;--ok:#1d7f4e;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",sans-serif}
 @media(prefers-color-scheme:dark){:root{--bg:#0b0d10;--panel:#14171c;--line:#2a3038;--ink:#e8ecf1;--muted:#929ba7;--accent:#79a8ff;--bad:#f85149;--ok:#56d364}}
@@ -60,6 +61,7 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .row{display:flex;gap:10px}
 .row input{flex:1;font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
 p{margin:0;line-height:1.5}
+a{color:var(--accent)}
 .notice{margin:0 0 16px;font-size:14px}
 .notice.bad{color:var(--bad)}
 .notice.ok{color:var(--ok)}
@@ -141,14 +143,18 @@ class Connect:
             body.append(self.status_panel(running))
         elif not broken:
             body.append('<p class="lede">Weight, body composition and blood pressure from your Withings account, read only. Your keys stay on the host in one private file and are never shown again.</p>')
-            body.append('<div class="panel"><p><strong>Register this callback URL</strong> on your Withings developer app first.</p>'
+            body.append(f'<div class="panel"><p><strong>1. Create a Withings app.</strong> Open the <a href="{DASHBOARD}" target="_blank" rel="noopener">Withings developer dashboard</a>, '
+                        'sign in with your Withings account and create an application. It is free. When it asks for a callback URL, use this one:</p>'
                         f'<div class="row"><input id="cb" readonly value="{html.escape(self.callback_url)}" aria-label="Callback URL"><button id="copy" type="button">Copy</button></div></div>')
             body.append('<form method="post" action="' + html.escape(self.mount) + 'connect" autocomplete="off">'
+                        '<p><strong>2. Paste its keys.</strong> Withings then shows the app&#x27;s client ID and client secret. Copy both here.</p>'
                         f'<label>Client ID<input name="client_id" type="text" autocomplete="off" autocapitalize="none" spellcheck="false"{"" if saved else " required"}></label>'
                         f'<label>Client secret<input name="client_secret" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"{"" if saved else " required"}>'
                         + ('<span class="hint">Keys are saved. Leave both blank to use them again, or enter new ones.</span>' if saved else
-                           '<span class="hint">Withings shows the secret once. It is saved, never shown again.</span>')
-                        + '</label><div class="row"><button class="primary" type="submit">Connect</button></div></form>')
+                           '<span class="hint">Saved on the host and never shown again.</span>')
+                        + '</label><p><strong>3. Connect.</strong> You sign in at Withings with the account that has your scale and allow access, then land back here. '
+                        'Your whole history is pulled, then it syncs every hour.</p>'
+                        '<div class="row"><button class="primary" type="submit">Connect</button></div></form>')
         if connected or broken or saved:
             body.append('<form method="post" action="' + html.escape(self.mount) + 'disconnect"><p class="muted">Disconnect deletes the keys and the sign-in from this host. '
                         'To cut Withings off completely, also remove the app in your Withings account.</p>'
