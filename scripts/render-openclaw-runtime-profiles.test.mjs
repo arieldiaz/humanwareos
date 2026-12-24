@@ -130,6 +130,18 @@ test("renders the worker profile over existing sub-agent settings", () => {
   assert.throws(() => applyRuntimeProfiles(source, policy), /agent max cannot delegate to disabled profile native-deep/);
 });
 
+test("a profile's authProfile selects that account on the primary only", () => {
+  const policy = structuredClone(catalog);
+  policy.profiles.native.authProfile = "openai:work";
+  const rendered = applyRuntimeProfiles(source, policy);
+  assert.equal(rendered.agents.list[1].model.primary, "openai/gpt-5.6-sol@openai:work");
+  assert.deepEqual(rendered.agents.defaults.models["openai/*"], {agentRuntime: {id: "openclaw"}});
+  assert.ok(Object.keys(rendered.agents.defaults.models).every((model) => !model.includes("@")));
+  assert.deepEqual(rendered.agents.defaults.model, {primary: "openai/gpt-5.6-sol"});
+  policy.profiles.native.authProfile = "work";
+  assert.throws(() => applyRuntimeProfiles(source, policy), /profile native has an invalid authProfile/);
+});
+
 test("renders one runtime per provider from the framework catalog", () => {
   const policy = mergeProfilePolicy(frameworkCatalog, {
     schemaVersion: 2,

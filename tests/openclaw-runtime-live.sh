@@ -54,6 +54,7 @@ KEY=$(build key code1 '.agents.entries.liv.workspace = "/elsewhere"')
 EMPTIED=$(build emptied code1 '.plugins.allow = []')
 PATCHED=$(build patched code1); printf '{"buildId":"patched","patchSet":"bbbb"}\n' > "$PATCHED/manifest.json"
 PACKAGES=$(build packages code1); "$JQ" '.openclaw.plugins += ["@openclaw/other@1"]' "$INSTANCE/humanware.instance.json" > "$PACKAGES/config/instance.json"
+PLANS=$(build plans code1); "$JQ" '.openclaw.secretsPlans = ["openclaw/token-plan.json"]' "$INSTANCE/humanware.instance.json" > "$PLANS/config/instance.json"
 
 # The classifier: identical config is a switch; a changed plugin or secret-helper location is a
 # reload; any other difference, and anything it cannot prove, is a restart that names its reason.
@@ -84,6 +85,9 @@ classify "$OLD" "$KEY" | grep -Fqx 'config key agents.entries.liv.workspace chan
 classify "$OLD" "$EMPTIED" | grep -Fqx 'config key plugins.allow changes'
 classify "$OLD" "$PATCHED" | grep -Fqx 'the OpenClaw patch set changed'
 classify "$OLD" "$PACKAGES" | grep -Fqx 'the OpenClaw plugin packages changed'
+# A secrets plan is applied only while the gateway is stopped, so declaring one restarts.
+[ "$(classify "$OLD" "$PLANS" | head -1)" = restart ]
+classify "$OLD" "$PLANS" | grep -Fqx 'the declared secrets plans changed'
 classify "$TEST_ROOT/absent" "$SAME" "$OLD/config/openclaw/openclaw.json" | grep -Fqx 'there is no active build to compare with'
 classify "$OLD" "$SAME" "$KEY/config/openclaw/openclaw.json" | grep -Fqx "the live gateway config is not the active build's"
 mkdir "$TEST_ROOT/newer-package"; printf '{"version":"2026.12.7"}\n' > "$TEST_ROOT/newer-package/package.json"
