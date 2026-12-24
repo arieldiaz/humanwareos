@@ -8,6 +8,9 @@ URL, a log line or the sync state). Connect sends the browser to Withings with a
 that works once for ten minutes; the callback trades the code at once, stores the refresh token
 and starts `withings.py sync` for the whole history. Disconnect deletes the file.
 
+It lives in `services/withings/` so a deploy restarts it when this file changes (scripts/openclaw-cutover.sh);
+it imports `health`, `oauth` and `withings` from `ops/health`, whose changes alone do not restart it.
+
 Instance choices: `config/services/withings.json` (`listen`, loopback only; `mount`, default
 `/withings/`) and the private origin from `config/surfaces/domain.json`. Standard library only.
 """
@@ -31,7 +34,8 @@ import urllib.parse
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+HEALTH = HERE.parents[1] / "ops" / "health"  # the importers and the credentials file's owner, one directory over
+sys.path.insert(0, str(HEALTH))
 import health  # noqa: E402
 import oauth  # noqa: E402
 import withings  # noqa: E402
@@ -238,7 +242,7 @@ class Connect:
     def start_sync(self) -> None:
         if self.syncing():
             return
-        self.child = self.spawn([sys.executable, str(HERE / "withings.py"), "sync"], dict(self.env))
+        self.child = self.spawn([sys.executable, str(HEALTH / "withings.py"), "sync"], dict(self.env))
 
     def disconnect(self) -> tuple:
         try:

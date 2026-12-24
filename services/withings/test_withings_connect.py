@@ -12,7 +12,7 @@ import unittest
 import urllib.parse
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / "ops" / "health")]
 import oauth  # noqa: E402
 import withings  # noqa: E402
 import withings_connect as wc  # noqa: E402
@@ -141,7 +141,7 @@ class Page(unittest.TestCase):
                           "client_secret": CLIENT_SECRET, "redirect_uri": f"{ORIGIN}/withings/callback"})
         self.assertEqual(self.stored(), {"clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET, "refreshToken": NEW})
         self.assertEqual(len(self.spawned), 1)
-        self.assertEqual(self.spawned[0]["argv"][1:], [str(Path(wc.__file__).resolve().with_name("withings.py")), "sync"])
+        self.assertEqual(self.spawned[0]["argv"][1:], [str(wc.HEALTH / "withings.py"), "sync"])
         self.assertEqual({k: self.spawned[0]["env"][k] for k in ("HUMANWARE_DATA_ROOT", oauth.CREDENTIALS_ENV, "HUMANWARE_TIME_ZONE")},
                          {k: self.env[k] for k in ("HUMANWARE_DATA_ROOT", oauth.CREDENTIALS_ENV, "HUMANWARE_TIME_ZONE")})
         status, _, page = self.request("GET", "/")
