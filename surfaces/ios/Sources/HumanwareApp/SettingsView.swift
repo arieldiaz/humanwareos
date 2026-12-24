@@ -97,7 +97,11 @@ struct SettingsView: View {
                     case .askedNothingSent:
                         Text("Asked; nothing sent yet")
                     case .sent(let samples, let at):
-                        Text("Last sent \(samples) \(samples == 1 ? "sample" : "samples")")
+                        Text("Last sent \(samples) \(samples == 1 ? "row" : "rows")")
+                        // What the last read held, so a missing weight shows as zero instead of nothing.
+                        if let metrics = health.state.lastMetricCount, let weights = health.state.lastWeightCount {
+                            Text("\(metrics) \(metrics == 1 ? "metric" : "metrics"), \(weights) \(weights == 1 ? "weigh-in" : "weigh-ins")").font(.caption)
+                        }
                         Text(at.formatted(.relative(presentation: .named))).font(.caption)
                     }
                 }

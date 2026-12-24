@@ -28,7 +28,7 @@ sys.dont_write_bytecode = True
 SCHEMA_VERSION = 1
 EVENTS = ("logged", "revised", "removed")
 DOMAINS = ("food", "sleep", "readiness", "activity", "heart", "weight", "body_measurement",
-           "blood_pressure", "workout", "checkin", "sensation", "medication", "fast", "private")
+           "blood_pressure", "workout", "checkin", "sensation", "medication", "fast", "metric", "private")
 PRIVACY = ("normal", "private")
 # Food: summed per entry and per day. Only kcal and the three macros are always shown.
 REQUIRED_NUTRIENTS = ("kcal", "proteinG", "carbsG", "fatG")
@@ -762,7 +762,8 @@ def main(argv: list[str] | None = None, stdin=sys.stdin, stdout=sys.stdout, now:
         elif args.command == "day":
             entries, unreadable = standing(root, args.include_private)
             result = day_summary(entries, parse_day(args.day, need_zone(), moment))
-            result["entries"] = [e for e in entries if e["day"] == result["day"]]
+            # A day holds a row for each of a hundred measurements Apple Health keeps; `domains` counts them and `query --domain metric` lists them.
+            result["entries"] = [e for e in entries if e["day"] == result["day"] and e["domain"] != "metric"]
         elif args.command == "range":
             first, last = date.fromisoformat(parse_day(args.first, need_zone(), moment)), date.fromisoformat(parse_day(args.last, need_zone(), moment))
             if last < first or (last - first).days > 366:

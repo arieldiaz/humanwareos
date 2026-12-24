@@ -1,6 +1,9 @@
 import Foundation
 import Testing
 @testable import HumanwareKit
+#if canImport(HealthKit)
+import HealthKit
+#endif
 
 // Made-up samples only. These run on macOS with no HealthKit: they prove the document's shape and encoding, the
 // window it covers, when the phone reads again, and that what it reads is queued as one capture marked `health`.
@@ -23,13 +26,24 @@ private func sample() -> AppleHealthDocument {
         bloodPressure: [.init(id: "B-1", at: "2026-12-21T13:00:00Z", systolic: 121, diastolic: 79, via: "OMRON connect")],
         sleep: [.init(start: "2026-12-21T04:00:00Z", end: "2026-12-21T06:00:00Z", stage: .core, via: "Oura"),
                 .init(start: "2026-12-21T06:00:00Z", end: "2026-12-21T06:30:00Z", stage: .inBed, via: "Oura")],
-        workouts: [.init(id: "K-1", at: "2026-12-21T22:00:00Z", activity: "running", durationSeconds: 1800, activeKcal: 310, via: "Apple Watch")])
+        workouts: [.init(id: "K-1", at: "2026-12-21T22:00:00Z", activity: "running", durationSeconds: 1800, activeKcal: 310, via: "Apple Watch")],
+        metrics: [.init(type: "StepCount", day: "2026-12-21", unit: "count", sum: 8120),
+                  .init(type: "HeartRate", day: "2026-12-21", unit: "count/min", min: 48, avg: 71.5, max: 162, last: 66),
+                  .init(type: "OxygenSaturation", day: "2026-12-21", unit: "%", min: 0.94, avg: 0.965, max: 0.99, last: 0.97)],
+        samples: [.init(type: "LeanBodyMass", id: "L-1", at: "2026-12-21T12:05:00Z", unit: "kg", value: 62.1, via: "Withings"),
+                  .init(type: "BodyMassIndex", id: "M-1", at: "2026-12-21T12:05:00Z", unit: "count", value: 24.9, via: "Withings")],
+        categories: [.init(type: "AppleStandHour", day: "2026-12-21", value: 0, count: 11, seconds: 39600),
+                     .init(type: "MenstrualFlow", day: "2026-12-21", value: 2, count: 1, seconds: 86400)],
+        records: [.init(type: "Electrocardiogram", id: "E-1", at: "2026-12-20T09:30:00Z",
+                        numbers: ["classification": 1, "averageHeartRate": 68, "symptomsStatus": 1], via: "Apple Watch")])
 }
+
 
 @Suite struct AppleHealthDocumentTests {
     @Test func theDocumentIsTheShapeTheImporterReads() throws {
         let object = try #require(try JSONSerialization.jsonObject(with: sample().encoded()) as? [String: Any])
-        #expect(Set(object.keys) == ["schema", "generatedAt", "timeZone", "fromDay", "toDay", "days", "weights", "bodyFat", "bloodPressure", "sleep", "workouts"])
+        #expect(Set(object.keys) == ["schema", "generatedAt", "timeZone", "fromDay", "toDay", "days", "weights", "bodyFat", "bloodPressure", "sleep", "workouts",
+                                      "metrics", "samples", "categories", "records"])
         #expect(object["schema"] as? String == "humanware.apple-health/1")
         #expect(object["generatedAt"] as? String == "2026-12-22T14:20:00Z")
         #expect(object["timeZone"] as? String == "America/New_York")
@@ -41,6 +55,15 @@ private func sample() -> AppleHealthDocument {
         #expect(sleep["stage"] as? String == "core")
         let workout = try #require((object["workouts"] as? [[String: Any]])?.first)
         #expect(Set(workout.keys) == ["id", "at", "activity", "durationSeconds", "activeKcal", "via"], "no distance when there was none")
+        let metrics = try #require(object["metrics"] as? [[String: Any]])
+        #expect(Set(metrics[0].keys) == ["type", "day", "unit", "sum"], "a cumulative type has a sum and no minimum")
+        #expect(Set(metrics[1].keys) == ["type", "day", "unit", "min", "avg", "max", "last"], "a discrete type has no sum")
+        let sample = try #require((object["samples"] as? [[String: Any]])?.first)
+        #expect(Set(sample.keys) == ["type", "id", "at", "unit", "value", "via"])
+        let category = try #require((object["categories"] as? [[String: Any]])?.first)
+        #expect(Set(category.keys) == ["type", "day", "value", "count", "seconds"])
+        let record = try #require((object["records"] as? [[String: Any]])?.first)
+        #expect(Set(record.keys) == ["type", "id", "at", "numbers", "via"])
         let fat = try #require((object["bodyFat"] as? [[String: Any]])?.first)
         #expect(fat["fraction"] as? Double == 0.187, "the fraction HealthKit holds; the importer makes it percent")
     }
@@ -67,8 +90,17 @@ private func sample() -> AppleHealthDocument {
     }
 
     @Test func samplesAreCountedAsTheyWillBeSent() {
-        #expect(sample().sampleCount == 2 + 1 + 1 + 1 + 2 + 1)
+        #expect(sample().sampleCount == 2 + 1 + 1 + 1 + 2 + 1 + 3 + 2 + 2 + 1)
         #expect(HealthWindow(now: morning, calendar: calendar()).document().sampleCount == 0)
+    }
+
+    @Test func theKindsOfMeasurementAreCountedByNameForTheSettingsRow() {
+        // days, weights, bodyFat, bloodPressure, sleep, workouts: 6 kinds; 3 daily types, 2 sparse, 2 category, 1 record.
+        #expect(sample().metricCount == 6 + 3 + 2 + 2 + 1)
+        #expect(HealthWindow(now: morning, calendar: calendar()).document().metricCount == 0)
+        var again = sample()
+        again.metrics.append(.init(type: "StepCount", day: "2026-12-20", unit: "count", sum: 4000))
+        #expect(again.metricCount == sample().metricCount, "a second day of the same type is not another kind")
     }
 }
 
@@ -138,12 +170,15 @@ private final class FakeReader: HealthReading, @unchecked Sendable {
     private var asked = 0, reads = 0
     var document: AppleHealthDocument
     var failure: (any Error)?
+    /// What HealthKit's `getRequestStatusForAuthorization` would say: true until the sheet has been shown.
+    var needsAccess = false
 
     init(_ document: AppleHealthDocument) { self.document = document }
     var isAvailable: Bool { true }
     var requests: Int { lock.withLock { asked } }
     var readCount: Int { lock.withLock { reads } }
-    func requestAccess() async throws { lock.withLock { asked += 1 } }
+    func requestAccess() async throws { lock.withLock { asked += 1; needsAccess = false } }
+    func needsAccessRequest() async -> Bool { lock.withLock { needsAccess } }
     func read(window: HealthWindow) async throws -> AppleHealthDocument {
         lock.withLock { reads += 1 }
         if let failure { throw failure }
@@ -177,7 +212,7 @@ private final class Clock: @unchecked Sendable {
         #expect(reader.requests == 1)
         #expect(await syncer.state.phase == .askedNothingSent, "asking is not a connection: iOS never says whether it was allowed")
 
-        #expect(try await syncer.syncNow() == 8)
+        #expect(try await syncer.syncNow() == sample().sampleCount)
         let item = try #require(try await queue.pending().first)
         #expect(try await queue.pending().count == 1)
         #expect(item.kind == .file)
@@ -186,8 +221,8 @@ private final class Clock: @unchecked Sendable {
         #expect(item.capturedAt == "2026-12-22T14:20:00.000Z")
         let payload = try Data(contentsOf: try #require(queue.payloadURL(item)))
         #expect(try JSONDecoder().decode(AppleHealthDocument.self, from: payload) == sample())
-        #expect(await syncer.state.phase == .sent(samples: 8, at: morning))
-        #expect(HealthSyncState.load(from: dir.url.deletingLastPathComponent().appendingPathComponent("health-sync.json")).lastSampleCount == 8)
+        #expect(await syncer.state.phase == .sent(samples: sample().sampleCount, at: morning))
+        #expect(HealthSyncState.load(from: dir.url.deletingLastPathComponent().appendingPathComponent("health-sync.json")).lastSampleCount == sample().sampleCount)
     }
 
     @Test func theCaptureTravelsAsAnOrdinaryFileUploadWithTheHealthContext() async throws {
@@ -213,11 +248,11 @@ private final class Clock: @unchecked Sendable {
         let (syncer, queue) = syncer(reader, dir, clock)
         #expect(try await syncer.syncIfDue() == nil, "not asked yet: it does not read")
         try await syncer.connect()
-        #expect(try await syncer.syncIfDue() == 8)
+        #expect(try await syncer.syncIfDue() == sample().sampleCount)
         clock.advance(10 * 60)
         #expect(try await syncer.syncIfDue() == nil)
         clock.advance(21 * 60)
-        #expect(try await syncer.syncIfDue() == 8)
+        #expect(try await syncer.syncIfDue() == sample().sampleCount)
         #expect(reader.readCount == 2)
         #expect(try await queue.pending().count == 2)
     }
@@ -272,4 +307,112 @@ private final class Clock: @unchecked Sendable {
         await #expect(throws: HealthSyncError.unavailable) { try await none.connect() }
         #expect(await none.state.phase == .notAsked)
     }
+}
+
+
+@Suite(.serialized) struct HealthSyncerAccessTests {
+    private func syncer(_ reader: any HealthReading, _ dir: TempDir, _ clock: Clock) -> (HealthSyncer, CaptureQueue) {
+        let queue = makeQueue(dir)
+        return (HealthSyncer(reader: reader, queue: queue, stateFile: dir.url.deletingLastPathComponent().appendingPathComponent("health-sync.json"),
+                             calendar: calendar(), now: { clock.now }), queue)
+    }
+
+    @Test func anUpdateThatReadsMoreAsksOnceOnComingForwardAndReadsAtOnce() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let clock = Clock(morning)
+        let reader = FakeReader(sample())
+        let (syncer, queue) = syncer(reader, dir, clock)
+        try await syncer.connect()
+        try await syncer.syncNow()
+        #expect(reader.requests == 1)
+        clock.advance(60)
+        reader.needsAccess = true
+        #expect(try await syncer.syncIfDue() == sample().sampleCount, "not half an hour on, but the sheet is due, so it asks and reads")
+        #expect(reader.requests == 2)
+        clock.advance(60)
+        #expect(try await syncer.syncIfDue() == nil, "once asked, HealthKit no longer says it is due")
+        #expect(reader.requests == 2)
+        #expect(try await queue.pending().count == 2)
+    }
+
+    @Test func itNeverAsksBeforeTheOwnerConnectedEvenWhenHealthKitSaysItIsDue() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let reader = FakeReader(sample())
+        reader.needsAccess = true
+        let (syncer, _) = syncer(reader, dir, Clock(morning))
+        #expect(try await syncer.syncIfDue() == nil)
+        #expect(reader.requests == 0 && reader.readCount == 0)
+    }
+
+    @Test func whatWasReadIsCountedByKindAndByWeighInEvenWhenItIsNothing() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let reader = FakeReader(HealthWindow(now: morning, calendar: calendar()).document(days: [.init(day: "2026-12-21", steps: 10)]))
+        let (syncer, _) = syncer(reader, dir, Clock(morning))
+        try await syncer.connect()
+        try await syncer.syncNow()
+        #expect(await syncer.state.lastMetricCount == 1)
+        #expect(await syncer.state.lastWeightCount == 0, "zero weigh-ins is said, not left blank")
+        reader.document = sample()
+        try await syncer.syncNow()
+        #expect(await syncer.state.lastMetricCount == 14)
+        #expect(await syncer.state.lastWeightCount == 1)
+    }
+
+    @Test func aDocumentLargerThanIntakeTakesIsRefusedInWordsAndQueuesNothing() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let rows = (0..<60_000).map { AppleHealthDocument.MetricDay(type: "StepCount", day: "2026-12-\(10 + $0 % 10)", unit: "count", sum: Double($0)) }
+        let reader = FakeReader(HealthWindow(now: morning, calendar: calendar()).document(metrics: rows))
+        let (syncer, queue) = syncer(reader, dir, Clock(morning))
+        try await syncer.connect()
+        await #expect(throws: HealthSyncError.self) { try await syncer.syncNow() }
+        #expect(try await queue.pending().isEmpty)
+        #expect(await syncer.state.lastError?.contains("tooLarge") == true)
+    }
+}
+
+@Suite struct HealthTypesTests {
+    private var everyQuantity: [String] {
+        HealthTypes.dailyQuantities.map(\.name) + HealthTypes.sparseQuantities.map(\.name) + HealthTypes.dedicatedQuantities
+    }
+
+    @Test func eachTypeIsReadInOnePlaceOnly() {
+        #expect(Set(everyQuantity).count == everyQuantity.count)
+        #expect(Set(HealthTypes.categories).count == HealthTypes.categories.count)
+        #expect(Set(everyQuantity).isDisjoint(with: HealthTypes.categories))
+        #expect(everyQuantity.count == 121, "the iOS 27.2 SDK defines 121 quantity types; check-health-types.py compares the whole list with the SDK")
+        #expect(HealthTypes.categories.count == 70)
+    }
+
+    @Test func theWeighInsAndTheDevicesThatWriteThemAreSparseAndEverythingASensorWritesIsDaily() {
+        let sparse = Set(HealthTypes.sparseQuantities.map(\.name))
+        #expect(sparse == ["BodyMassIndex", "LeanBodyMass", "Height", "WaistCircumference", "BloodGlucose", "BodyTemperature",
+                           "BasalBodyTemperature", "BloodAlcoholContent", "ForcedExpiratoryVolume1", "ForcedVitalCapacity", "PeakExpiratoryFlowRate"])
+        #expect(HealthTypes.dedicatedQuantities.contains("BodyMass"))
+        let daily = Set(HealthTypes.dailyQuantities.map(\.name))
+        #expect(["StepCount", "HeartRate", "RestingHeartRate", "HeartRateVariabilitySDNN", "OxygenSaturation", "VO2Max", "TimeInDaylight"].allSatisfy(daily.contains))
+        #expect(!daily.contains("BodyMass") && !daily.contains("BloodGlucose"))
+    }
+
+    @Test func percentTypesAreTheOnesHealthKitHoldsAsAFraction() {
+        let percent = HealthTypes.dailyQuantities.filter { $0.unit == "%" }.map(\.name).sorted()
+        #expect(percent == ["AppleWalkingSteadiness", "AtrialFibrillationBurden", "OxygenSaturation", "PeripheralPerfusionIndex",
+                            "WalkingAsymmetryPercentage", "WalkingDoubleSupportPercentage"])
+    }
+
+    #if canImport(HealthKit)
+    /// HealthKit exists on macOS too, so the units the list names can be parsed here; HKUnit(from:) raises on a string it does not know.
+    /// A type this macOS does not know (one newer than it) is skipped, as the phone skips it.
+    @Test func everyUnitParsesAndFitsItsTypeWhereThisMacKnowsTheType() throws {
+        var checked = 0
+        for quantity in HealthTypes.dailyQuantities + HealthTypes.sparseQuantities {
+            guard let type = HKObjectType.quantityType(forIdentifier: HKQuantityTypeIdentifier(rawValue: "HKQuantityTypeIdentifier" + quantity.name)) else { continue }
+            #expect(type.is(compatibleWith: HKUnit(from: quantity.unit)), "\(quantity.name) is not measured in \(quantity.unit)")
+            checked += 1
+        }
+        #expect(checked > 100, "this Mac should know nearly all of them; \(checked) checked")
+        for name in HealthTypes.categories {
+            _ = HKObjectType.categoryType(forIdentifier: HKCategoryTypeIdentifier(rawValue: "HKCategoryTypeIdentifier" + name))
+        }
+    }
+    #endif
 }

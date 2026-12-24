@@ -24,6 +24,8 @@ xcodebuild -project Humanware.xcodeproj -scheme Humanware \
 APP="$DERIVED/Build/Products/Debug-iphonesimulator/Humanware.app"
 # The start and the stop must still be able to run on a locked iPhone.
 "$HERE/check-intent-metadata.py" "$APP"
+# Every HealthKit identifier this SDK defines is read or excluded by name.
+"$HERE/check-health-types.py"
 
 if [ -n "$SIM" ]; then
   BUNDLE="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")"

@@ -83,6 +83,7 @@ public final class HealthSync {
         switch error as? HealthSyncError {
         case .unavailable: "Apple Health is not available on this device."
         case .notAsked: "Connect Apple Health first."
+        case .tooLarge(let bytes): "Apple Health holds more than one send can carry (\(bytes / 1_000_000) MB). Nothing was sent."
         case nil: "Apple Health could not be read: \(error.localizedDescription)"
         }
     }

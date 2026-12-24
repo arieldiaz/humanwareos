@@ -4,7 +4,7 @@
 
 | Provider | Brings in | Events |
 | --- | --- | --- |
-| Apple Health | whatever the owner's devices write to it: energy burned and steps, sleep, weight, body fat, blood pressure, workouts | `activity` (`daily`), `sleep` (`period`), `weight`, `body_measurement` (`composition`), `blood_pressure`, `workout` (`session`) |
+| Apple Health | everything an ordinary iOS app may read from it: energy burned and steps, sleep, weight, body fat, blood pressure, workouts, and every other quantity and category type HealthKit defines | `activity` (`daily`), `sleep` (`period`), `weight`, `body_measurement` (`composition`), `blood_pressure`, `workout` (`session`), and `metric` (`daily`, `sample`, `category`, `record`) |
 | Oura | sleep periods, daily sleep score, daily readiness, daily activity, workouts | `sleep` (`period`, `score`), `heart` (`sleep_summary`: lowest and average heart rate and HRV from the sleep record, no raw stream), `readiness`, `activity`, `workout` |
 | Withings | weight, body composition, blood pressure (and a pulse-only reading) | `weight`, `body_measurement`, `blood_pressure`, `heart` |
 
@@ -12,13 +12,13 @@ Every Oura and Withings event is written with `source` `oura` or `withings` and 
 
 ## Apple Health
 
-Apple Health already collects what the owner's devices write (Oura sleep, Withings weight, OMRON blood pressure, Apple Watch workouts and energy), so one iOS read permission replaces three vendor integrations. The iPhone app reads the last 14 days with read-only HealthKit and queues one JSON document as an ordinary capture, `file` with context `health`; [capture intake](../../services/voice-intake/README.md) stores it as evidence like any capture and runs the importer on the stored file. No endpoint, token or secret is involved, and no agent or model sees it.
+Apple Health already collects what the owner's devices write (Oura sleep, Withings weight, OMRON blood pressure, Apple Watch workouts and energy), so one iOS read permission replaces three vendor integrations. The iPhone app reads Apple Health with read-only HealthKit (the last 14 days of daily rows, and every reading of the types a person measures on purpose, across all time) and queues one JSON document as an ordinary capture, `file` with context `health`; [capture intake](../../services/voice-intake/README.md) stores it as evidence like any capture and runs the importer on the stored file. No endpoint, token or secret is involved, and no agent or model sees it.
 
 ```sh
 python3 ops/health/apple_health.py --tz <zone> import <document.json>
 ```
 
-Output is one JSON line of counts (`read`, `created`, `revised`, `unchanged`, `removed`, `skipped`). Exit 0 succeeded, 1 failed (message on standard error, never a value from the document). On success it records `operations/state/health/apple_health.json`, holding only when it last ran; the [dashboard](../dashboard/README.md) reads that file's existence to say Apple Health is connected before any data arrives. Records the log refuses or cannot read are skipped and counted; the run still succeeds. The document is `schema` `humanware.apple-health/1`; `apple-health.fixture.json` is one exactly as the app encodes it, and the app's tests and this importer's tests both read it.
+Output is one JSON line of counts (`read`, `created`, `revised`, `unchanged`, `removed`, `skipped`). Exit 0 succeeded, 1 failed (message on standard error, never a value from the document). On success it records `operations/state/health/apple_health.json`, holding only when it last ran; the [dashboard](../dashboard/README.md) reads that file's existence to say Apple Health is connected before any data arrives. Records the log refuses or cannot read are skipped and counted; the run still succeeds. The document is `schema` `humanware.apple-health/1`: the new arrays (`metrics`, `samples`, `categories`, `records`) are optional fields of `/1`, not a `/2`, so a document from an older build still imports and an older importer ignores what it does not know. `apple-health.fixture.json` is one exactly as the app encodes it, and the app's tests and this importer's tests both read it.
 
 The app sends what HealthKit gave it and nothing computed, and every sum is here. Each event's payload names the app or device that wrote the sample (`via`); a daily sum has no single writer (HealthKit has already counted each moment once), so it says `Apple Health`. Every event is keyed by a stable id, so a document sent again changes nothing and a changed day is restated.
 
@@ -30,6 +30,17 @@ The app sends what HealthKit gave it and nothing computed, and every sum is here
 | `bloodPressure` | `blood_pressure` `reading`, `systolic`, `diastolic`, `bp:<correlation UUID>` |
 | `sleep` (stage intervals) | one `sleep` `period` per night, `sleepType` `long_sleep`, `externalId` `sleep:<day>`, `day` the local day the sleep ended: asleep, deep, REM, light (core), awake and in-bed seconds, each with overlaps counted once. |
 | `workouts` | `workout` `session`, `activity`, `durationSeconds`, `calories` (active energy), `distanceMeters`, `workout:<UUID>` |
+
+**Every other measurement** is a `metric` entry, `source` `apple_health`, with the HealthKit identifier less its prefix as `payload.metric` and a stable `externalId`, so a sent-again day changes nothing and a changed day is restated. There is no table that maps the 120 identifiers onto the domains above.
+
+| Document | Event |
+| --- | --- |
+| `metrics` (one quantity type, one local day, HealthKit's own statistics) | `metric` `daily`, `daily:<Type>:<day>`, `unit`, and `sum` for a cumulative type or `min`, `avg`, `max`, `last` (most recent) for a discrete one. A `%` unit arrives as HealthKit's fraction and is stored as percent. HealthKit gives no sample count with statistics, so there is none. |
+| `samples` (types measured on purpose: BMI, lean body mass, height, waist, blood glucose, body and basal temperature, blood alcohol, spirometry) | `metric` `sample`, `sample:<Type>:<sample UUID>`, `unit`, `value`, `via` the app that wrote it. Weight, body fat and blood pressure keep their own arrays and events, and are now sent across all time. |
+| `categories` (one category type, one local day, one value) | `metric` `category`, `category:<Type>:<day>:<value>`, `value` (HealthKit's own number), `count`, `seconds`. |
+| `records` (electrocardiograms, states of mind, GAD-7 and PHQ-9) | `metric` `record`, `record:<Type>:<UUID>`, a few HealthKit numbers by name (`classification`, `averageHeartRate`, `valence`, `score`, `risk`), `via`. |
+
+**Private.** Rows for these identifiers are written with `privacy` `private`, so they stay out of `day`, `range`, `query`, the index and the dashboard unless asked for: BasalBodyTemperature, BleedingAfterMenopause, BleedingAfterPregnancy, BleedingDuringPregnancy, BreastPain, CervicalMucusQuality, Contraceptive, HotFlashes, InfrequentMenstrualCycles, IntermenstrualBleeding, IrregularMenstrualCycles, Lactation, MenopausalState, MenstrualFlow, OvulationTestResult, PelvicPain, PersistentIntermenstrualBleeding, Pregnancy, PregnancyTestResult, ProgesteroneTestResult, ProlongedMenstrualPeriods, SexualActivity, VaginalDryness (reproductive and sexual health), and StateOfMind, GAD7Assessment and PHQ9Assessment (mental health). The list is `PRIVATE` in `apple_health.py`; a test holds each name to a type the app reads. What the owner set on an imported entry (privacy, note) survives a restated day.
 
 **Sleep.** Each app's intervals are grouped into sleeps (a gap over two hours starts another), each ending on a local day. Per day the app with the most time asleep names the night, and its numbers stand; apps are never added together, and a nap on the same day is not added to the night. Deep, REM and light are written only when the app gave stages, and awake only when it gave awake intervals. A night that ended before the document's `fromDay` is skipped, because the window may have cut it. If Apple Health holds only in-bed time for a night, no sleep is written.
 
