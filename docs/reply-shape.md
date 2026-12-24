@@ -12,7 +12,7 @@ The selected execution path returns one plain Markdown final; `NO_REPLY` is sile
 
 Clarity is the requirement; short is the default, and more comes only when asked. Open with the one primary thing. For work in flight, a reply is its state, the one decision that needs the human or that nothing does, and what happens next. Anything open means not done.
 
-In Slack, write for a watch notification: typically 30 to 50 words, 100 at most. Shorten delivery, never the work: keep the decisive reason or risk in the reply, and link longer material when available. Close a real choice with two to four numbered options, recommendation first; just ask for a date or name.
+In Slack, write for a watch notification: typically 30 to 50 words, 100 at most. Shorten delivery, never the work: keep the decisive reason or risk in the reply, and link longer material when available. Close a real choice with two to four numbered buttons, recommendation first; just ask for a date or name.
 
 Brainstorm mode opens with that summary, then adds some detail: possibilities, a view, disagreement, a connection.
 
