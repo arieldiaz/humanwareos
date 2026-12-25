@@ -662,8 +662,9 @@ export class VoiceIntake {
 // token needs only chat:write. Each post carries metadata naming its capture
 // and part, so a lost response is reconciled instead of reposted; when Slack
 // refuses metadata for the posting token, posts match on author and text.
+// `mrkdwn: false` posts plain text, for callers whose text is not the owner's.
 export class SlackPoster {
-  constructor({channel, token, userToken, call, eventType = 'voice_intake'}) { Object.assign(this, {channel, token, userToken: userToken || undefined, call, eventType, metadata: true}); }
+  constructor({channel, token, userToken, call, eventType = 'voice_intake', mrkdwn}) { Object.assign(this, {channel, token, userToken: userToken || undefined, call, eventType, mrkdwn, metadata: true}); }
   asBot() {
     return Object.assign(Object.create(this), {userToken: undefined, posterUserId: this.botUserId});
   }
@@ -690,7 +691,7 @@ export class SlackPoster {
       if (found) return {channelId: this.channel.channelId, ts: found.ts};
       cursor = page.response_metadata?.next_cursor;
     } while (cursor);
-    const body = {channel: this.channel.channelId, thread_ts: threadTs, text, unfurl_links: false, unfurl_media: false};
+    const body = {channel: this.channel.channelId, thread_ts: threadTs, text, unfurl_links: false, unfurl_media: false, ...(this.mrkdwn === false ? {mrkdwn: false} : {})};
     const metadata = JSON.stringify({event_type: this.eventType, event_payload: {marker}});
     let result;
     try {
