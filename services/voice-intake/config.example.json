@@ -3,6 +3,8 @@
   "slackChannel": "inbox",
   "timeZone": "America/New_York",
   "privateOrigin": "https://os.example.com",
+  "devicesPath": "/voice-intake/devices/",
+  "noticeChannel": "ops",
   "audioPath": "/voice-intake/audio/",
   "itemPath": "/voice-intake/item/",
   "contexts": {"works": "max"},
@@ -13,5 +15,6 @@
   "maxAttempts": 5,
   "transcriber": {"bin": "/opt/homebrew/bin/whisper-cli", "model": "/path/to/models/whisper/ggml-large-v3-turbo.bin", "language": "en", "ffmpeg": "/opt/homebrew/bin/ffmpeg", "timeoutMs": 300000},
   "audioGuard": {"ffmpeg": "/opt/homebrew/bin/ffmpeg", "minSeconds": 0.5, "minDb": -50, "timeoutMs": 30000},
-  "summary": {"url": "http://127.0.0.1:11434", "model": "gemma3:27b", "timeoutMs": 120000}
+  "summary": {"url": "http://127.0.0.1:11434", "model": "gemma3:27b", "timeoutMs": 120000},
+  "video": {"maxTakeBytes": 34359738368, "minFreeBytes": 21474836480, "warnBytes": 107374182400, "path": "/voice-intake/video/", "encoder": "h264_videotoolbox", "hwaccel": "videotoolbox", "deriveTimeoutMs": 600000}
 }

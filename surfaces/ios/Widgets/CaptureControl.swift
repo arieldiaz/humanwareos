@@ -11,19 +11,24 @@ struct HumanwareWidgets: WidgetBundle {
         PhotoControl()
         MealControl()
         NoteControl()
+        CaptureWidget()
+        VoiceLockWidget()
+        PhotoLockWidget()
+        TodayLockWidget()
         RecordingLiveActivity()
     }
 }
 
 /// The one-press capture control for Control Center, the Lock Screen and the
-/// Action button. It runs the recording intent, which starts recording in the
+/// Action button. Its symbol is the app's own: a microphone on the hub of a
+/// ship's wheel (`Assets.xcassets`), so it is not taken for the system's. It runs the recording intent, which starts recording in the
 /// app's process without opening the app. The extension compiles
 /// Sources/HumanwareApp/CaptureIntents.swift so the intent type is the app's own.
 struct CaptureControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "humanware.capture") {
             ControlWidgetButton(action: StartCaptureIntent()) {
-                Label("Capture", systemImage: "mic.fill")
+                Label("Capture", image: "helm.mic")
             }
         }
         .displayName("Capture")
@@ -50,7 +55,12 @@ struct NoteControl: ControlWidget {
 private func openControl(_ action: CaptureAction, _ description: LocalizedStringResource) -> some ControlWidgetConfiguration {
     StaticControlConfiguration(kind: "humanware.open.\(action.rawValue)") {
         ControlWidgetButton(action: OpenCaptureIntent(action)) {
-            Label(action.title, systemImage: action.symbol)
+            // Take Photo has the wheel, as Capture does; the other two keep the system's symbols.
+            if action == .photo {
+                Label(action.title, image: "helm.camera")
+            } else {
+                Label(action.title, systemImage: action.symbol)
+            }
         }
     }
     .displayName(LocalizedStringResource(stringLiteral: action.title))

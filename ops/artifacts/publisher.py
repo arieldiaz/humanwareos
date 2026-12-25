@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Loopback publisher that mirrors an artifact's live version to the public site repository."""
+"""Loopback publisher that mirrors an selected artifact version to the public site repository."""
 
 from __future__ import annotations
 
@@ -80,20 +80,23 @@ def set_job(job_id: str, **values: str) -> None:
         JOBS[job_id].update(values)
 
 
-def resolve_registered_artifact(registry: dict, project_id: str, number: int) -> tuple[str, str, int]:
-    """Return the canonical project, the artifact's live revision, and its version number."""
+def resolve_registered_artifact(registry: dict, project_id: str, number: int, version: int, revision: str) -> tuple[str, str, int]:
+    """Return the canonical project, the displayed revision and its number, or reject a stale page."""
     for project in registry.get("projects", []):
         if project_id in [project["id"], *project.get("aliases", [])]:
             for artifact in project["artifacts"]:
                 if artifact["number"] == number:
-                    return project["id"], artifact["versions"][artifact["current_version"] - 1]["revision"], artifact["current_version"]
+                    for item in artifact["versions"]:
+                        if item["number"] == version and item["revision"] == revision:
+                            return project["id"], revision, version
+                    raise ValueError("version changed or unavailable; reload the artifact")
     raise ValueError("artifact is not promoted for review")
 
 
-def publish(job_id: str, project: str, artifact: int) -> None:
+def publish(job_id: str, project: str, artifact: int, version: int, revision: str) -> None:
     try:
         set_job(job_id, state="preflight", label="Preflighting…")
-        public_url = publish_sync(job_id, project, artifact)
+        public_url = publish_sync(job_id, project, artifact, version, revision)
         set_job(job_id, state="deploying", label="Waiting for www…")
         marker_url = f"{public_url}artifact-publish.json?publish={job_id}"
         deadline = time.monotonic() + 300
@@ -114,11 +117,11 @@ def publish(job_id: str, project: str, artifact: int) -> None:
         set_job(job_id, state="error", label="Publish failed", error=detail or "publish failed")
 
 
-def publish_sync(job_id: str, project: str, artifact: int) -> str:
+def publish_sync(job_id: str, project: str, artifact: int, version: int, revision: str) -> str:
     if not SLUG.fullmatch(project) or not PUBLIC_ORIGIN:
         raise ValueError("invalid project or no public origin configured")
     registry = json.loads((PRIVATE_ROOT / "manifests" / "registry.json").read_text())
-    project, revision, version = resolve_registered_artifact(registry, project, artifact)
+    project, revision, version = resolve_registered_artifact(registry, project, artifact, version, revision)
     public_url = f"{PUBLIC_ORIGIN}/artifacts/{project}/{artifact}/"
     source_path = REVISION_ROOT / project / revision
     if REVISION_ROOT not in source_path.absolute().parents or not source_path.exists():
@@ -179,7 +182,8 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200, payload)
 
     def do_POST(self) -> None:
-        if self.path != "/publish":
+        match = re.fullmatch(r"/publish/([1-9][0-9]{0,8})", self.path)
+        if not match:
             self.send_error(404)
             return
         try:
@@ -187,15 +191,17 @@ class Handler(BaseHTTPRequestHandler):
             if length < 2 or length > 4096:
                 raise ValueError("invalid request size")
             payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict) or not isinstance(payload.get("revision"), str):
+                raise ValueError("revision required")
             project = str(payload.get("project", ""))
             artifact = payload.get("artifact")
-            if not SLUG.fullmatch(project) or not isinstance(artifact, int) or artifact < 1:
+            if not SLUG.fullmatch(project) or type(artifact) is not int or artifact < 1:
                 raise ValueError("project must be a URL slug and artifact a number")
             job_id = uuid.uuid4().hex
             job = {"id": job_id, "state": "queued", "label": "Queued…"}
             with JOBS_LOCK:
                 JOBS[job_id] = job
-            threading.Thread(target=publish, args=(job_id, project, artifact), daemon=True).start()
+            threading.Thread(target=publish, args=(job_id, project, artifact, int(match[1]), payload["revision"]), daemon=True).start()
             self.respond(202, job)
         except (ValueError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
             detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)

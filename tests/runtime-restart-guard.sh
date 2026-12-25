@@ -23,7 +23,7 @@ write_approval() {
     --arg approvedAt "$approved_at" \
     --arg expiresAt "$expires_at" \
     --argjson allowActive "$allow_active" \
-    '{schemaVersion: 1, approvalId: $id, decision: "approve", action: "gateway-restart", instanceId: "test-instance", approvedBy: "Test Operator", approvedAt: $approvedAt, expiresAt: $expiresAt, reason: "test cutover", allowActiveSessions: $allowActive, provenance: {initiatingSession: "test-session", initiatingThread: "test-thread", pullRequest: "https://example.invalid/pull/1"}}' > "$PENDING/$id.json"
+    '{schemaVersion: 1, approvalId: $id, decision: "approve", action: "gateway-restart", instanceId: "test-instance", approvedBy: "Test Operator", approvedAt: $approvedAt, expiresAt: $expiresAt, reason: "test deploy", allowActiveSessions: $allowActive, provenance: {initiatingSession: "test-session", initiatingThread: "test-thread", pullRequest: "https://example.invalid/pull/1"}}' > "$PENDING/$id.json"
   chmod 600 "$PENDING/$id.json"
 }
 

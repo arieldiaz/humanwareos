@@ -11,7 +11,8 @@ import {
 import {registerWorkThreadTool} from "./work-thread-tool.mjs";
 import {registerHostClose} from "./host-close.mjs";
 import {registerThreadLead} from "./thread-lead.mjs";
-import {registerSwitchModelTool} from "./switch-model-tool.mjs";
+import {registerThreadMode} from "./thread-mode.mjs";
+import {configuredRuntime, registerSwitchModelTool} from "./switch-model-tool.mjs";
 import {installHumanStatusEventBridge} from "./human-status-events.mjs";
 import {resolveSlackChannel, slackRouteFromSessionKey} from "./slack-route.mjs";
 import {setThreadStatusTool} from "./status-command.mjs";
@@ -21,7 +22,7 @@ export {slackRouteFromSessionKey, resolveSlackRuntimeModule, slackApi};
 
 export {closeThreadTool} from "./host-close.mjs";
 export {setThreadStatusTool} from "./status-command.mjs";
-export {allowedModels, applySessionSelection, resolveRequestedModel, switchModelTool} from "./switch-model-tool.mjs";
+export {applySessionSelection, configuredRuntime, knownModels, resolveRequestedModel, switchModelTool} from "./switch-model-tool.mjs";
 
 export {
   resolveModelTile,
@@ -37,7 +38,7 @@ export {
 const HOME = homedir();
 const STATE_ROOT = process.env.OPENCLAW_STATE_DIR || join(HOME, ".openclaw");
 const FAULT_JOURNAL = `${STATE_ROOT}/run-signature/faults.jsonl`;
-async function recordRunLifecycle({ dataRoot, channel, threadId, status, agent, traceId, sessionKey, runId, recovery }) {
+export async function recordRunLifecycle({ dataRoot, channel, threadId, status, agent, traceId, sessionKey, runId, recovery }) {
   if (!channel || !threadId) return;
   if (!dataRoot) throw new Error("the canonical Humanware data root is unavailable");
   const ts = new Date().toISOString();
@@ -64,9 +65,9 @@ async function recordRunLifecycle({ dataRoot, channel, threadId, status, agent, 
   await noteSessionChange(dataRoot);
 }
 
-// The newest lifecycle record of each thread in the recent ledger.
-async function latestLifecycles(dataRoot, {days = 3, now = new Date()} = {}) {
-  const latest = new Map();
+// Each thread's lifecycle records in the recent ledger, oldest first.
+async function lifecycleRecords(dataRoot, {days = 3, now = new Date()} = {}) {
+  const threads = new Map();
   for (let back = days - 1; back >= 0; back -= 1) {
     const day = new Date(now.getTime() - back * 86_400_000).toISOString().slice(0, 10);
     let text = "";
@@ -76,23 +77,26 @@ async function latestLifecycles(dataRoot, {days = 3, now = new Date()} = {}) {
       if (!line.includes('"lifecycle.set"')) continue;
       let event;
       try { event = JSON.parse(line); } catch { continue; }  // a line torn by a crash is not a record
-      latest.set(event.logicalSessionId, event);
+      if (!threads.has(event.logicalSessionId)) threads.set(event.logicalSessionId, []);
+      threads.get(event.logicalSessionId).push(event);
     }
   }
-  return latest;
+  return threads;
 }
 
 // Threads whose newest lifecycle record in the recent ledger is still working: runs that never recorded an end.
 export async function interruptedRuns(dataRoot, options) {
-  return [...(await latestLifecycles(dataRoot, options)).values()].filter(event => event.details?.lifecycle === "working").map(event => ({
+  return [...(await lifecycleRecords(dataRoot, options)).values()].map(records => records.at(-1)).filter(event => event.details?.lifecycle === "working").map(event => ({
     channel: event.details.channelId, threadId: event.details.threadId, agent: event.agent,
     sessionKey: event.sourceRef?.sessionKey, runId: event.sourceRef?.runId,
   }));
 }
 
-// Whether a thread's newest lifecycle record is its close: nothing has run in it since.
-export async function threadClosed(dataRoot, channel, threadId, options = {days: 2}) {
-  return (await latestLifecycles(dataRoot, options)).get(`slack:${channel}:${threadId}`)?.details?.lifecycle === "closed";
+// Whether a thread's newest lifecycle record is its close: nothing has run in it since. Asked about a run that is
+// starting (`admitted`), whether the ledger also admitted that run before the close: it is not what reopens the thread.
+export async function threadClosed(dataRoot, channel, threadId, {admitted, days = 2, now} = {}) {
+  const records = (await lifecycleRecords(dataRoot, {days, now})).get(`slack:${channel}:${threadId}`) ?? [];
+  return records.at(-1)?.details?.lifecycle === "closed" && (!admitted || records.some(record => record.sourceRef?.runId === admitted));
 }
 
 // The sessions page is built when this file changes: launchd watches it, so no build runs on a timer.
@@ -219,7 +223,7 @@ export function resolveSelectedHarness(config, agentId, session = {}) {
   const selected = session.modelOverride ? `${session.providerOverride ?? session.modelProvider ?? ""}/${session.modelOverride}`
     : session.model && session.modelProvider ? `${session.modelProvider}/${session.model}` : undefined;
   const ref = selected ?? (typeof agent?.model === "string" ? agent.model : agent?.model?.primary ?? config?.agents?.defaults?.model?.primary);
-  return (agent?.models?.[ref] ?? config?.agents?.defaults?.models?.[ref])?.agentRuntime?.id;
+  return ref ? configuredRuntime(config, agent, ref) : undefined;
 }
 
 // The session row is what the gateway actually ran this turn with: it is
@@ -288,6 +292,13 @@ const plugin = {
     api.registerTool?.({contextVersion: 2, create: context => setThreadStatusTool(context, {dataRoot})}, {name: "set_thread_status"});
     registerSwitchModelTool(api);
     registerThreadLead(api, {isExcludedChannel, botUserIds: slackBotUserIds});
+    registerThreadMode(api, {isExcludedChannel, readRoot: async ({channel, threadId}, accountId) => {
+      const accounts = await import(resolveSlackRuntimeModule("accounts"));
+      const token = accounts.resolveSlackAccount({cfg: api.config, accountId})?.botToken;
+      if (!token) return;
+      const page = await slackApi("conversations.replies", token, {channel, ts: threadId, limit: 1});
+      return page.messages?.find(message => message.ts === threadId);
+    }});
 
     api.on('message_sent', async (event, ctx) => {
       try { await reactToSentMessage(event, ctx); }

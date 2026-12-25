@@ -1,6 +1,6 @@
 # Artifact service
 
-`artifact_manager.py` is the only writer of the artifact registry, the immutable revision store, and the generated review projection under the instance data root. `publisher.py` mirrors an artifact's live content to the public site repository on request with an `artifact-publish.json` marker (`shell: "site"`, the live `version` number, `history_url`); the site build owns the public shell and footer. The model and URLs are in [`docs/versioning.md`](../../docs/versioning.md).
+`artifact_manager.py` is the only writer of the artifact registry, the immutable revision store, and the generated review projection under the instance data root. `publisher.py` mirrors the displayed registered revision to the public site repository on request with an `artifact-publish.json` marker (`shell: "site"`, its `version` number, `history_url`); the site build owns the public shell and footer. The model and URLs are in [`docs/versioning.md`](../../docs/versioning.md).
 
 In an assembled runtime both run from `<runtime>/current/framework/ops/artifacts/` and read the data root from `config/instance.json`. The instance supplies `config/services/artifacts.json` (`listen`, `publicOrigin`, `publicRepo`, `privateMarkers`, `legacyRoot`), its launchd and Caddy wiring, and optionally `surface/artifacts/theme.css` and `surface/artifacts/icons.json`, a map of project id to icon path; the library shows a monogram for any project without one.
 
@@ -10,13 +10,15 @@ Promote a staged directory as the working session's artifact. The first promotio
 /usr/bin/python3 "<runtime>/current/framework/ops/artifacts/artifact_manager.py" create --source <STAGED_DIRECTORY> --project <PROJECT_SLUG> --project-name <PROJECT_NAME> --session <SESSION_KEY> --title <TITLE> --date <DATE_LABEL>
 ```
 
-Generate or edit images straight into the staged directory with `image_generator.py`. It runs one `codex exec` turn with Codex's built-in image tool, which bills the owner's signed-in ChatGPT subscription rather than an API key, copies each full-resolution image under `originals/`, and appends its prompt, Codex version, parameters, reference checksums, and date to `provenance.json`; `create` rejects originals and provenance that do not match. Repeat `--reference` to edit from up to 16 images. Codex failures, including subscription limits, exit nonzero with Codex's message. It never posts to a chat.
+Generate or edit images straight into the staged directory with `image_generator.py`. It runs one `codex exec` turn with Codex's built-in image tool, which bills the owner's signed-in ChatGPT subscription rather than an API key, moves each full-resolution image out of Codex's own folder into `originals/`, and appends its prompt, Codex version, parameters, reference checksums, and date to `provenance.json`; `create` rejects originals and provenance that do not match. Repeat `--reference` to edit from up to 16 images. Codex failures, including subscription limits, exit nonzero with Codex's message. It never posts to a chat.
 
 ```text
 /usr/bin/python3 "<runtime>/current/framework/ops/artifacts/image_generator.py" --staging <STAGED_DIRECTORY> --name <IMAGE_SLUG> --prompt <PROMPT> [--reference <IMAGE>]... [--aspect <W:H>] [--count 1-4]
 ```
 
 The image tool does not promise transparency. `remove_background.swift <INPUT> <OUTPUT.png>` cuts the foreground out with macOS Vision as an sRGB RGBA PNG at full size; write the cutout beside `index.html` as a derived asset and keep its source in `originals/`.
+
+`create` refuses a page, stylesheet, or SVG that links or imports a font host or declares `@font-face`, naming the file and line; artifacts use the device's own fonts. Older revisions are immutable and unchecked.
 
 Never write the revision store, registry, or projection by hand. Verify the store and projection with `artifact_manager.py verify`, and rebuild the projection with `rebuild`.
 

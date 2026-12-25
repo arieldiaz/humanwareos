@@ -31,9 +31,9 @@ test("registers transport hooks without semantic collaboration hooks", () => {
       hooks.push(name);
     },
   });
-  assert.equal(hooks.includes("before_dispatch"), false);
-  assert.equal(hooks.includes("inbound_claim"), true);
-  assert.equal(hooks.includes("before_prompt_build"), false);
+  assert.equal(hooks.includes("before_dispatch"), true);
+  assert.equal(hooks.includes("inbound_claim"), false);
+  assert.equal(hooks.includes("before_prompt_build"), true, "only the thread-mode line uses it");
   assert.equal(hooks.includes("before_tool_call"), true);
   assert.equal(hooks.includes("reply_payload_sending"), false);
   assert.ok(hooks.includes("llm_input"));
@@ -264,7 +264,7 @@ const PROFILE_CONFIG = {
   agents: {
     defaults: {
       models: {
-        "anthropic/claude-opus-5-5": { agentRuntime: { id: "claude-cli" } },
+        "anthropic/*": { agentRuntime: { id: "claude-cli" } },
       },
     },
     entries: {
@@ -279,6 +279,7 @@ test("the selected profile harness is carried by run provenance into the reply s
   assert.deepEqual(buildRunReactionNames(provenance), ["m_opus", "h_cc"]);
   assert.equal(resolveSelectedHarness(PROFILE_CONFIG, "liv", {agentHarnessId: "codex"}), "codex");
   assert.equal(resolveSelectedHarness({agents: {entries: {liv: {}}}}, "liv", {modelProvider: "claude-cli"}), undefined);
+  assert.equal(resolveSelectedHarness(PROFILE_CONFIG, "liv", {modelProvider: "anthropic", model: "claude-opus-5"}), "claude-cli", "a model no profile names follows its provider");
 });
 
 test("the signature follows a mid-thread model switch, read fresh from the session row per message", async () => {
@@ -286,7 +287,7 @@ test("the signature follows a mid-thread model switch, read fresh from the sessi
   // The thread started on the configured default and was switched with switch_model: the row carries both.
   const row = {model: "claude-fable-5-1", modelProvider: "anthropic", modelOverride: "claude-fable-5-1", providerOverride: "anthropic", thinkingLevel: "medium"};
   const provenance = await loadSessionProvenance(PROFILE_CONFIG, sessionKey, async () => row);
-  assert.deepEqual(buildRunReactionNames(provenance), ["m_fable", "think_medium"]);
+  assert.deepEqual(buildRunReactionNames(provenance), ["m_fable", "h_cc", "think_medium"], "the provider rule names the harness of a model no profile lists");
   assert.equal(await loadSessionProvenance(PROFILE_CONFIG, sessionKey, async () => undefined), undefined);
   assert.equal(await loadSessionProvenance(PROFILE_CONFIG, sessionKey, async () => ({})), undefined);
 });
@@ -328,7 +329,7 @@ test('agent reaction calls cannot add, remove, or clear lifecycle tiles', () => 
   const hooks = new Map();
   runSignaturePlugin.register({config: {}, on: (name, fn) => hooks.set(name, fn)});
   const guard = hooks.get('before_tool_call');
-  for (const emoji of ['calendar', ':hand:', '✅', ''])
+  for (const emoji of ['calendar', ':hand:', '✅', 'construction', ':construction:', '🚧', ''])
     assert.equal(guard({toolName: 'message', params: {action: 'react', emoji}}, {}).block, true);
   assert.equal(guard({toolName: 'message', params: {action: 'react', emoji: 'thumbsup'}}, {}), undefined);
 });

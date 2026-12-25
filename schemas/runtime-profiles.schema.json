@@ -7,7 +7,6 @@
   "properties": {
     "schemaVersion": {"const": 2},
     "defaultProfile": {"type": "string"},
-    "allowedProfiles": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
     "agents": {
       "type": "object",
       "minProperties": 1,
@@ -18,7 +17,6 @@
           "defaultProfile": {"type": "string", "minLength": 1},
           "escalationProfile": {"type": "string", "minLength": 1},
           "workerProfile": {"type": "string", "minLength": 1},
-          "allowedProfiles": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
           "channelDefaults": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}
         },
         "additionalProperties": false
@@ -45,6 +43,7 @@
           "reasoning": {"enum": ["off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max", "ultra"]},
           "fastMode": {"oneOf": [{"enum": ["auto"]}, {"type": "boolean"}]},
           "responseTargetSeconds": {"type": "integer", "minimum": 1, "maximum": 300},
+          "authProfile": {"type": "string", "pattern": "^[a-z0-9-]+:[^\\s@]+$"},
           "enabled": {"type": "boolean"}
         },
         "additionalProperties": false

@@ -229,12 +229,13 @@ struct NotEnrolled: CaptureCredentialProvider {
 
 func makeQueue(_ dir: TempDir, credentials: any CaptureCredentialProvider = StaticCredentials(testHeaders),
                device: CaptureDevice = testDevice, clientLabel: String = "ios/1.0 (12)",
-               now: Date = baseDate, random: Double = 0.5) -> CaptureQueue {
+               now: Date = baseDate, random: Double = 0.5,
+               uninterrupted: @escaping Uninterrupted = CaptureQueue.holdingProcessAwake) -> CaptureQueue {
     CaptureQueue(
         directory: dir.url,
         client: CaptureClient(endpoint: testEndpoint, credentials: credentials),
         device: device, clientLabel: clientLabel,
-        now: { now }, random: { random })
+        now: { now }, random: { random }, uninterrupted: uninterrupted)
 }
 
 func dictation(_ text: String, at offset: TimeInterval = 0) -> CaptureDraft {

@@ -86,20 +86,38 @@ def _canonical_sessions_present(path, agent_id):
         return False
 
 
+def _node_decode(expression, items, failure):
+    """Run one Node expression over a JSON list; system Python lacks zstd and brotli, Node has both."""
+    script = f'const z=require("zlib");process.stdout.write(JSON.stringify(JSON.parse(require("fs").readFileSync(0,"utf8")).map(b=>{expression})))'
+    node = os.environ.get("NODE_BIN") or shutil.which("node") or "/opt/homebrew/opt/node/bin/node"
+    try:
+        result = subprocess.run([node, "-e", script], input=json.dumps(items), capture_output=True, text=True, check=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SessionStoreError(failure) from error
+    return json.loads(result.stdout)
+
+
 def zstd_decompress(blobs):
-    """Decode OpenClaw's zstd transcript payloads; system Python lacks zstd, Node has it."""
+    """Decode OpenClaw's zstd transcript payloads."""
     if not blobs:
         return []
     if any(blob is None for blob in blobs):
         raise SessionStoreError("Canonical transcript event has no payload")
-    script = 'const z=require("zlib");process.stdout.write(JSON.stringify(JSON.parse(require("fs").readFileSync(0,"utf8")).map(b=>z.zstdDecompressSync(Buffer.from(b,"base64")).toString("utf8"))))'
-    node = os.environ.get("NODE_BIN") or shutil.which("node") or "/opt/homebrew/opt/node/bin/node"
-    payload = json.dumps([base64.b64encode(bytes(blob)).decode() for blob in blobs])
-    try:
-        result = subprocess.run([node, "-e", script], input=payload, capture_output=True, text=True, check=True, timeout=60)
-    except (OSError, subprocess.SubprocessError) as error:
-        raise SessionStoreError("Cannot decode compressed transcript payload") from error
-    return json.loads(result.stdout)
+    return _node_decode('z.zstdDecompressSync(Buffer.from(b,"base64")).toString("utf8")',
+                        [base64.b64encode(bytes(blob)).decode() for blob in blobs],
+                        "Cannot decode compressed transcript payload")
+
+
+def brotli_decompress(items):
+    """Decode OpenClaw's brotli trajectory payloads; items are (blob, recorded UTF-8 size)."""
+    if not items:
+        return []
+    if any(blob is None or not isinstance(size, int) for blob, size in items):
+        raise SessionStoreError("Canonical trajectory event has no payload")
+    # Same bound OpenClaw applies when it reads the row: output must match the recorded size.
+    return _node_decode('(o=>{if(o.length!==b[1])throw new Error("size");return o.toString("utf8")})(z.brotliDecompressSync(Buffer.from(b[0],"base64"),{maxOutputLength:b[1]}))',
+                        [[base64.b64encode(bytes(blob)).decode(), size] for blob, size in items],
+                        "Cannot decode compressed trajectory payload")
 
 
 
@@ -366,12 +384,22 @@ def iter_trajectory_events(state_root, agent_id):
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         if "trajectory_runtime_events" not in tables:
             return
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(trajectory_runtime_events)")}
+        # OpenClaw 2026.12 keeps events of 1 KiB or more as brotli in event_payload and leaves event_json empty.
+        packed = {"event_payload", "event_codec", "event_utf8_bytes"} <= columns
         rows = connection.execute(
-            "SELECT session_id, seq, run_id, event_json, created_at "
-            "FROM trajectory_runtime_events ORDER BY created_at, session_id, seq"
+            "SELECT session_id, seq, run_id, event_json, created_at"
+            + (", event_payload, event_codec, event_utf8_bytes" if packed else "")
+            + " FROM trajectory_runtime_events ORDER BY created_at, session_id, seq"
         ).fetchall()
-    for row in rows:
-        event = _object(row["event_json"], "trajectory event")
+    texts = [row["event_json"] for row in rows]
+    coded = [index for index, row in enumerate(rows) if packed and row["event_codec"] is not None]
+    if any(rows[index]["event_codec"] != "br" for index in coded):
+        raise SessionStoreError("Unsupported trajectory payload codec")
+    for index, text in zip(coded, brotli_decompress([(rows[index]["event_payload"], rows[index]["event_utf8_bytes"]) for index in coded])):
+        texts[index] = text
+    for row, text in zip(rows, texts):
+        event = _object(text, "trajectory event")
         yield {
             "agent": agent_id,
             "sessionId": row["session_id"],

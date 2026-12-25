@@ -56,16 +56,38 @@ public struct RecordingManifest: Codable, Sendable, Equatable, Identifiable {
     public var location: CaptureLocation?
     /// The last reason it could not be handed to the queue; it is retried.
     public var problem: String?
+    /// The microphone it was recorded from, when known.
+    public var input: AudioInput?
 
     public var id: UUID { identity.id }
+}
+
+/// The microphone a recording came from, as the audio system named it, and
+/// the format it delivered. Kept on this device; never sent.
+public struct AudioInput: Codable, Sendable, Equatable {
+    /// The port type, such as `BluetoothHFP`, `HeadsetMic` or `MicrophoneBuiltIn`.
+    public var portType: String?
+    /// The port's name, such as "AirPods Pro" or "iPhone Microphone".
+    public var name: String?
+    public var sampleRate: Double
+    public var channels: Int
+
+    public init(portType: String?, name: String?, sampleRate: Double, channels: Int) {
+        self.portType = portType
+        self.name = name
+        self.sampleRate = sampleRate
+        self.channels = channels
+    }
+
+    /// What the Capture screen shows: the port's name, else its type.
+    public var label: String? { name ?? portType }
 }
 
 /// The persistent recordings directory: one manifest (`<key>.json`), the audio
 /// as it was captured (`<key>.caf`, see `RecordingFile`), and, once stopped,
 /// the media that is sent (`<key>.m4a`). A recording leaves this directory
-/// only by being handed to its custodian (the capture queue on the phone, the
-/// outbox to the phone on the Watch), which then owns the same file, or by
-/// the owner deleting it.
+/// only by being handed to its custodian (the device's capture queue), which
+/// then owns the same file, or by the owner deleting it.
 public actor RecordingStore {
     public typealias FreeSpace = @Sendable () -> Int64?
 
@@ -139,12 +161,13 @@ public actor RecordingStore {
 
     /// Commits the manifest, then creates the audio file. When this returns
     /// the recording survives a kill; only then may the UI show "recording".
-    public func begin(_ identity: CaptureIdentity, sampleRate: Double, channels: Int) throws -> RecordingFile {
+    public func begin(_ identity: CaptureIdentity, sampleRate: Double, channels: Int,
+                      input: AudioInput? = nil) throws -> RecordingFile {
         if let free = freeSpace(), free < Self.minimumFreeToStart { throw RecordingStoreError.lowStorage }
         try prepare()
         active.insert(identity.id)
         do {
-            try save(RecordingManifest(identity: identity, state: .preparing))
+            try save(RecordingManifest(identity: identity, state: .preparing, input: input))
             return try RecordingFile.create(at: audioURL(identity.sequenceKey), sampleRate: sampleRate, channels: channels)
         } catch {
             active.remove(identity.id)
@@ -363,8 +386,8 @@ public enum RecordingStoreError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
-/// Takes finished recordings from a `RecordingStore`: on the phone the capture
-/// queue, on the Watch the outbox to the phone.
+/// Takes finished recordings from a `RecordingStore`: the capture queue, on
+/// the iPhone, the Watch and the Mac.
 public protocol RecordingCustodian: Sendable {
     /// Whether this recording was already taken; the store then removes its leftovers.
     func holds(sequenceKey: String) async -> Bool
@@ -378,9 +401,12 @@ public protocol RecordingCustodian: Sendable {
 public struct RecordingSummary: Codable, Sendable, Equatable {
     public var duration: TimeInterval?
     public var interruption: String?
+    /// The microphone's name (`AudioInput.label`), when known.
+    public var microphone: String?
 
-    public init(duration: TimeInterval?, interruption: String?) {
+    public init(duration: TimeInterval?, interruption: String?, microphone: String? = nil) {
         self.duration = duration
         self.interruption = interruption
+        self.microphone = microphone
     }
 }

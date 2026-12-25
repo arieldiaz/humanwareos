@@ -42,8 +42,9 @@ VERSIONS, DIFF = "versions", "diff"
 LEGACY_LABEL = re.compile(r"\s*(?:·\s*(?:[A-Z]?\d+(?:\.\d+)?|[A-Z]\d*)|\((?:[rv]?\d+)\))\s*$")
 DATE_FORMATS = ("%Y-%m-%d", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "%b %d %Y")
 ARTIFACT_ADDRESS = re.compile(r"(?:.*/artifacts/)?([a-z0-9-]+)/(\d+)(?:/versions/(\d+))?/?")
-MEDIA_ROOTS = [Path(DATA_ROOT) / "generated" / "media"] if DATA_ROOT else []
 ORIGINALS, PROVENANCE = "originals", "provenance.json"
+FONT_HOSTS = re.compile(r"fonts\.googleapis\.com|fonts\.gstatic\.com|typekit\.net|fonts\.bunny\.net", re.I)
+FONT_FACE = re.compile(r"@font-face", re.I)
 
 
 # Registry: projects own artifacts numbered 1..N and the next number to assign; artifacts own versions numbered 1..N.
@@ -94,6 +95,12 @@ def version_url(project_id: str, number: int, version: int) -> str:
     return f"{artifact_url(project_id, number)}{VERSIONS}/{version}/"
 
 
+def view_url(project_id: str, artifact: dict, version: int) -> str:
+    if version == artifact["current_version"]:
+        return artifact_url(project_id, artifact["number"])
+    return version_url(project_id, artifact["number"], version)
+
+
 def breadcrumbs(project: dict, artifact: dict | None = None, version: int = 0, view: str = "") -> str:
     """The one artifact trail: home / Artifacts / project / artifact / Versions / n, plus History or Diff."""
     trail = [("/", BRAND), ("/artifacts/", "Artifacts"), (address_url(project["id"]), project["name"])]
@@ -105,12 +112,15 @@ def breadcrumbs(project: dict, artifact: dict | None = None, version: int = 0, v
         if view == "history":
             trail.append((f"{url}{VERSIONS}/history/", "History"))
         if version:
-            trail.append((version_url(project["id"], artifact["number"], version), str(version)))
+            trail.append((view_url(project["id"], artifact, version), f"Version {version}"))
         if view == DIFF:
             trail.append((f"{version_url(project['id'], artifact['number'], version)}{DIFF}/", "Diff"))
     links = [f'<a href="{html.escape(url)}">{html.escape(label)}</a>' for url, label in trail[:-1]]
     links.append(f'<span class="current">{html.escape(trail[-1][1])}</span>')
-    return '<nav class="os-breadcrumbs" aria-label="Breadcrumb">' + '<span class="sep">/</span>'.join(links) + '</nav>'
+    nav = '<nav class="os-breadcrumbs" aria-label="Breadcrumb">' + '<span class="sep">/</span>'.join(links) + '</nav>'
+    if artifact and (version or view):
+        nav += f'<a class="os-header-public-link artifact-live" href="{url}">Back to live</a>'
+    return nav
 
 
 def iso_date(*labels: str) -> str:
@@ -133,8 +143,11 @@ def render_version(item: dict, command: str, version_id: str = "", diff: str | N
             patch.flush()
             args.append(patch.name)
         node = os.environ.get("NODE_BIN") or shutil.which("node") or "/opt/homebrew/bin/node"
-        return subprocess.run([node, str(VERSIONING), *args], input=json.dumps(item),
-                              capture_output=True, text=True, check=True).stdout
+        output = subprocess.run([node, str(VERSIONING), *args], input=json.dumps(item),
+                                capture_output=True, text=True, check=True).stdout
+        if not output.strip():
+            raise ValueError(f"empty {command} for {item['id']}")
+        return output
 
 
 def versioned_item(project_id: str, artifact: dict) -> dict:
@@ -143,11 +156,11 @@ def versioned_item(project_id: str, artifact: dict) -> dict:
     for version in artifact["versions"]:
         k = version["number"]
         record = {"id": f"v{k}", "number": k, "title": version["title"], "date_label": version["date_label"],
-                  "url": version_url(project_id, number, k)}
+                  "url": view_url(project_id, artifact, k)}
         if version.get("date"):
             record["date"] = version["date"]
         if k > 1:
-            record |= {"supersedes": f"v{k - 1}", "diff_url": f"{record['url']}{DIFF}/"}
+            record |= {"supersedes": f"v{k - 1}", "diff_url": f"{version_url(project_id, number, k)}{DIFF}/"}
         versions.append(record)
     return {"id": f"{project_id}-{number}", "title": artifact_title(artifact),
             "url": artifact_url(project_id, number), "current_version": f"v{artifact['current_version']}",
@@ -188,8 +201,8 @@ def project_page(project: dict) -> str:
 def versions_page(project: dict, artifact: dict, footer: str) -> str:
     """Every version as a rendered card, newest first, linking its diff and the history list."""
     project_id, number, count = project["id"], artifact["number"], len(artifact["versions"])
-    cards = [card(version_url(project_id, number, version["number"]), version["title"], version["date_label"],
-                  f'Version {version["number"]}',
+    cards = [card(view_url(project_id, artifact, version["number"]), version["title"], version["date_label"],
+                  f'Version {version["number"]}' + (" · Live" if version["number"] == artifact["current_version"] else ""),
                   f'<a href="{version_url(project_id, number, version["number"])}{DIFF}/">Diff from {version["number"] - 1}</a>'
                   if version["number"] > 1 else "")
              for version in reversed(artifact["versions"])]
@@ -219,6 +232,18 @@ def validate_document(path: Path, projects: list[str]) -> list[str]:
             errors.append(f"artifact-project is {match.group(1)!r}, expected one of {projects!r}")
     if SHELL_SCRIPT_REFERENCE not in document:
         errors.append("missing artifact-shell.js")
+    return errors
+
+
+def validate_fonts(source: Path) -> list[str]:
+    """A new artifact uses the device's own fonts: no font host in a page or stylesheet, and no @font-face."""
+    errors = []
+    for path in sorted(source.rglob("*")):
+        if path.suffix.lower() not in (".html", ".htm", ".css", ".svg") or not path.is_file() or ORIGINALS in path.relative_to(source).parts:
+            continue
+        for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+            if FONT_HOSTS.search(line) or FONT_FACE.search(line):
+                errors.append(f"{path.relative_to(source).as_posix()}:{number}: downloads a font ({line.strip()[:80]}); use the device's own fonts")
     return errors
 
 
@@ -497,7 +522,7 @@ def create(args: argparse.Namespace) -> None:
                                               frozenset(entry.name for entry in on_disk.iterdir()) if on_disk.is_dir() else frozenset())
     source = Path(args.source).resolve()
     errors = (validate_document(source / "index.html", [project["id"], *project.get("aliases", [])])
-              if (source / "index.html").is_file() else ["missing index.html"]) + validate_media(source)
+              if (source / "index.html").is_file() else ["missing index.html"]) + validate_fonts(source) + validate_media(source)
     if errors:
         raise ValueError("artifact contract failed:\n- " + "\n- ".join(errors))
     target = revisions_root(args.root) / project["id"] / current(artifact)["revision"]
@@ -555,15 +580,6 @@ def locate_artifact(root: Path, address: str) -> Path:
     except LookupError as error:
         raise LookupError(f"{error} in {registry_path(root)}") from None
     return revisions_root(root) / project["id"] / artifact["versions"][(k or artifact["current_version"]) - 1]["revision"]
-
-
-def locate_media(name: str, roots: list[Path]) -> list[Path]:
-    if not name or Path(name).name != name:
-        raise LookupError(f"media lookup takes a bare filename, not a path: {name}")
-    found = sorted(path for root in roots if root.is_dir() for path in root.rglob(name) if path.is_file())
-    if not found:
-        raise LookupError(f"no media file {name} in " + ", ".join(map(str, roots)))
-    return found
 
 
 # Grouping: merge projects and fold artifacts by changing metadata only; old addresses become redirects.
@@ -930,16 +946,10 @@ def main() -> None:
     group_parser.add_argument("--write", action="store_true")
     renumber_parser = sub.add_parser("renumber", help="number artifacts densely by first version date; --apply snapshots and writes")
     renumber_parser.add_argument("--apply", action="store_true")
-    locate_parser = sub.add_parser("locate", help="print the exact path of an artifact revision or generated media file")
-    locate_parser.add_argument("kind", choices=("artifact", "media"))
-    locate_parser.add_argument("target", help="<project>/<n>[/versions/<k>] or artifact URL; media filename")
+    locate_parser = sub.add_parser("locate", help="print the exact path of an artifact revision")
+    locate_parser.add_argument("kind", choices=("artifact",))
+    locate_parser.add_argument("target", help="<project>/<n>[/versions/<k>] or artifact URL")
     args = parser.parse_args()
-    if args.command == "locate" and args.kind == "media":
-        try:
-            print("\n".join(map(str, locate_media(args.target, MEDIA_ROOTS))))
-        except LookupError as error:
-            raise SystemExit(f"locate: {error}")
-        return
     if args.root is None or args.review_root is None:
         parser.error("no data root: set HUMANWARE_DATA_ROOT or run from an assembled runtime")
     if args.command == "create":

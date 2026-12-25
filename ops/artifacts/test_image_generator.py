@@ -33,6 +33,7 @@ class ImageGeneratorTests(unittest.TestCase):
             paths = []
             for n, image in enumerate(images):
                 path = self.codex_home / "generated_images" / "thread" / f"exec-{len(calls)}-{n}.png"
+                path.parent.mkdir(exist_ok=True)
                 path.write_bytes(image)
                 paths.append(str(path))
             last = Path(command[command.index("--output-last-message") + 1])
@@ -40,12 +41,13 @@ class ImageGeneratorTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, returncode, "", "usage limit reached" if returncode else "")
         return calls, patch.object(ig.subprocess, "run", run)
 
-    def test_generate_copies_codex_images_into_originals_with_provenance_that_promotion_accepts(self) -> None:
+    def test_generate_moves_codex_images_into_originals_with_provenance_that_promotion_accepts(self) -> None:
         calls, fake = self.codex(b"one", b"two")
         with fake:
             paths = ig.generate(self.staging, "cat", "a cat", [], aspect="3:2", count=2)
         self.assertEqual([path.name for path in paths], ["cat-1.png", "cat-2.png"])
         self.assertEqual(paths[1].read_bytes(), b"two")
+        self.assertEqual(list((self.codex_home / "generated_images").iterdir()), [])
         command = calls[1]
         self.assertEqual(command[:2], [ig.CODEX, "exec"])
         self.assertIn("a cat\n", command[-1])

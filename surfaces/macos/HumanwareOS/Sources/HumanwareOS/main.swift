@@ -2,15 +2,13 @@ import AppKit
 import ServiceManagement
 import TimeTracking
 
-// HumanwareOS menu bar app — Milestone 1 shell.
+// HumanwareOS menu bar app.
 // A menu bar accessory: butterfly template icon, ⌥Space global hotkey opens a
-// focused capture field, ⏎ posts the capture to the ingest service (which owns
-// the Slack token and posts to #inbox). The app never speaks to Slack directly.
+// focused capture field, ⏎ sends the note, and the microphone records an audio
+// note. Both go to capture intake signed with this Mac's own paired key
+// (`MacCapture`), which posts them to the owner's Slack inbox. The app never
+// speaks to Slack directly.
 
-// Self-test mode: `HumanwareOS --selftest "some text"` drives the real
-// IngestClient once and exits with the send result. It exercises the same
-// posting path a ⏎ in the capture field takes — used for headless end-to-end
-// verification where a synthetic keypress isn't available.
 if let index = CommandLine.arguments.firstIndex(of: "--register-service") {
     guard CommandLine.arguments.count > index + 1 else {
         FileHandle.standardError.write("register-service: missing plist name\n".data(using: .utf8)!)
@@ -43,57 +41,6 @@ if let index = CommandLine.arguments.firstIndex(of: "--unregister-service") {
         FileHandle.standardError.write("unregister-service: \(error.localizedDescription)\n".data(using: .utf8)!)
         exit(1)
     }
-}
-
-if let index = CommandLine.arguments.firstIndex(of: "--selftest") {
-    let text = CommandLine.arguments.count > index + 1 ? CommandLine.arguments[index + 1] : "HumanwareOS selftest capture"
-    let semaphore = DispatchSemaphore(value: 0)
-    var exitCode: Int32 = 0
-    IngestClient.shared.send(text: text) { result in
-        switch result {
-        case .success:
-            FileHandle.standardError.write("selftest: capture posted\n".data(using: .utf8)!)
-        case .failure(let error):
-            FileHandle.standardError.write("selftest: FAILED — \(error.localizedDescription)\n".data(using: .utf8)!)
-            exitCode = 1
-        }
-        semaphore.signal()
-    }
-    semaphore.wait()
-    exit(exitCode)
-}
-
-// Self-test the network layer under ATS enforcement. Unlike a bare CLI run, an
-// app launched through LaunchServices (`open HumanwareOS.app --args
-// --selftest-net`) DOES enforce App Transport Security using the bundle's
-// Info.plist — so this is the honest test of the NSAllowsArbitraryLoads
-// exception. It POSTs one `/capture`, then writes
-// the outcome to a file (open() detaches stdout) and exits. Optional trailing
-// argument overrides the capture text.
-if let index = CommandLine.arguments.firstIndex(of: "--selftest-net") {
-    let text = CommandLine.arguments.count > index + 1
-        ? CommandLine.arguments[index + 1]
-        : "HumanwareOS ATS selftest — /capture via GUI-launched app"
-    let outPath = "/tmp/humanwareos-selftest-net.txt"
-    var lines: [String] = []
-    let group = DispatchGroup()
-
-    group.enter()
-    IngestClient.shared.send(text: text) { result in
-        switch result {
-        case .success: lines.append("capture: OK — posted")
-        case .failure(let error): lines.append("capture: FAIL — \(error.localizedDescription)")
-        }
-        group.leave()
-    }
-
-    let semaphore = DispatchSemaphore(value: 0)
-    group.notify(queue: .global()) { semaphore.signal() }
-    _ = semaphore.wait(timeout: .now() + 30)
-    let report = lines.isEmpty ? "selftest-net: no results (timeout)" : lines.joined(separator: "\n")
-    try? report.write(toFile: outPath, atomically: true, encoding: .utf8)
-    FileHandle.standardError.write((report + "\n").data(using: .utf8)!)
-    exit(report.contains("FAIL") ? 1 : 0)
 }
 
 // Self-test the activity tracker: `HumanwareOS --selftest-tracker <seconds>` runs
@@ -227,4 +174,7 @@ delegate.showCaptureOnLaunch = CommandLine.arguments.contains("--show-capture")
 
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
+// Never shown (an accessory has no menu bar), but it is how ⌘V and the other
+// editing keys reach the capture field.
+EditMenu.install()
 app.run()

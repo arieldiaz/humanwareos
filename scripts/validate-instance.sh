@@ -42,11 +42,20 @@ done
   (.agents | type == "array" and length > 0) and
   (.openclaw.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+([-.][A-Za-z0-9.-]+)?$")) and
   .openclaw.config == "openclaw/config.patch.json5" and
-  (.openclaw.plugins | type == "array")
+  (.openclaw.plugins | type == "array") and
+  ((.openclaw.secretsPlans // []) | type == "array" and all(type == "string" and test("^openclaw/[A-Za-z0-9._-]+\\.json$")))
 ' "$INSTANCE_DIR/humanware.instance.json" >/dev/null || {
   printf '%s\n' "validate-instance: invalid humanware.instance.json" >&2
   exit 1
 }
+
+# A secrets plan holds SecretRefs only; a restart deploy applies it while the gateway is stopped.
+for plan in $("$JQ" -r '.openclaw.secretsPlans[]?' "$INSTANCE_DIR/humanware.instance.json"); do
+  "$JQ" -e '.version == 1 and (.targets | type == "array" and length > 0) and all(.targets[]; .ref.source != null and (has("value") | not))' "$INSTANCE_DIR/$plan" >/dev/null 2>&1 || {
+    printf 'validate-instance: invalid secrets plan %s\n' "$plan" >&2
+    exit 1
+  }
+done
 
 DATA_ROOT=$($JQ -r '.paths.dataRoot' "$INSTANCE_DIR/humanware.instance.json")
 RUNTIME_ROOT=$($JQ -r '.paths.runtimeRoot' "$INSTANCE_DIR/humanware.instance.json")
@@ -68,8 +77,7 @@ PROFILE_CATALOG="$FRAMEWORK_DIR/runtime/profile-catalog.json"
   (.defaultProfile | type == "string") and
   ($profiles[.defaultProfile] != null) and
   (.agents | type == "object") and
-  (([.agents[] | .allowedProfiles] | all(. != null)) or .allowedProfiles != null) and
-  ([.allowedProfiles[]?, (.agents[] | .defaultProfile, .escalationProfile?, .workerProfile?, .allowedProfiles[]?)] | all(. == null or $profiles[.] != null)) and
+  ([.agents[] | .defaultProfile, .escalationProfile?, .workerProfile?] | all(. == null or $profiles[.] != null)) and
   ([$profiles[] | .executionMode] | all(. == "general" or . == "task" or . == "workspace")) and
   ([$profiles[] | .runtime] | all(. == "native" or . == "cli" or . == "acp" or . == "app-server"))
 ' "$INSTANCE_DIR/runtime/profiles.json" >/dev/null || {
@@ -93,6 +101,20 @@ done
   printf '%s\n' "validate-instance: activity and sessions require private routes" >&2
   exit 1
 }
+
+# Instance skills add to the framework's. A shared name would shadow a reviewed procedure.
+for skill_dir in "$INSTANCE_DIR"/skills/*; do
+  [ -e "$skill_dir" ] || continue
+  skill=$(basename "$skill_dir")
+  [ -f "$skill_dir/SKILL.md" ] || {
+    printf 'validate-instance: skills/%s has no SKILL.md\n' "$skill" >&2
+    exit 1
+  }
+  [ ! -e "$FRAMEWORK_DIR/skills/$skill" ] || {
+    printf 'validate-instance: instance skill %s reuses a framework skill name\n' "$skill" >&2
+    exit 1
+  }
+done
 
 if git -C "$INSTANCE_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   forbidden=$(git -C "$INSTANCE_DIR" ls-files | /usr/bin/awk '/^(evidence|current|working|artifacts|generated|operations|memory|sessions|workspaces|stream|derived|cache)\// { print }')

@@ -15,8 +15,10 @@ test("renders framework, instance, identity, and data-plane references", () => {
     agentId: "max",
     frameworkRules: "Framework rules.",
     instanceRules: "Owner: the human.",
-    responseContract: "Use ## TLDR for substantive replies.",
+    responseContract: "Canonical reply contract.",
+    runtimeSpec: "## Gateway continuity\nLive design rule.",
     orchestration,
+    sharedCharacter: "Partners, not assistants.",
     agentTemplate: "---\nname: max\ndescription: CEO-minded operator\n---\n# Max",
     agentOverlay: "---\nname: Max\nemoji: fox_face\n---\nOwn the product.",
     runtimeCurrent: "/runtime/current",
@@ -24,10 +26,12 @@ test("renders framework, instance, identity, and data-plane references", () => {
   });
   assert.match(rendered["AGENTS.md"], /Framework rules/);
   assert.match(rendered["AGENTS.md"], /Owner: the human/);
-  assert.match(rendered["AGENTS.md"], /## Reply shape[\s\S]*Use ## TLDR/);
+  assert.match(rendered["AGENTS.md"], /## Reply shape[\s\S]*Canonical reply contract/);
   assert.match(rendered["SOUL.md"], /Own the product/);
   assert.match(rendered["SOUL.md"], /\/data\/current\/memory/);
   assert.doesNotMatch(rendered["SOUL.md"], /Before every Slack reply, read/);
+  assert.match(rendered["SOUL.md"], /## Shared character\n\nPartners, not assistants[\s\S]*## Framework identity/);
+  assert.doesNotMatch(rendered["AGENTS.md"], /Partners, not assistants/);
   assert.match(rendered["IDENTITY.md"], /Name: Max/);
   assert.match(rendered["IDENTITY.md"], /Emoji: fox_face/);
   assert.match(rendered["MEMORY.md"], /\/data\/current\/memory/);
@@ -55,10 +59,12 @@ test("renders every declared agent into the runtime bundle", () => {
     writeFileSync(join(root, "instructions", "AGENTS-instance.md"), "Instance");
     mkdirSync(join(root, "instructions", "docs"), {recursive: true});
     writeFileSync(join(root, "instructions", "docs", "reply-shape.md"), "Canonical envelope");
+    writeFileSync(join(root, "instructions", "docs", "runtime.md"), "## Gateway continuity\nLatest design rule.\n## Activation\nOther detail.");
     writeFileSync(join(root, "instructions", "docs", "orchestration.md"), orchestration);
     writeFileSync(join(root, "instructions", "agents", "liv.md"), "---\nname: liv\n---\nLiv");
     writeFileSync(join(root, "instructions", "agents", "max.md"), "---\nname: max\n---\nMax");
     writeFileSync(join(root, "instructions", "agent-overlays", "max.md"), "Overlay");
+    writeFileSync(join(root, "instructions", "agents", "yin-and-yang.md"), "Shared");
     // Synthetic behavioral feedback is evidence, not an injected instruction.
     const data = join(root, "data");
     mkdirSync(join(data, "evidence", "stream"), {recursive: true});
@@ -68,9 +74,13 @@ test("renders every declared agent into the runtime bundle", () => {
     writeFileSync(join(root, "config", "instance.json"), JSON.stringify({agents: ["liv", "max"], paths: {runtimeRoot: "/runtime", dataRoot: data}}));
     renderRuntimeContexts(root);
     for (const agent of ["liv", "max"]) {
-      assert.match(readFileSync(join(root, "instructions", "openclaw", agent, "AGENTS.md"), "utf8"), /Canonical envelope/);
+      const rules = readFileSync(join(root, "instructions", "openclaw", agent, "AGENTS.md"), "utf8");
+      assert.match(rules, /Canonical envelope/);
+      assert.ok(rules.includes("/runtime/current/instructions/docs/"));
+      assert.ok(rules.includes("Latest design rule.") && !rules.includes("Other detail."));
     }
     assert.match(readFileSync(join(root, "instructions", "openclaw", "max", "SOUL.md"), "utf8"), /Overlay/);
+    assert.match(readFileSync(join(root, "instructions", "openclaw", "liv", "SOUL.md"), "utf8"), /## Shared character\n\nShared/);
     for (const agent of ["liv", "max"]) {
       const bridge = readFileSync(join(root, "instructions", "openclaw", agent, "MEMORY.md"), "utf8");
       assert.ok(bridge.includes(join(data, "current", "memory")));

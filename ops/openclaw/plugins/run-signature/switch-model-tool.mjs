@@ -9,15 +9,26 @@ function configuredAgent(config, agentId) {
   return (config?.agents?.list ?? []).find(agent => String(agent?.id ?? "").toLowerCase() === id);
 }
 
-// The models this agent may select. The rendered profile catalog binds each
-// allowed provider/model reference to the harness that runs it, and the
-// instance names short aliases on the global model table.
-export function allowedModels(config, agentId) {
+// The runtime that runs a model: an exact entry, else its provider's rule
+// (`provider/*`). The rendered config names one runtime per provider.
+export function configuredRuntime(config, agent, ref) {
+  for (const key of [ref, `${String(ref).split("/")[0]}/*`]) {
+    for (const table of [agent?.models, config?.agents?.defaults?.models]) {
+      const id = table?.[key]?.agentRuntime?.id;
+      if (id) return id;
+    }
+  }
+}
+
+// The models this tool can name: the instance's model table, which carries the
+// short aliases. Selection itself is unrestricted; the human's native `/model`
+// takes any exact provider/model reference.
+export function knownModels(config, agentId) {
   const defaults = config?.agents?.defaults?.models ?? {};
   const agent = configuredAgent(config, agentId);
   const agentModels = agent?.models && typeof agent.models === "object" && !Array.isArray(agent.models) ? agent.models : {};
-  const refs = Object.keys(agentModels).length ? Object.keys(agentModels) : config?.agents?.defaults?.modelPolicy?.allow ?? Object.keys(defaults);
-  return refs.filter(ref => ref.includes("/")).map(ref => ({ref, alias: defaults[ref]?.alias, harness: agentModels[ref]?.agentRuntime?.id ?? defaults[ref]?.agentRuntime?.id}));
+  const refs = [...new Set([...Object.keys(agentModels), ...Object.keys(defaults)])].filter(ref => ref.includes("/") && !ref.endsWith("/*"));
+  return refs.map(ref => ({ref, alias: defaults[ref]?.alias, harness: configuredRuntime(config, agent, ref)}));
 }
 
 export function resolveRequestedModel(models, requested) {
@@ -44,22 +55,22 @@ export async function applySessionSelection({config, sessionKey, agentId, provid
 export function switchModelTool(context, {config, apply = applySessionSelection}) {
   if (!context.sessionKey) return;
   const agentId = String(context.agentId ?? context.sessionKey.match(/^agent:([^:]+)/i)?.[1] ?? "").toLowerCase();
-  const models = allowedModels(config, agentId);
+  const models = knownModels(config, agentId);
   if (!models.length) return;
   const options = models.map(model => model.alias ? `${model.alias} (${model.ref})` : model.ref).join(", ");
   return {
     name: "switch_model",
-    description: `Switch this conversation to another model, and with it the harness that runs it, when the human asks in their own words. Call it before any other work in that turn. Allowed: ${options}. Reasoning may also be set: ${REASONING.join(", ")}.`,
+    description: `Switch this conversation to another model, and with it the harness that runs it, when the human asks in their own words. Call it before any other work in that turn. Known models: ${options}. Reasoning may also be set: ${REASONING.join(", ")}.`,
     parameters: {
       type: "object", additionalProperties: false, required: ["model"],
       properties: {
-        model: {type: "string", description: "An alias or provider/model reference from the allowed list."},
+        model: {type: "string", description: "An alias or provider/model reference from the known list."},
         reasoning: {type: "string", enum: REASONING, description: "Optional reasoning level for later turns."},
       },
     },
     async execute(_toolCallId, args) {
       const selected = resolveRequestedModel(models, args?.model);
-      if (!selected) return reply(`Unknown model "${args?.model ?? ""}". Allowed: ${options}.`, true);
+      if (!selected) return reply(`Unknown model "${args?.model ?? ""}". Known: ${options}. For any other model the human can use /model with the exact provider/model reference.`, true);
       const [provider, model] = selected.ref.split("/");
       try {
         context.assertInvocationCurrent?.();

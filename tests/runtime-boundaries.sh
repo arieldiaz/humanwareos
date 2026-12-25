@@ -64,10 +64,15 @@ printf '%s\n' 'local server config' > "$INSTANCE/services/runtime-fixture/config
 printf '%s\n' 'must not enter the runtime' > "$INSTANCE/services/openclaw/gateway-launch.sh"
 printf '%s\n' '{"enabled":true}' > "$INSTANCE/services/openclaw.json"
 printf '%s\n' 'must not enter the runtime' > "$INSTANCE/ops/deploy.sh"
+mkdir -p "$INSTANCE/skills/house-style"
+printf '%s\n' 'instance procedure' > "$INSTANCE/skills/house-style/SKILL.md"
 DEPENDENCY_OUTPUT=$("$FRAMEWORK/scripts/build-runtime.sh" "$FRAMEWORK" "$INSTANCE")
 DEPENDENCY_BUILD=$(printf '%s\n' "$DEPENDENCY_OUTPUT" | sed -n 's/^build-runtime: built //p')
 [ -d "$DEPENDENCY_BUILD" ]
 [ -f "$DEPENDENCY_BUILD/config/services/runtime-fixture/config" ]
+# The runtime's one skill directory holds the framework's skills and the instance's.
+[ -f "$DEPENDENCY_BUILD/instructions/skills/review/SKILL.md" ]
+[ "$(cat "$DEPENDENCY_BUILD/instructions/skills/house-style/SKILL.md")" = "instance procedure" ]
 [ ! -e "$DEPENDENCY_BUILD/config/services/openclaw" ]
 [ ! -e "$DEPENDENCY_BUILD/config/services/openclaw.json" ]
 [ ! -e "$DEPENDENCY_BUILD/config/ops" ]
@@ -77,6 +82,16 @@ for lib in "$FRAMEWORK"/ops/lib/*.py; do [ -f "$DEPENDENCY_BUILD/framework/ops/l
 [ -f "$DEPENDENCY_BUILD/framework/ops/session-records/session_records.py" ]
 [ -f "$DEPENDENCY_BUILD/framework/ops/journal/journal.py" ]
 [ -f "$DEPENDENCY_BUILD/framework/ops/photos/photos.py" ]
+# The dashboard job imports ../health, so both ship.
+[ -f "$DEPENDENCY_BUILD/framework/ops/dashboard/dashboard.py" ]
+[ -f "$DEPENDENCY_BUILD/framework/ops/health/health.py" ]
+# Capture intake hands an Apple Health document to ops/health/apple_health.py in the runtime copy, which imports oauth.py's state writer.
+[ -f "$DEPENDENCY_BUILD/framework/ops/health/apple_health.py" ]
+[ -f "$DEPENDENCY_BUILD/framework/ops/health/oauth.py" ]
+# The Withings connect page is a kept-running service started from the runtime copy, in a service directory so a deploy restarts it when it changes; it imports oauth.py, health.py and withings.py from ops/health.
+[ -f "$DEPENDENCY_BUILD/framework/services/withings/withings_connect.py" ]
+[ ! -e "$DEPENDENCY_BUILD/framework/ops/health/withings_connect.py" ]
+[ -f "$DEPENDENCY_BUILD/framework/ops/health/withings.py" ]
 # The instance installer builds its signed service app and renders its jobs from the runtime copy.
 [ -x "$DEPENDENCY_BUILD/framework/surfaces/macos/service-app/build.sh" ]
 [ -f "$DEPENDENCY_BUILD/framework/surfaces/macos/service-app/launcher.c" ]
@@ -138,6 +153,28 @@ if "$FRAMEWORK/scripts/validate-instance.sh" "$FRAMEWORK" "$INSTANCE" >/dev/null
   exit 1
 fi
 cp "$TEST_ROOT/domain.json" "$INSTANCE/surfaces/domain.json"
+
+mkdir -p "$INSTANCE/skills/review"
+printf '%s\n' 'shadow' > "$INSTANCE/skills/review/SKILL.md"
+if "$FRAMEWORK/scripts/validate-instance.sh" "$FRAMEWORK" "$INSTANCE" >/dev/null 2>&1; then
+  printf '%s\n' "runtime-boundaries: an instance skill reusing a framework name was not rejected" >&2
+  exit 1
+fi
+rm -r "$INSTANCE/skills/review"
+
+# A declared secrets plan holds SecretRefs, never a literal value.
+cp "$INSTANCE/humanware.instance.json" "$TEST_ROOT/instance.json"
+printf '%s\n' '{"version":1,"protocolVersion":1,"targets":[{"type":"auth-profiles.token.token","path":"profiles.vendor:unattended.token","agentId":"liv","ref":{"source":"exec","provider":"vault","id":"agents/TOKEN"}}]}' > "$INSTANCE/openclaw/token-plan.json"
+"$JQ" '.openclaw.secretsPlans = ["openclaw/token-plan.json"]' "$TEST_ROOT/instance.json" > "$INSTANCE/humanware.instance.json"
+"$FRAMEWORK/scripts/validate-instance.sh" "$FRAMEWORK" "$INSTANCE" >/dev/null
+"$JQ" '.targets[0].value = "literal"' "$INSTANCE/openclaw/token-plan.json" > "$TEST_ROOT/plan.json"
+cp "$TEST_ROOT/plan.json" "$INSTANCE/openclaw/token-plan.json"
+if "$FRAMEWORK/scripts/validate-instance.sh" "$FRAMEWORK" "$INSTANCE" >/dev/null 2>&1; then
+  printf '%s\n' "runtime-boundaries: a literal secret in a secrets plan was not rejected" >&2
+  exit 1
+fi
+cp "$TEST_ROOT/instance.json" "$INSTANCE/humanware.instance.json"
+rm "$INSTANCE/openclaw/token-plan.json"
 
 mkdir -p "$INSTANCE/memory"
 printf '%s\n' "must not be tracked" > "$INSTANCE/memory/example.md"

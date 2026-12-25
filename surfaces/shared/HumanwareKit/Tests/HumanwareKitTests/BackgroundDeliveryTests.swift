@@ -9,11 +9,10 @@ struct AppProcess {
     let queue: CaptureQueue
     let delivery: CaptureDelivery
 
-    init(_ dir: TempDir, _ uploads: FakeUploads, session: String = "app", reported: Reports? = nil,
+    init(_ dir: TempDir, _ uploads: FakeUploads, session: String = "app",
          credentials: any CaptureCredentialProvider = StaticCredentials(testHeaders)) {
         queue = makeQueue(dir, credentials: credentials)
-        delivery = CaptureDelivery(queue: queue, session: uploads.session(session),
-                                   afterDelivery: { await reported?.add() })
+        delivery = CaptureDelivery(queue: queue, session: uploads.session(session))
     }
 
     /// What launch does: create the session (its stored events arrive), then reconcile and send.
@@ -23,11 +22,6 @@ struct AppProcess {
         await uploads.attach(session) { await delivery.handle($0) }
         return await delivery.start()
     }
-}
-
-actor Reports {
-    private(set) var count = 0
-    func add() { count += 1 }
 }
 
 @Suite(.serialized) struct BackgroundDeliveryTests {
@@ -120,8 +114,7 @@ actor Reports {
     func theServiceAnswerIsReadAsInTheForeground(_ reply: FakeUploads.Reply, _ expected: String) async throws {
         let dir = TempDir(); defer { dir.cleanup() }
         let uploads = FakeUploads([reply])
-        let reports = Reports()
-        let app = AppProcess(dir, uploads, reported: reports)
+        let app = AppProcess(dir, uploads)
         try await app.queue.enqueue(dictation("a"))
         await app.launch(uploads)
         await uploads.finish(1)
@@ -130,7 +123,6 @@ actor Reports {
         switch expected {
         case "delivered":
             #expect(record.state == .delivered(at: baseDate, captureId: "cap-1"))
-            #expect(await reports.count == 1)
         case "refused":
             #expect(record.state == .rejected(reason: "tooLarge", message: "Too big"))
             #expect(uploads.open().isEmpty)
@@ -142,7 +134,6 @@ actor Reports {
             #expect(record.state == .pending && record.attempts == 1 && record.lastError != nil)
             #expect(uploads.open().first?.notBefore == baseDate.addingTimeInterval(2))
         }
-        if expected != "delivered" { #expect(await reports.count == 0) }
         #expect(dir.bodies().count == (expected == "retrying" ? 1 : 0))
     }
 
@@ -186,5 +177,156 @@ actor Reports {
         let later = makeQueue(dir, now: baseDate.addingTimeInterval(CaptureQueue.foreignClaimLimit + 60))
         #expect(await later.dispatch(uploads.session("app")).started == 1)
         #expect(dir.bodies().count == 1)
+    }
+}
+
+/// iOS kills a process suspended while it holds a file lock in the App Group
+/// container (`0xdead10cc`). The queue takes its lock only inside a process
+/// assertion that is still in force after the lock is released.
+@Suite(.serialized) struct SuspensionTests {
+    /// Stands in for the system's process assertion and watches the queue's lock.
+    final class Assertion: @unchecked Sendable {
+        let lockFile: URL
+        private let mutex = NSLock()
+        private var _active = false, _passes = 0, _deny = false
+        private var _lockHeldAtStart = false, _lockHeldAtEnd = false, _tookLockOutside = false
+
+        init(_ dir: TempDir) { lockFile = dir.url.appendingPathComponent(".queue.lock") }
+
+        var active: Bool { mutex.withLock { _active } }
+        var passes: Int { mutex.withLock { _passes } }
+        var deny: Bool { get { mutex.withLock { _deny } } set { mutex.withLock { _deny = newValue } } }
+        /// Some pass began or ended with the lock held: the assertion did not enclose it.
+        var lockOutsideAssertion: Bool { mutex.withLock { _lockHeldAtStart || _lockHeldAtEnd || _tookLockOutside } }
+
+        /// Whether another open file description can take the lock right now.
+        func lockIsHeld() -> Bool {
+            let fd = open(lockFile.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { return false }
+            defer { close(fd) }
+            return flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK
+        }
+
+        func run(_ work: () -> Void) -> Bool {
+            if deny { return false }
+            let heldAtStart = lockIsHeld()
+            mutex.withLock { _active = true; _passes += 1; _lockHeldAtStart = _lockHeldAtStart || heldAtStart }
+            work()
+            let heldAtEnd = lockIsHeld()
+            mutex.withLock { _active = false; _lockHeldAtEnd = _lockHeldAtEnd || heldAtEnd }
+            return true
+        }
+
+        /// Called from the session while the queue is inside its lock.
+        func noteLockUse() {
+            let held = lockIsHeld()
+            mutex.withLock { if held && !_active { _tookLockOutside = true } }
+        }
+    }
+
+    /// The fake daemon, reporting each call made while the queue holds its lock.
+    struct WatchedSession: UploadSession {
+        let inner: FakeUploads.Session
+        let assertion: Assertion
+        var identifier: String { inner.identifier }
+        func upload(_ request: URLRequest, body: URL, label: String, notBefore: Date?) throws -> Int {
+            #expect(assertion.active && assertion.lockIsHeld(), "a body is handed over only inside the lock, inside the assertion")
+            return try inner.upload(request, body: body, label: label, notBefore: notBefore)
+        }
+        func outstanding() async -> [Int: String] { await inner.outstanding() }
+        func cancel(_ task: Int) { assertion.noteLockUse(); inner.cancel(task) }
+    }
+
+    @Test func everyLockedPassRunsInsideTheAssertionAndEndsBeforeIt() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let uploads = FakeUploads()
+        let assertion = Assertion(dir)
+        let queue = makeQueue(dir, uninterrupted: { assertion.run($0) })
+        let delivery = CaptureDelivery(queue: queue, session: WatchedSession(inner: uploads.session(), assertion: assertion))
+        await uploads.attach { await delivery.handle($0) }
+        let item = try await queue.enqueue(dictation("said while the phone was locking"))
+
+        let started = await delivery.start() // reconcile, then dispatch
+        #expect(started.started == 1)
+        #expect(assertion.passes >= 2, "reconcile and dispatch each ran inside the assertion")
+        let beforeCompletion = assertion.passes
+        await uploads.finish(1) // completion, then the dispatch it frees
+        #expect(assertion.passes >= beforeCompletion + 2)
+        #expect(try await queue.delivered().map(\.id) == [item.id])
+        #expect(!assertion.lockOutsideAssertion, "the lock was never held outside the assertion")
+        #expect(!assertion.lockIsHeld(), "and is released when the work ends")
+    }
+
+    @Test func noTimeFromTheSystemMeansNothingIsLockedOrSent() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let uploads = FakeUploads()
+        let assertion = Assertion(dir)
+        let queue = makeQueue(dir, uninterrupted: { assertion.run($0) })
+        let session = WatchedSession(inner: uploads.session(), assertion: assertion)
+        let item = try await queue.enqueue(dictation("a"))
+
+        assertion.deny = true
+        let refused = await queue.dispatch(session)
+        #expect(refused.started == 0 && refused.problem != nil)
+        #expect(uploads.uploads.isEmpty && dir.bodies().isEmpty)
+        #expect(!assertion.lockIsHeld())
+
+        assertion.deny = false
+        #expect(await queue.dispatch(session).started == 1, "the item was left as it was and goes on the next pass")
+        #expect(try await queue.pending().map(\.id) == [item.id])
+    }
+
+    /// One process whose queue runs under the stand-in assertion.
+    private func process(_ dir: TempDir, _ uploads: FakeUploads, _ assertion: Assertion) async -> (CaptureQueue, CaptureDelivery) {
+        let queue = makeQueue(dir, uninterrupted: { assertion.run($0) })
+        let delivery = CaptureDelivery(queue: queue, session: WatchedSession(inner: uploads.session(), assertion: assertion))
+        await uploads.attach { await delivery.handle($0) }
+        return (queue, delivery)
+    }
+
+    @Test func aCompletionSkippedForWantOfTimeIsRecoveredByTheNextDispatch() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let uploads = FakeUploads()
+        let assertion = Assertion(dir)
+        let (queue, delivery) = await process(dir, uploads, assertion)
+        let item = try await queue.enqueue(dictation("a"))
+        #expect(await delivery.start().started == 1)
+
+        assertion.deny = true
+        await uploads.finish(1) // the task ended; its answer cannot be recorded
+        let stuck = try #require(try await queue.pending().first)
+        #expect(stuck.id == item.id && stuck.upload != nil, "the claim stays, and with it a slot")
+
+        assertion.deny = false
+        uploads.script([.http(200, duplicateBody)]) // the service already has it
+        #expect(await delivery.send(now: false).started == 1, "the claim is released and the item goes again")
+        #expect(uploads.uploads.count == 2)
+        await uploads.finish(2)
+        #expect(try await queue.delivered().map(\.id) == [item.id])
+        let after = await delivery.send(now: false)
+        #expect(after.uploading == 0 && after.pending == 0, "no slot is left occupied")
+        #expect(dir.bodies().isEmpty)
+    }
+
+    @Test func aFirstReconcileSkippedForWantOfTimeIsRepeatedByTheNextDispatch() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let uploads = FakeUploads()
+        let first = AppProcess(dir, uploads)
+        let item = try await first.queue.enqueue(dictation("a"))
+        await first.launch(uploads)
+        uploads.detach()
+        uploads.drop(1) // the system dropped the task without a word
+
+        let assertion = Assertion(dir)
+        assertion.deny = true
+        let (queue, delivery) = await process(dir, uploads, assertion)
+        #expect(await delivery.start().problem != nil, "reconcile and dispatch both had no time")
+        #expect(try await queue.pending().first?.upload != nil)
+
+        assertion.deny = false
+        #expect(await delivery.send(now: false).started == 1, "the claim of the gone task is released and the item goes again")
+        #expect(uploads.uploads.count == 2)
+        await uploads.finish(2)
+        #expect(try await queue.delivered().map(\.id) == [item.id])
     }
 }

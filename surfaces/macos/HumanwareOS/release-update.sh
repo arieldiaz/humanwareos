@@ -5,8 +5,8 @@
 # before the public Sparkle archive and appcast are generated.
 set -eu
 
-if [ "$#" -ne 2 ]; then
-    echo "usage: $0 <marketing-version> <build-number>" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+    echo "usage: $0 <marketing-version> <build-number> [icon source PNG]" >&2
     exit 2
 fi
 
@@ -14,6 +14,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SITE_REPO="${HUMANWAREOS_SITE_REPO:?set HUMANWAREOS_SITE_REPO}"
 VERSION="$1"
 BUILD="$2"
+ICON_SOURCE="${3:-}"
 INFO="$HERE/Info.plist"
 RELEASES="$SITE_REPO/releases"
 ARCHIVE="$RELEASES/HumanwareOS-$VERSION.zip"
@@ -31,7 +32,7 @@ security find-identity -v -p codesigning | grep -Fq "$SIGN_IDENTITY"
 
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$INFO"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" "$INFO"
-HUMANWAREOS_CODESIGN_IDENTITY="$SIGN_IDENTITY" "$HERE/build-app.sh" release
+HUMANWAREOS_CODESIGN_IDENTITY="$SIGN_IDENTITY" "$HERE/build-app.sh" release ${ICON_SOURCE:+"$ICON_SOURCE"}
 
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$HERE/HumanwareOS.app" "$NOTARY_ZIP"
 doppler run --project "$DOPPLER_PROJECT" --config "$DOPPLER_CONFIG" -- sh -c '

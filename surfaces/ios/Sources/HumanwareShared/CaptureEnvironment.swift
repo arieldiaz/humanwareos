@@ -32,6 +32,8 @@ public struct CaptureEnvironment: Sendable {
     }
 
     public var threadCache: URL { container.appendingPathComponent("threads.json") }
+    /// The last dashboard feed, for when the private network is off.
+    public var dashboardCache: URL { container.appendingPathComponent("dashboard.json") }
 
     /// Who holds a background upload session. Each process kind has its own,
     /// because two processes must never hold one session at the same time.
@@ -51,10 +53,10 @@ public struct CaptureEnvironment: Sendable {
 
     /// Delivery for `uploader` over its background session. Call
     /// `session.activate` with the delivery's `handle` before `start`.
-    public func delivery(_ uploader: Uploader, afterDelivery: @escaping @Sendable () async -> Void = {},
+    public func delivery(_ uploader: Uploader,
                          onChange: @escaping @Sendable (DispatchResult) async -> Void = { _ in }) -> (BackgroundUploadSession, CaptureDelivery) {
         let session = BackgroundUploadSession(identifier: uploadSessionIdentifier(uploader), sharedContainer: configuration.appGroup)
-        let delivery = CaptureDelivery(queue: queue, session: session, afterDelivery: afterDelivery, onChange: onChange)
+        let delivery = CaptureDelivery(queue: queue, session: session, onChange: onChange)
         session.activate { await delivery.handle($0) }
         return (session, delivery)
     }

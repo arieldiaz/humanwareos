@@ -43,6 +43,9 @@
       "enabled": false
     }
   },
+  "attachments": {
+    "ttlHours": 168
+  },
   "tools": {
     "deny": [
       "image_generate"

@@ -12,7 +12,7 @@ Instance-owned declarative configuration lives one level up:
 
 ## Upgrade and activation
 
-Patches are applied by `scripts/openclaw-cutover.sh activate`, after the staged package is installed and before the gateway starts. Changing the pinned OpenClaw version means staging that version, re-checking every patch anchor against its stock text, and deleting what upstream fixed. There is no manual recipe; Doctor is not part of activation.
+Patches are applied by `scripts/openclaw-runtime.sh activate`, after the staged package is installed and before the gateway starts. Changing the pinned OpenClaw version means staging that version, re-checking every patch anchor against its stock text, and deleting what upstream fixed. There is no manual recipe; Doctor is not part of activation.
 
 `slack-plugin-root.mjs` selects the single installed Slack plugin generation of that version and fails closed if discovery is ambiguous; set `OPENCLAW_SLACK_PLUGIN_ROOT` to choose one explicitly.
 

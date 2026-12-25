@@ -26,6 +26,10 @@ test('derives status only from configured human actors and rejects ambiguity', (
   ], ['OWNER']), 'unknown');
 });
 
+test('a construction reaction from the owner is the waiting status', () => {
+  assert.equal(deriveHumanStatus([{name: 'construction', users: ['OWNER']}], ['OWNER']), 'waiting');
+});
+
 test('tool exists only in the exact configured Liv voice session', () => {
   const deps = {config, tokenFor: async () => 'token', call: async () => ({ok: true})};
   assert.ok(createVoiceSlackTool(context(), deps));
@@ -45,13 +49,14 @@ test('lists active threads with human-owned status', async () => {
       if (method === 'conversations.history') return {messages: [
         {ts: '3.0', text: 'Closed', reactions: [{name: 'white_check_mark', users: ['OWNER']}]},
         {ts: '2.0', text: 'Needs Ariel', reply_count: 2, reactions: [{name: 'raised_hand', users: ['OWNER']}]},
+        {ts: '1.5', text: 'Parked', reactions: [{name: 'construction', users: ['OWNER']}]},
         {ts: '1.0', text: 'Unclassified'},
       ], response_metadata: {next_cursor: ''}};
       throw new Error(method);
     },
   });
   const result = payload(await tool.execute('call-1', {action: 'list_threads', channel: '#humanware-os'}));
-  assert.deepEqual(result.threads.map(({id, status}) => ({id, status})), [{id: '2.0', status: 'act'}]);
+  assert.deepEqual(result.threads.map(({id, status}) => ({id, status})), [{id: '2.0', status: 'act'}, {id: '1.5', status: 'waiting'}]);
   assert.equal(result.truncated, false);
   assert.deepEqual(calls.map(({method}) => method), ['users.conversations', 'conversations.history']);
 });

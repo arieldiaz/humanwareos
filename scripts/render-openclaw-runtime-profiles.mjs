@@ -76,23 +76,26 @@ export function applyRuntimeProfiles(sourceConfig, catalog) {
   const sourceDefaultModels = source?.agents?.defaults?.models && typeof source.agents.defaults.models === "object" && !Array.isArray(source.agents.defaults.models)
     ? source.agents.defaults.models
     : {};
-  const globalModelPolicies = {};
 
-  const exposeGlobalModel = (model, selectedRuntime) => {
-    const prior = globalModelPolicies[model] ?? sourceDefaultModels[model] ?? {};
-    const priorRuntime = prior?.agentRuntime?.id;
-    if (priorRuntime && priorRuntime !== selectedRuntime) {
-      fail(`global model ${model} maps to conflicting runtimes ${priorRuntime} and ${selectedRuntime}`);
-    }
-    globalModelPolicies[model] = {...prior, agentRuntime: {id: selectedRuntime}};
-  };
+  // A provider names one runtime for all of its models, so a new model needs no edit.
+  const providerRuntimes = {};
+  for (const [profileId, profile] of Object.entries(profiles)) {
+    const selected = requireObject(profile, `profile ${profileId}`);
+    if (selected.enabled === false) continue;
+    const model = String(selected.model ?? "").trim();
+    if (!model.includes("/")) fail(`profile ${profileId} must use a provider/model reference`);
+    const runtime = runtimeId(selected);
+    if (!runtime && selected.runtime !== "acp") fail(`profile ${profileId} has no registered runtime id`);
+    if (!runtime) continue;
+    const provider = model.slice(0, model.indexOf("/"));
+    const prior = providerRuntimes[provider];
+    if (prior && prior.runtime !== runtime) fail(`provider ${provider} maps to conflicting runtimes ${prior.runtime} (${prior.profileId}) and ${runtime} (${profileId})`);
+    providerRuntimes[provider] ??= {runtime, profileId};
+  }
 
   const renderedAgents = entries.map(([id, agent]) => {
     const policy = requireObject(agentPolicies[id], `agent policy ${id}`);
-    const allowedProfiles = policy.allowedProfiles ?? catalog.allowedProfiles;
-    if (!Array.isArray(allowedProfiles)) fail(`agent ${id} has no allowed profiles`);
     const selectable = (profileId, role) => {
-      if (!allowedProfiles.includes(profileId)) fail(`agent ${id} cannot ${role} profile ${profileId}`);
       const selected = requireObject(profiles[profileId], `profile ${profileId}`);
       if (selected.enabled === false) fail(`agent ${id} cannot ${role} disabled profile ${profileId}`);
       return selected;
@@ -103,42 +106,25 @@ export function applyRuntimeProfiles(sourceConfig, catalog) {
     const escalationProfileId = String(policy.escalationProfile ?? "").trim();
     if (escalationProfileId) selectable(escalationProfileId, "escalate to");
     // The worker profile is what a spawned child runs on when the root names no
-    // model; an explicit sessions_spawn model from the allowlist still wins.
+    // model; an explicit sessions_spawn model still wins.
     const workerProfileId = String(policy.workerProfile ?? "").trim();
     const worker = workerProfileId ? selectable(workerProfileId, "delegate to") : null;
     const subagents = worker
       ? {subagents: {...(agent.subagents ?? {}), model: String(worker.model), ...(worker.reasoning ? {thinking: String(worker.reasoning)} : {})}}
       : {};
     const defaults = profileDefaults(profile);
-    const modelPolicies = agent.models && typeof agent.models === "object" && !Array.isArray(agent.models)
-      ? structuredClone(agent.models)
-      : {};
-    for (const allowedProfileId of allowedProfiles) {
-      const allowedProfile = requireObject(profiles[allowedProfileId], `profile ${allowedProfileId}`);
-      if (allowedProfile.enabled === false) continue;
-      const model = String(allowedProfile.model ?? "").trim();
-      if (!model.includes("/")) fail(`profile ${allowedProfileId} must use a provider/model reference`);
-      const selectedRuntime = runtimeId(allowedProfile);
-      if (!selectedRuntime && allowedProfile.runtime !== "acp") fail(`profile ${allowedProfileId} has no registered runtime id`);
-      if (selectedRuntime) {
-        const prior = modelPolicies[model] ?? {};
-        const priorRuntime = prior?.agentRuntime?.id;
-        if (priorRuntime && priorRuntime !== selectedRuntime) {
-          fail(`model ${model} maps to conflicting runtimes ${priorRuntime} and ${selectedRuntime}`);
-        }
-        modelPolicies[model] = {...prior, agentRuntime: {id: selectedRuntime}};
-        exposeGlobalModel(model, selectedRuntime);
-      }
-    }
-
     if (["native", "cli", "app-server"].includes(profile.runtime)) {
       const model = String(profile.model ?? "").trim();
       if (!model.includes("/")) fail(`profile ${profileId} must use a provider/model reference`);
       const priorModel = agent.model && typeof agent.model === "object" && !Array.isArray(agent.model) ? agent.model : {};
+      // An instance can bind a profile to one saved OpenClaw account. The
+      // `model@profile` primary is an explicit selection, so sessions created
+      // under another account move to it on their next turn.
+      const authProfile = profile.authProfile === undefined ? "" : String(profile.authProfile).trim();
+      if (profile.authProfile !== undefined && !/^[a-z0-9-]+:[^\s@]+$/.test(authProfile)) fail(`profile ${profileId} has an invalid authProfile`);
       return {
         ...agent,
-        model: {...priorModel, primary: model},
-        models: modelPolicies,
+        model: {...priorModel, primary: authProfile ? `${model}@${authProfile}` : model},
         ...defaults,
         ...subagents,
         runtime: {type: "embedded"},
@@ -155,7 +141,6 @@ export function applyRuntimeProfiles(sourceConfig, catalog) {
       setHarnessModel(source, harness, model, selectedHarnessModels);
       return {
         ...agent,
-        models: modelPolicies,
         ...defaults,
         ...subagents,
         runtime: {
@@ -181,22 +166,24 @@ export function applyRuntimeProfiles(sourceConfig, catalog) {
   if (catalog.defaultProfile) {
     const instanceDefault = requireObject(profiles[catalog.defaultProfile], `profile ${catalog.defaultProfile}`);
     if (instanceDefault.enabled === false) fail(`default profile ${catalog.defaultProfile} is disabled`);
-    const instanceRuntime = instanceDefault.runtime === "acp" ? "" : runtimeId(instanceDefault);
-    if (instanceRuntime) {
+    if (instanceDefault.runtime !== "acp") {
       const prior = source.agents.defaults?.model && typeof source.agents.defaults.model === "object" ? source.agents.defaults.model : {};
-      exposeGlobalModel(String(instanceDefault.model), instanceRuntime);
       defaultModel = {model: {...prior, primary: String(instanceDefault.model)}};
     }
   }
 
+  // Model selection is unrestricted: an explicit empty policy keeps OpenClaw from
+  // treating the model table as a legacy restriction. Exact entries stay for aliases
+  // and win over the provider rules.
+  const providerRules = Object.fromEntries(Object.entries(providerRuntimes).map(([provider, {runtime}]) => [
+    `${provider}/*`,
+    {...(sourceDefaultModels[`${provider}/*`] ?? {}), agentRuntime: {id: runtime}},
+  ]));
   source.agents.defaults = {
     ...(source.agents.defaults ?? {}),
     ...defaultModel,
-    models: globalModelPolicies,
-    modelPolicy: {
-      ...(source.agents.defaults?.modelPolicy ?? {}),
-      allow: Object.keys(globalModelPolicies),
-    },
+    models: {...sourceDefaultModels, ...providerRules},
+    modelPolicy: source.agents.defaults?.modelPolicy ?? {},
   };
 
   const sourceBindings = Array.isArray(source.bindings) ? source.bindings : [];

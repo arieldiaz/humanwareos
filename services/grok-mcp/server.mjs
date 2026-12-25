@@ -8,13 +8,31 @@ import { toNodeHandler, hostHeaderValidation, originValidation } from "@modelcon
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
-import { Bridge, validateConfig } from "./bridge.mjs";
+import { Store, VoiceIntake, itemType } from "../voice-intake/intake.mjs";
+import { Bridge, Refusal, validateConfig } from "./bridge.mjs";
 
 const RUNTIME_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const DEFAULT_CONFIG = resolve(RUNTIME_ROOT, "config/services/grok-mcp.json");
+const MAX_PHOTO = 8 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 1_048_576;
+// What one connector may send once its key is accepted.
+const CAPTURES_PER_HOUR = 30;
+const MAX_BATCH = 10;
 const IDENTIFIER = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
 const CONVERSATION = z.string().min(1).max(512);
+// A meal estimate a connector reports: the same fields and ceilings the health writer enforces, and nothing else.
+const grams = z.number().min(0).max(2_000);
+const MEAL_ITEM = z.strictObject({
+  name: z.string().trim().min(1).max(120), amount: z.string().trim().min(1).max(120).optional(),
+  kcal: z.number().min(0).max(10_000), proteinG: grams, carbsG: grams, fatG: grams,
+  fiberG: grams.optional(), sugarG: grams.optional(), saturatedFatG: grams.optional(), alcoholG: grams.optional(),
+  sodiumMg: z.number().min(0).max(50_000).optional(), caffeineMg: z.number().min(0).max(5_000).optional(), waterMl: z.number().min(0).max(10_000).optional(),
+});
+const MEAL = z.strictObject({
+  title: z.string().trim().min(1).max(120), kind: z.enum(["meal", "snack", "drink"]).optional(),
+  confidence: z.enum(["low", "medium", "high"]), assumptions: z.string().trim().min(1).max(600).optional(),
+  items: z.array(MEAL_ITEM).min(1).max(40),
+});
 const TIMESTAMP = z.string().max(64).refine((value) => !Number.isNaN(Date.parse(value)), "must be an ISO-8601 timestamp").optional();
 
 function result(value) {
@@ -29,8 +47,8 @@ function tool(handler) {
     try {
       return result(await handler(input));
     } catch (error) {
-      const message = error instanceof Error ? error.message : "bridge operation failed";
-      return { isError: true, content: [{ type: "text", text: message }] };
+      if (!(error instanceof Refusal)) console.error(`grok-mcp tool failed: ${error instanceof Error ? error.message : "unknown error"}`);
+      return { isError: true, content: [{ type: "text", text: error instanceof Refusal ? error.message : "the bridge could not complete this call" }] };
     }
   };
 }
@@ -117,7 +135,103 @@ export function buildMcpServer(bridge) {
     },
     tool((input) => bridge.stageArtifact(input)),
   );
+
+  if (bridge.client.capture === true) {
+    server.registerTool("capture", {
+      description: "Submit one photo and/or dictated note. Use meal for food consumed. Encode the actual photo programmatically as standard base64 without a data URI (8 MiB max). Retry unchanged including timestamp. A receipt means saved for the owner to see. To also add a meal to the owner's meal log, set context meal and send meal with your own estimate: title, confidence, and every food or drink as an item with kcal, proteinG, carbsG, fatG. It is logged as reported by ${label}, once per capture.",
+      inputSchema: {
+        context: z.enum(["meal", "journal", "place", "general"]),
+        capturedAt: z.iso.datetime({ offset: true }),
+        note: z.string().trim().min(1).max(20000).optional(),
+        photoBase64: z.string().min(1).max(4 * Math.ceil(MAX_PHOTO / 3)).optional(),
+        place: z.string().trim().min(1).max(100).optional(),
+        latitude: z.number().min(-90).max(90).optional(),
+        longitude: z.number().min(-180).max(180).optional(),
+        meal: MEAL.optional(),
+      },
+    }, tool(async ({ context, capturedAt, note, photoBase64, place, latitude, longitude, meal }) => {
+      if (!note && !photoBase64) throw new Refusal("photo or note required");
+      if ((latitude == null) !== (longitude == null)) throw new Refusal("send both coordinates");
+      if (meal) {
+        // Refused before anything is saved, so a capture and its meal are never half-accepted for a reason known now.
+        if (context !== "meal") throw new Refusal("a meal estimate needs context meal");
+        const age = Date.now() - Date.parse(capturedAt);
+        if (age < -300_000) throw new Refusal("capturedAt is in the future");
+        if (age > 366 * 86_400_000) throw new Refusal("capturedAt is more than a year ago");
+      }
+      const source = "mcp:" + bridge.client.id;
+      const form = new FormData();
+      const fields = { context, capturedAt, note, locationName: place, latitude, longitude,
+        deviceName: label, deviceModel: source, client: source };
+      for (const [key, value] of Object.entries(fields)) if (value != null) form.set(key, String(value));
+      if (photoBase64) {
+        const bytes = Buffer.from(photoBase64, "base64");
+        const type = itemType(bytes);
+        if (bytes.length > MAX_PHOTO || bytes.toString("base64") !== photoBase64 || type?.kind !== "photo") {
+          throw new Refusal("invalid photo");
+        }
+        form.set("file", new Blob([bytes]), "capture." + type.ext);
+      }
+      // Only enqueue. The existing intake worker owns all downstream effects.
+      const config = bridge.intakeConfig;
+      const dir = config.dataDir ?? resolve(bridge.dataRoot, "working/projects/voice-intake");
+      const evidenceRoot = config.evidenceRoot ?? resolve(bridge.dataRoot, "evidence/voice/captures");
+      const store = new Store(resolve(dir, "captures.sqlite3"));
+      let accepted;
+      try {
+        const intake = new VoiceIntake({ store, config, evidenceRoot });
+        accepted = await intake.accept(form, { tokenId: source, hourlyLimit: CAPTURES_PER_HOUR });
+      } catch (error) {
+        if (error.status === 429) throw new Refusal(`capture limit reached: ${CAPTURES_PER_HOUR} an hour; this one was not saved, retry it later`);
+        throw error.status ? new Refusal(error.message) : error;
+      } finally {
+        store.db.close();
+      }
+      if (!meal) return accepted;
+      // The capture is saved and under the hourly cap; the meal goes to the health log's own writer, once per capture.
+      try {
+        return { ...accepted, meal: await bridge.logCaptureMeal({ captureId: accepted.captureId, capturedAt, meal }) };
+      } catch (error) {
+        const reason = error instanceof Refusal ? error.message : "the health log could not be written";
+        throw new Refusal(`capture ${accepted.captureId} is saved but its meal was not logged: ${reason}; retry unchanged`);
+      }
+    }));
+  }
+
+  if (bridge.client.healthLog) {
+    server.registerTool(
+      "log_health_event",
+      {
+        description: `Append one event the owner reports to their health log: a meal, drink, reading, workout, check-in, sensation, medication or fast. Call once per event with a unique operationId; a retry with the same operationId changes nothing. This is write-only: it returns the entry id and status, and nothing in the log can be read back through ${label}. To correct an event you logged, send the corrected event with supersedes set to the id returned for it.`,
+        inputSchema: z.object({
+          operationId: IDENTIFIER,
+          domain: z.string().min(1).max(40).describe("food, sleep, readiness, activity, heart, weight, body_measurement, blood_pressure, workout, checkin, sensation, medication, fast or private"),
+          type: z.string().min(1).max(40).describe("lowercase name within the domain, such as meal, drink, reading, session or note"),
+          occurredAt: z.string().min(1).max(64).describe("when it happened, ISO 8601 with a UTC offset, never in the future"),
+          payload: z.record(z.string(), z.unknown()),
+          privacy: z.string().max(16).optional(),
+          note: z.string().max(2_000).optional(),
+          supersedes: IDENTIFIER.optional(),
+        }),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      },
+      tool((input) => bridge.logHealthEvent(input)),
+    );
+  }
   return server;
+}
+
+// A key-holding app's JSON-RPC batch is refused whole when it is over the cap, before any of its calls run.
+function batchLimited(handler) {
+  return {
+    fetch: async (request, options) => {
+      const parsedBody = await request.clone().json().catch(() => undefined);
+      if (Array.isArray(parsedBody) && parsedBody.length > MAX_BATCH) {
+        return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: `a batch may hold at most ${MAX_BATCH} messages` } }, { status: 400 });
+      }
+      return handler.fetch(request, { ...options, parsedBody });
+    },
+  };
 }
 
 function secureEqual(actual, expected) {
@@ -227,7 +341,7 @@ function json(res, status, body, headers = {}) {
   res.end(content);
 }
 
-export function createBridgeHttpServer({ config, dataRoot, token, ownerPassword, keys = {} }) {
+export function createBridgeHttpServer({ config, dataRoot, token, ownerPassword, intakeConfig = {}, keys = {} }) {
   validateConfig(config);
   if (!dataRoot || !resolve(dataRoot).startsWith("/")) throw new Error("HUMANWARE_DATA_ROOT must be absolute");
   if (!token || token.length < 32) throw new Error("GROK_MCP_TOKEN must contain at least 32 characters");
@@ -237,11 +351,12 @@ export function createBridgeHttpServer({ config, dataRoot, token, ownerPassword,
   const doors = new Map();
   for (const client of config.clients) {
     const bridge = new Bridge({ client, dataRoot });
+    bridge.intakeConfig = intakeConfig;
     const handler = createMcpHandler(() => buildMcpServer(bridge));
     const key = usableKey(keys[client.id], token);
     // A missing key closes that door's key access and leaves the other doors serving.
     if (client.keyEnv && !key) console.error(`grok-mcp: ${client.keyEnv} is missing or too short; key access to ${client.mountPath} is closed`);
-    doors.set(client.mountPath, { client, bridge, handler, key, nodeHandler: toNodeHandler(handler, { maxRequestBodySize: MAX_REQUEST_BYTES }) });
+    doors.set(client.mountPath, { client, bridge, handler, key, nodeHandler: toNodeHandler(client.keyEnv ? batchLimited(handler) : handler, { maxRequestBodySize: client.capture === true ? 12 * MAX_REQUEST_BYTES : MAX_REQUEST_BYTES }) });
   }
   const publicHost = new URL(config.publicOrigin).hostname;
   const validateHost = hostHeaderValidation([publicHost, "localhost", "127.0.0.1", "[::1]"]);
@@ -255,6 +370,7 @@ export function createBridgeHttpServer({ config, dataRoot, token, ownerPassword,
   const oauthClient = (clientId) => oauthClients.find((client) => client.oauth.clientId === clientId);
 
   const server = createServer(async (req, res) => {
+    if (!URL.canParse(req.url ?? "/", "http://localhost")) return json(res, 400, { error: "malformed URL" });
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
     if (path === "/health" && req.method === "GET") {
       try {
@@ -374,7 +490,9 @@ export async function loadRuntime() {
   const token = process.env.GROK_MCP_TOKEN;
   const ownerPassword = process.env.GROK_MCP_OWNER_PASSWORD;
   const keys = Object.fromEntries(config.clients.filter((client) => client.keyEnv).map((client) => [client.id, process.env[client.keyEnv]]));
-  return { config, dataRoot, token, ownerPassword, keys };
+  const intakeConfig = config.clients.some(client => client.capture === true)
+    ? JSON.parse(await readFile(resolve(dirname(configPath), "voice-intake/config.json"), "utf8")) : {};
+  return { config, dataRoot, token, ownerPassword, keys, intakeConfig };
 }
 
 if (process.argv[1] && await realpath(process.argv[1]) === fileURLToPath(import.meta.url)) {

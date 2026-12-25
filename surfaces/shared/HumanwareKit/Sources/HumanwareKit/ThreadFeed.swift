@@ -46,9 +46,9 @@ public struct ThreadSnapshot: Sendable, Equatable {
     }
 
     public var count: Int { groups.reduce(0) { $0 + $1.threads.count } }
-    /// Threads in every group except scheduled and closed.
+    /// Threads in every group except scheduled, waiting and closed.
     public var activeCount: Int {
-        groups.filter { $0.status != "scheduled" && $0.status != "closed" }.reduce(0) { $0 + $1.threads.count }
+        groups.filter { !["scheduled", "waiting", "closed"].contains($0.status) }.reduce(0) { $0 + $1.threads.count }
     }
 
     /// Decodes the feed, skipping malformed groups and threads. Throws when

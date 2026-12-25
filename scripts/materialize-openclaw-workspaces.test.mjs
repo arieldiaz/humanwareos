@@ -12,7 +12,7 @@ for (const keyed of [false, true]) test(`materializes and restores ${keyed ? "ca
     const runtime = join(root, "runtime", "current");
     const data = join(root, "data");
     const workspace = join(data, "working", "agents", "max");
-    const backup = join(data, "operations", "backups", "cutover");
+    const backup = join(data, "operations", "backups", "deploy");
     mkdirSync(join(runtime, "config"), {recursive: true});
     mkdirSync(join(runtime, "instructions", "openclaw", "max"), {recursive: true});
     mkdirSync(join(runtime, "instructions", "skills", "act"), {recursive: true});
@@ -22,6 +22,7 @@ for (const keyed of [false, true]) test(`materializes and restores ${keyed ? "ca
     writeFileSync(join(runtime, "instructions", "skills", "act", "SKILL.md"), "canonical act");
     writeFileSync(join(runtime, "config", "instance.json"), JSON.stringify({paths: {dataRoot: data}}));
     writeFileSync(join(data, "current", "memory", "index.md"), "memory");
+    writeFileSync(join(data, "current", "memory", "portrait.md"), "Reads at two speeds.\n");
     writeFileSync(join(workspace, "IDENTITY.md"), "starter identity");
     symlinkSync(join(data, "memory", "current", "index.md"), join(workspace, "MEMORY.md"));
     writeFileSync(join(workspace, "BOOTSTRAP.md"), "starter bootstrap");
@@ -35,6 +36,8 @@ for (const keyed of [false, true]) test(`materializes and restores ${keyed ? "ca
     assert.equal(lstatSync(join(workspace, "MEMORY.md")).isSymbolicLink(), false);
     assert.equal(readFileSync(join(workspace, "IDENTITY.md"), "utf8"), "IDENTITY.md");
     assert.equal(readFileSync(join(workspace, "MEMORY.md"), "utf8"), "MEMORY.md");
+    assert.equal(readFileSync(join(workspace, "USER.md"), "utf8"), "USER.md\n## The human\n\nReads at two speeds.\n");
+    assert.equal(readFileSync(join(runtime, "instructions", "openclaw", "max", "USER.md"), "utf8"), "USER.md");
     assert.equal(existsSync(join(workspace, "BOOTSTRAP.md")), false);
     assert.equal(readFileSync(join(workspace, "skills", "act", "SKILL.md"), "utf8"), "canonical act");
     assert.equal(existsSync(join(workspace, "skills", "shadow-status")), false);
@@ -57,7 +60,7 @@ test("projects the same canonical skills into every agent workspace", () => {
   try {
     const runtime = join(root, "runtime", "current");
     const data = join(root, "data");
-    const backup = join(data, "operations", "backups", "cutover");
+    const backup = join(data, "operations", "backups", "deploy");
     mkdirSync(join(runtime, "config"), {recursive: true});
     mkdirSync(join(runtime, "instructions", "skills", "act"), {recursive: true});
     writeFileSync(join(runtime, "instructions", "skills", "act", "SKILL.md"), "canonical act");

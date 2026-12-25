@@ -33,11 +33,69 @@ public enum CaptureAction: String, CaseIterable, Sendable, AppEnum {
         case .note: "square.and.pencil"
         }
     }
+
+    /// One word, for a small tile: the Home Screen widget's and the home screen's.
+    public var shortTitle: String {
+        switch self {
+        case .photo: "Photo"
+        case .voice: "Voice"
+        case .meal: "Meal"
+        case .note: "Note"
+        }
+    }
+}
+
+extension CaptureAction {
+    static let linkScheme = "humanware-capture"
+
+    /// The address a tile of the Home Screen widget opens the app with. iOS
+    /// hands a widget's link only to the widget's own app, so the scheme is
+    /// not registered and no other app can open the app this way.
+    public var link: URL { URL(string: "\(Self.linkScheme)://\(rawValue)") ?? URL(fileURLWithPath: "/") }
+
+    /// The action a widget tile's link names, or nil for any other address.
+    public init?(link: URL) {
+        guard link.scheme == Self.linkScheme, let name = link.host() else { return nil }
+        self.init(rawValue: name)
+    }
+}
+
+/// Widget kinds the app names when it asks the system to redraw one.
+public enum CaptureWidgetKind {
+    /// The Lock Screen's Today widget, which draws the dashboard feed.
+    public static let today = "humanware.lock.today"
+}
+
+/// What the recording intent knows about one start, for the diagnostic.
+public struct HandsFreeRequest: Sendable {
+    /// When `perform` began.
+    public var asked: Date
+    /// iOS 27's `isVoiceOnly`: Siri with no screen to show anything on. Nil
+    /// before iOS 27. The system says nothing else about what ran an intent,
+    /// so the Action button, a control, Shortcuts and Siri on a lit screen
+    /// cannot be told apart.
+    public var voiceOnly: Bool?
+
+    public init(asked: Date = Date(), voiceOnly: Bool? = nil) {
+        self.asked = asked
+        self.voiceOnly = voiceOnly
+    }
+
+    public var startedBy: String {
+        switch voiceOnly {
+        case true?: "Siri, voice only"
+        case false?: "the recording intent, not voice only (the Action button, a control, Shortcuts, or Siri with the screen)"
+        case nil: "the recording intent (this iOS does not say whether by voice only)"
+        }
+    }
 }
 
 /// What the intents drive: the app's `CaptureCenter`, registered at launch.
 @MainActor public protocol CaptureControlling: AnyObject {
-    func startRecording() async throws
+    /// Starts recording without the app on screen. Throws a one-sentence
+    /// `CaptureIntentError` for a failure it knows before it returns; returns
+    /// false if a recording was already running or starting.
+    func startHandsFree(_ request: HandsFreeRequest) async throws -> Bool
     func stopRecording() async
     /// Brings the Capture screen forward already doing this.
     func open(_ action: CaptureAction)
@@ -67,10 +125,23 @@ public struct CaptureIntentError: Error, CustomLocalizedStringResourceConvertibl
 /// launch the app's process without opening the app to run it, and lets that
 /// process start the Live Activity from the background.
 ///
+/// Siri says nothing on success (the start tone is the signal). A failure
+/// known before `perform` returns is thrown as one sentence, which is how an
+/// intent reports failure to the system; on a phone Siri has run three failed
+/// starts without the owner hearing anything, so the failure tone and the
+/// diagnostic note in the inbox do not depend on it (see `CaptureCenter`).
+///
 /// Compiled for the iPhone simulator and iPhoneOS SDKs, never run on a device.
 public struct StartCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
     public static let title: LocalizedStringResource = "Start Capture"
     public static let description = IntentDescription("Records a voice note for your inbox. Stop it from the Lock Screen or the app.")
+    /// Stated, not left to the default, which is the same value: the build's
+    /// intent metadata records whether an intent states its policy
+    /// (`isAuthPolExplicit`), and a start from a pocket must never wait for an
+    /// unlock. Nothing else here may ask for one either: no foreground mode,
+    /// and it never opens the app. `check-intent-metadata.py` fails a build
+    /// where any of that changes.
+    public static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     public init() {}
 
@@ -79,11 +150,11 @@ public struct StartCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
         guard let target = CaptureIntentTarget.current else {
             throw CaptureIntentError("Open the app once to finish setting it up, then try again.")
         }
-        do {
-            try await target.startRecording()
-        } catch {
-            throw CaptureIntentError((error as? LocalizedError)?.errorDescription ?? "Recording could not start.")
-        }
+        var request = HandsFreeRequest()
+        if #available(iOS 27.0, *) { request.voiceOnly = systemContext.isVoiceOnly }
+        // No spoken dialog on success: the start tone is the signal, and Siri
+        // speaking over a microphone that has just opened could interrupt it.
+        _ = try await target.startHandsFree(request)
         return .result()
     }
 }
@@ -93,6 +164,9 @@ public struct StartCaptureIntent: AudioRecordingIntent, LiveActivityIntent {
 public struct StopCaptureIntent: LiveActivityIntent {
     public static let title: LocalizedStringResource = "Stop Capture"
     public static let description = IntentDescription("Stops the voice note and saves it on this device, then sends it.")
+    /// Stated for the same reason as the start's: "Stop … log" comes from the
+    /// same pocket.
+    public static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     public init() {}
 

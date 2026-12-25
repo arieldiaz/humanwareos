@@ -277,6 +277,36 @@ class SessionRecordsTest(unittest.TestCase):
         self.assertEqual((again["bytes"], again["transcriptLines"]), (0, 0))
         self.assertEqual(tree(self.f.data), before)
 
+    def test_staged_attachments_are_copied_once_per_content_and_outlive_the_cache(self):
+        inbound, root = self.f.state / "media" / "inbound", self.f.data / "evidence" / "sessions" / "attachments"
+        (inbound / "kept").mkdir(parents=True)
+        for name, data in (("a.PNG", b"shot"), ("b.png", b"shot"), ("kept/memo.m4a", b"voice"), (".c.png.tmp", b"half"), ("odd", b"bare")):
+            (inbound / name).write_bytes(data)
+        self.assertEqual(self.write()["attachments"], {"staged": 4, "indexed": 4, "copied": 3})
+        sha = {data: hashlib.sha256(data).hexdigest() for data in (b"shot", b"voice", b"bare")}
+        self.assertEqual(tree(root).keys() - {"index.jsonl"}, {sha[b"shot"] + ".png", sha[b"voice"] + ".m4a", sha[b"bare"]})
+        index = [json.loads(line) for line in (root / "index.jsonl").read_text().splitlines()]
+        self.assertEqual([(line["name"], line["file"], line["bytes"]) for line in index],
+                         [("a.PNG", sha[b"shot"] + ".png", 4), ("b.png", sha[b"shot"] + ".png", 4), ("kept/memo.m4a", sha[b"voice"] + ".m4a", 5), ("odd", sha[b"bare"], 4)])
+        self.assertEqual(stat.S_IMODE((root / index[0]["file"]).stat().st_mode), 0o600)
+        before = tree(self.f.data)
+        (inbound / "a.PNG").unlink()
+        (inbound / "c.png").write_bytes(b"later")
+        self.assertEqual(R.capture_attachments(self.f.stores), {"staged": 4, "indexed": 1, "copied": 1})
+        after = tree(self.f.data)
+        self.assertEqual({name: value for name, value in after.items() if name in before and not name.endswith("index.jsonl")},
+                         {name: value for name, value in before.items() if not name.endswith("index.jsonl")})
+        self.assertEqual(R.capture_attachments(self.f.stores)["indexed"], 0)
+        self.assertEqual(tree(self.f.data), after)
+        self.assertEqual(R.verify_attachments(self.f.stores), [])
+        (root / index[2]["file"]).write_bytes(b"tampered")
+        self.assertEqual(R.verify_attachments(self.f.stores), [f"{index[2]['file']}: copy does not match its recorded hash"])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = R.main(["--data-root", str(self.f.data), "--openclaw-state", str(self.f.state), "--claude-root", str(self.f.claude),
+                           "--codex-home", str(self.f.codex), "--cursor-root", str(self.f.cursor), "verify", "--all"])
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL attachments:", out.getvalue())
+
     def test_stores_are_read_only_and_nothing_is_written_outside_the_data_root(self):
         stores = [self.f.state, self.f.claude, self.f.codex, self.f.cursor]
         modes = {}
@@ -361,19 +391,21 @@ class SessionRecordsTest(unittest.TestCase):
             report("d", "slack:C9:1.1", fable, {"input": 7, "output": 7, "cacheRead": 7, "cacheWrite": 0}),
             report("e", local, "ollama/qwen3-coder:30b", {"input": 900, "output": 100}, "w2"),
             {"schemaVersion": 3, "id": "spawn", "ts": "2026-11-20T12:20:00Z", "kind": "run.spawned", "logicalSessionId": LOGICAL, "runId": "w1",
-             "sourceRef": {"type": "raw", "id": "spawn"}, "run": {"childRunId": "w1", "childSessionId": worker, "parentSessionId": LOGICAL, "rootSessionId": LOGICAL}},
+             "sourceRef": {"type": "raw", "id": "spawn"}, "run": {"childRunId": "w1", "childSessionId": worker, "parentSessionId": LOGICAL, "rootSessionId": LOGICAL,
+                                                                    "purpose": "repo-scout", "harness": "openclaw"}},
             *({"schemaVersion": 3, "id": f"local-{kind}", "ts": ts, "kind": f"run.{kind}", "logicalSessionId": LOGICAL, "runId": "w2", "sourceRef": {"type": "raw", "id": kind},
                "cost": {"status": "unavailable", "usageId": "run:w2"}, "run": dict({"childRunId": "w2", "childSessionId": local, "parentSessionId": LOGICAL,
-                                                                                     "rootSessionId": LOGICAL, "model": "ollama/qwen3-coder:30b"}, **extra)}
+                                                                                     "rootSessionId": LOGICAL, "model": "ollama/qwen3-coder:30b",
+                                                                                     "purpose": "document-extract", "harness": "openclaw"}, **extra)}
               for kind, ts, extra in (("spawned", "2026-11-20T12:25:00Z", {}), ("completed", "2026-11-20T12:25:12Z", {"status": "ok", "durationMs": 12000}))),
         ]) + "\n")
         usage = self.seal({"closeId": "c1", "closedAt": R.iso(START), "steps": {"capture": {}}})["usage"]
         self.assertEqual(usage, {"amount": 53.0, "reports": 4, "unavailable": 1, "tokens": {
             "input": 1501900, "output": 150200, "cacheRead": 15000000, "cacheWrite": 0, "cacheWrite1h": 2000000, "total": 18652100}, "workers": [
             # A registry run that names no model takes the one its usage reports observed; one not yet ended has no status.
-            {"runId": "w1", "model": fable, "local": False, "status": None, "startedAt": "2026-11-20T12:20:00Z", "durationMs": None, "tokens": 5550000, "amount": 7.0},
+            {"runId": "w1", "purpose": "repo-scout", "model": fable, "harness": "openclaw", "local": False, "status": None, "startedAt": "2026-11-20T12:20:00Z", "durationMs": None, "tokens": 5550000, "amount": 7.0},
             # A local model has no API price: its tokens count and its amount is zero, whatever token classes it reports.
-            {"runId": "w2", "model": "ollama/qwen3-coder:30b", "local": True, "status": "ok", "startedAt": "2026-11-20T12:25:00Z", "durationMs": 12000, "tokens": 1000, "amount": 0.0}]})
+            {"runId": "w2", "purpose": "document-extract", "model": "ollama/qwen3-coder:30b", "harness": "openclaw", "local": True, "status": "ok", "startedAt": "2026-11-20T12:25:00Z", "durationMs": 12000, "tokens": 1000, "amount": 0.0}]})
         self.assertNotIn("usage", self.seal({"closeId": "c1", "steps": {"ledger": {}}}), "only the capture step reads the ledger")
         recorded = json.loads((self.f.folder() / "usage.json").read_text())
         self.assertEqual(recorded["rollup"], usage, "the folder names its workers and carries the same roll-up")

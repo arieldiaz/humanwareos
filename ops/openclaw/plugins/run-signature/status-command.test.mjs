@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {setThreadStatusTool} from "./status-command.mjs";
+import {queueThreadStatus, setThreadStatusTool} from "./status-command.mjs";
 
 const context = {
   messageChannel: "slack",
@@ -31,6 +31,18 @@ test("queues an explicit bot-owned root status command the projector holds until
     hold: true,
     requestedBy: "max",
   });
+});
+
+test("accepts waiting and queues 🚧 Waiting with hold; a list `when` is journaled as names", async () => {
+  const writes = [];
+  const tool = setThreadStatusTool(context, {dataRoot: "/data", makeDir: async () => {}, append: async (_path, content) => writes.push(JSON.parse(content)), id: () => "two"});
+  assert.equal((await tool.execute("call", {status: "waiting"})).isError, undefined);
+  assert.ok(tool.parameters.properties.status.enum.includes("waiting"));
+  assert.equal(writes[0].status, "🚧 Waiting");
+  assert.equal(writes[0].hold, true);
+  await queueThreadStatus("/data", {route: {channel: "C123", threadId: "1790050400.000001"}, status: "act", when: ["scheduled", "waiting"], id: "three"},
+    {makeDir: async () => {}, append: async (_path, content) => writes.push(JSON.parse(content))});
+  assert.deepEqual(writes[1].when, ["🗓️ Scheduled", "🚧 Waiting"]);
 });
 
 test("is Slack-thread-only and rejects stale invocations", async () => {

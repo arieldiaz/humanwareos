@@ -53,7 +53,7 @@ def bounded_sessions(sessions: list[dict], limit: int = MAX_SESSIONS) -> list[di
     actionable = [
         item for item in sessions
         if item["status"] in {"active", "needs_you"}
-        or (item.get("workflow") or {}).get("state") == "scheduled"
+        or (item.get("workflow") or {}).get("state") in {"scheduled", "waiting"}
     ]
     history = [item for item in sessions if item not in actionable]
     return actionable + history[:max(0, limit - len(actionable))]
@@ -191,7 +191,8 @@ def run_events(runs, entries, logical_by_key):
         model = run.get("model") or "/".join(filter(None, (entry.get("modelProvider"), entry.get("model")))) or None
         meta = {"childRunId": run_id, "childSessionId": logical(child_key), "parentRunId": run.get("requesterTurnRunId"),
                 "parentSessionId": logical(parent_key), "rootSessionId": logical(root(child_key)),
-                "model": model, "reasoning": entry.get("thinkingLevel")}
+                "model": model, "reasoning": entry.get("thinkingLevel"),
+                "purpose": run.get("taskName") or run.get("label"), "harness": run.get("runtime") or "openclaw"}
         common = {"session_id": meta["parentSessionId"], "run_id": run_id, "reason_code": "observed",
                   "actor": {"identity": run.get("requesterAgentId")},
                   "source_ref": {"type": "raw", "id": f"openclaw:subagent-run:{run_id}", "localOnly": True}}
@@ -595,6 +596,7 @@ OUTBOUND_LIFECYCLE = {
     "act": ("needs_you", "raised_hand"),
     "working": ("active", "arrows_counterclockwise"),
     "scheduled": ("scheduled", "calendar"),
+    "waiting": ("waiting", "construction"),
     "closed": ("completed", "white_check_mark"),
 }
 

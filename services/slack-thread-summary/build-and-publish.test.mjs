@@ -10,6 +10,8 @@ test("maps only explicit open lifecycle states", () => {
   assert.equal(lifecycleForSession({ channelId: "C1", threadId: "2", workflow: { state: "needs_you", emoji: "raised_hand" } }), "act");
   assert.equal(lifecycleForSession({ channelId: "C1", threadId: "3", workflow: { state: "needs_you" } }), "clarify");
   assert.equal(lifecycleForSession({ channelId: "C1", threadId: "4", workflow: { state: "scheduled" } }), "scheduled");
+  assert.equal(lifecycleForSession({ channelId: "C1", threadId: "4", workflow: { state: "waiting" } }), "waiting");
+  assert.equal(lifecycleForSession({ channelId: "C1", threadId: "4", workflow: { emoji: "construction" } }), "waiting");
   assert.equal(lifecycleForSession({ channelId: "C1", threadId: "5", status: "idle" }), null);
   assert.equal(lifecycleForSession({ channelId: "C1", threadId: "6", status: "completed" }), null);
   assert.equal(lifecycleForSession({ channelId: "C1", threadId: "7", status: "active" }), null);
@@ -24,13 +26,15 @@ test("builds a versioned projection with source bounds", () => {
       { channelId: "C1", threadId: "1", updatedAt: "2026-08-24T10:00:00Z", workflow: { state: "active" } },
       { channelId: "C1", threadId: "2", updatedAt: "2026-08-24T11:00:00Z", workflow: { state: "needs_you" } },
       { channelId: "C1", threadId: "3", updatedAt: "2026-08-24T11:30:00Z", status: "idle" },
+      { channelId: "C1", threadId: "4", updatedAt: "2026-08-24T11:45:00Z", workflow: { state: "waiting" } },
     ],
   }, now);
-  assert.deepEqual(projection.counts, { active: 1, clarify: 1, act: 0, scheduled: 0 });
-  assert.equal(projection.totalOpen, 2);
+  assert.deepEqual(projection.counts, { active: 1, clarify: 1, act: 0, scheduled: 0, waiting: 1 });
+  assert.equal(projection.totalOpen, 3);
   assert.equal(projection.source.earliestActivityAt, "2026-08-24T10:00:00Z");
-  assert.equal(projection.source.latestActivityAt, "2026-08-24T11:00:00Z");
+  assert.equal(projection.source.latestActivityAt, "2026-08-24T11:45:00Z");
   assert.match(renderMessage(projection, now), /Open Slack threads/);
+  assert.match(renderMessage(projection, now), /🚧 \*1\*/);
 });
 
 test("fails closed on stale input", () => {

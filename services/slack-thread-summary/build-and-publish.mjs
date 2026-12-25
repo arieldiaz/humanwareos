@@ -25,13 +25,14 @@ export function missingRequiredConfig({ dryRun = false } = {}) {
   return missing;
 }
 
-export const STATES = ["active", "clarify", "act", "scheduled"];
+export const STATES = ["active", "clarify", "act", "scheduled", "waiting"];
 
 export function lifecycleForSession(session) {
   if (!session?.channelId || !session?.threadId) return null;
   if (session.status === "completed") return null;
   const workflow = session.workflow ?? {};
   if (workflow.state === "completed") return null;
+  if (workflow.state === "waiting" || workflow.emoji === "construction") return "waiting";
   if (workflow.state === "scheduled" || workflow.emoji === "calendar") return "scheduled";
   if (workflow.state === "needs_you") {
     return workflow.emoji === "raised_hand" ? "act" : "clarify";
@@ -84,7 +85,7 @@ export function renderMessage(projection, date = new Date(projection.generatedAt
   const { counts } = projection;
   return [
     `*Open Slack threads · ${day}*`,
-    `🔄 *${counts.active}*  ·  ❓ *${counts.clarify}*  ·  ✋ *${counts.act}*  ·  🗓️ *${counts.scheduled}*`,
+    `🔄 *${counts.active}*  ·  ❓ *${counts.clarify}*  ·  ✋ *${counts.act}*  ·  🗓️ *${counts.scheduled}*  ·  🚧 *${counts.waiting}*`,
   ].join("\n");
 }
 

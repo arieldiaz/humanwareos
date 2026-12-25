@@ -29,18 +29,18 @@ export function closeThreadTool(context, {lifecycle}) {
   if (!route) return;
   return {
     name: "close_thread",
-    description: "Close this Slack thread. Call it only when the owner asks to close the thread, after finishing the other requested work. You write the session's two summaries; the host records closure, seals the session record with them and posts the close report, which leads with your summary, at once. Your final reply follows it. Do not announce the closure, repeat the summary or touch any other state after calling it.",
+    description: "Close this Slack thread. Call it only when the owner asks to close the thread, after finishing the other requested work, and never while a decision is open with the owner: ask, and close after the answer. You write the session's two summaries; the host records closure, seals the session record with them and posts the close report, which leads with your summary, at once. That report is your reply to the owner: end the turn with exactly NO_REPLY and touch no other state after calling it.",
     parameters: {type: "object", additionalProperties: false, required: ["summary", "technical"], properties: {
-      summary: {type: "string", description: "For the owner, two to four plain sentences in one paragraph: what was asked, what was decided, what changed, and what is still open. No headings, lists or internal identifiers."},
+      summary: {type: "string", description: "Your whole answer to the owner in concise Markdown: what was asked, what was decided, what changed, what remains open, and who owns it. Use short paragraphs or bullets when they make the outcome easier to scan. Omit internal identifiers unless the decision turns on them."},
       technical: {type: "string", description: "For whoever picks this work up later, in Markdown: repositories, pull requests, files and services touched, the commands that mattered, the evidence read, and known gaps."},
-      followUps: {type: "array", items: {type: "string"}, description: "Work still open after this close, one short item each. Omit when nothing is open."},
+      followUps: {type: "array", items: {type: "string"}, description: "Work still open after this close that needs no decision from the owner, one short item each. Omit when nothing is open."},
       retry: {type: "boolean", description: "Only to finish an earlier close whose report named a step that was not saved: runs just the missing or failed steps and keeps the summaries that close recorded."},
     }},
     // No sender check: OpenClaw hands external-harness runs senderIsOwner=false
     // unconditionally, so the owner's request as the agent understood it is the authority.
     async execute(_toolCallId, params) {
       const text = value => typeof value === "string" ? value.trim() : "";
-      const summaries = {summary: text(params?.summary).replace(/\s*\n\s*/g, " "), technical: text(params?.technical),
+      const summaries = {summary: text(params?.summary), technical: text(params?.technical),
         followUps: (Array.isArray(params?.followUps) ? params.followUps : []).map(text).filter(Boolean)};
       if (!summaries.summary || !summaries.technical) return reply("close_thread needs both summary and technical; nothing was closed.", true);
       let failed;
@@ -50,12 +50,18 @@ export function closeThreadTool(context, {lifecycle}) {
       } catch (error) {
         return reply(message(error), true);
       }
-      if (failed?.length) return reply(`Closed, but these close steps failed: ${failed.join("; ")}. The thread already says so. Put the complete answer to the owner's message in your final response, with one plain line about the failure.`);
-      return reply("Closed: the lifecycle record, session record and close report are done. Put the complete answer to the owner's message in your final response and do nothing else.");
+      const outcome = failed?.length ? `Closed, but these close steps failed: ${failed.join("; ")}.` : "Closed: the lifecycle record, session record and close report are done.";
+      const lost = step => failed?.some(line => line.startsWith(step));
+      // The report is the one post, and the reply, only when this call posted it. It names every failed step but
+      // itself and the Notion queue that follows it; a retry answers "finish closing", which no report does.
+      if (lost(STEPS.post) || lost("close sequence")) return reply(`${outcome} The close report did not post: put the complete answer to the owner's message in your final response, with one plain line about the failure.`);
+      if (params?.retry === true || lost(STEPS.notion)) return reply(`${outcome} The thread does not say this: your final response is one plain line that does.`);
+      return reply(`${outcome} The close report is your reply to the owner${failed?.length ? " and names the failure" : ""}: end the turn with exactly NO_REPLY, because anything else posts a second message.`);
     },
   };
 }
 
+const RESTING = ["act", "scheduled", "waiting"];
 const SCHEDULER = Symbol.for("humanware.scheduler");
 
 // The Slack thread a scheduled job wakes or posts into, if any.
@@ -146,7 +152,8 @@ export function registerHostClose(api, {
       .map(name => `${STEPS[name]} (${close.steps[name]?.error ?? "not run"})`);
   }
 
-  // A run that ends with a wake pending for its thread leaves the thread on the calendar, not with the human.
+  // A run that ends with a wake pending for its thread leaves the thread resting, not with the human: on the calendar
+  // for a wake at a fixed time, waiting for one a condition gates.
   // OpenClaw hands the scheduler to gateway hooks only, and the plugin instance that ends a run is not always
   // one that received them, so every instance in the process shares the newest handle. A run that ends
   // without one returns the thread to the human and journals the fault.
@@ -156,7 +163,11 @@ export function registerHostClose(api, {
       const cron = globalThis[SCHEDULER]?.();
       if (!cron?.list) throw new Error("this process holds no scheduler handle");
       const jobs = await cron.list();
-      if (jobs.some(job => job.enabled !== false && job.state?.nextRunAtMs > Date.now() && slackRouteKey(wakeRoute(job)) === conversation)) return "scheduled";
+      const mine = jobs.filter(job => job.enabled !== false && slackRouteKey(wakeRoute(job)) === conversation);
+      // A trigger script or a watcher (stream, event, on-exit) gates the wake on a condition; only a time has a next run.
+      const gated = job => job.trigger?.script || (job.schedule?.kind && !["at", "every", "cron"].includes(job.schedule.kind));
+      if (mine.some(gated)) return "waiting";
+      if (mine.some(job => job.state?.nextRunAtMs > Date.now())) return "scheduled";
     } catch (error) {
       await appendFaultJournal({reason: `Scheduled status for ${conversation}: ${message(error)}`});
     }
@@ -169,8 +180,10 @@ export function registerHostClose(api, {
     record: async turn => {
       const dataRoot = dataRootFor(turn.accountId);
       // The close tool can be answered by another process, so the ledger, not this one's memory, says whether
-      // the owner closed the thread during the run. A closed thread stays closed at that run's end.
-      if (turn.status === "act" && await threadClosed(dataRoot, turn.route.channel, turn.route.threadId)) return;
+      // the owner closed the thread during the run. A closed thread stays closed at that run's end and when that
+      // run reports a start again; a run the ledger had not admitted before the close reopens it.
+      if (turn.status !== "closed" && await threadClosed(dataRoot, turn.route.channel, turn.route.threadId,
+        turn.status === "working" ? {admitted: turn.runId} : undefined)) return;
       await recordRunLifecycle({dataRoot, channel: turn.route.channel, threadId: turn.route.threadId, status: turn.status,
         agent: turn.accountId, sessionKey: turn.sessionKey, runId: turn.runId, recovery: turn.recovery});
       if (turn.status === "closed") return;
@@ -188,6 +201,8 @@ export function registerHostClose(api, {
   });
 
   const lifecycleHook = transition => async (event, ctx) => {
+    // A manual /compact has no run: OpenClaw names its model call `<sessionId>:compaction:<id>`, and no agent_end follows.
+    if (String(event.runId ?? ctx.runId).startsWith(`${event.sessionId ?? ctx.sessionId}:compaction:`)) return;
     try { await lifecycle[transition]({sessionKey: event.sessionKey ?? ctx.sessionKey, runId: event.runId ?? ctx.runId}); }
     catch (error) { await appendFaultJournal({runId: event.runId ?? ctx.runId, reason: `Lifecycle ${transition}: ${String(error)}`}); }
   };
@@ -199,7 +214,7 @@ export function registerHostClose(api, {
     if (dataRoot) capture(sessionRecordId(sessionKey), dataRoot);
   });
   // A gateway that stopped mid-run never recorded the run's end. Whatever the ledger still shows working at
-  // startup, and this process is not running, goes back to the human or the calendar.
+  // startup, and this process is not running, goes back to the human or to a pending wake.
   async function settleInterrupted() {
     const dataRoots = new Set([undefined, ...Object.keys(api.config?.channels?.slack?.accounts ?? {})].map(dataRootFor).filter(Boolean));
     for (const dataRoot of dataRoots) {
@@ -218,7 +233,7 @@ export function registerHostClose(api, {
     try { await settleInterrupted(); }
     catch (error) { await appendFaultJournal({reason: `Lifecycle startup settle: ${message(error)}`}); }
   });
-  // A wake added or removed moves a resting thread between the human and the calendar. The write is
+  // A wake added or removed moves a resting thread among the human, the calendar and waiting. The write is
   // conditional, so a working, closed, owner-held or human-owned root is never touched: during a run the
   // projector drops it and the run's end decides.
   api.on("cron_changed", async (event, ctx) => {
@@ -228,7 +243,7 @@ export function registerHostClose(api, {
     if (!route || isExcludedChannel(route.channel)) return;
     try {
       const status = await resting(conversation);
-      await queueThreadStatus(dataRootFor(agent ?? undefined), {route, status, when: status === "scheduled" ? "act" : "scheduled",
+      await queueThreadStatus(dataRootFor(agent ?? undefined), {route, status, when: RESTING.filter(name => name !== status),
         requestedBy: agent, id: `${conversation}:cron:${event.jobId}:${event.action}:${Date.now()}`});
     } catch (error) {
       await appendFaultJournal({reason: `Scheduled status for ${conversation}: ${message(error)}`});
@@ -238,7 +253,7 @@ export function registerHostClose(api, {
     const params = event.params ?? {};
     const emoji = String(params.emoji ?? "").replaceAll(":", "");
     if (/(?:^|__)message$/.test(event.toolName) && params.action === "react" &&
-        (!emoji || ["arrows_counterclockwise", "raised_hand", "hand", "calendar", "white_check_mark", "🔄", "✋", "🗓", "🗓️", "✅"].includes(emoji)))
+        (!emoji || ["arrows_counterclockwise", "raised_hand", "hand", "calendar", "construction", "white_check_mark", "🔄", "✋", "🗓", "🗓️", "🚧", "✅"].includes(emoji)))
       return {block: true, blockReason: "Slack root status is written by the host from the run ledger; use set_thread_status for an explicit owner request"};
   });
   api.registerTool?.({contextVersion: 2, create: context => closeThreadTool(context, {lifecycle})}, {name: "close_thread"});

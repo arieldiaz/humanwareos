@@ -16,6 +16,7 @@ SCRIPT = pathlib.Path(__file__).parents[1] / "build-session-console.py"
 SPEC = importlib.util.spec_from_file_location("session_console", SCRIPT)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
+import openclaw_sessions  # noqa: E402  (the builder put ops/lib on sys.path)
 
 
 class SessionConsoleTest(unittest.TestCase):
@@ -24,12 +25,13 @@ class SessionConsoleTest(unittest.TestCase):
             {"id": "new-completed", "status": "completed"},
             {"id": "older-open", "status": "needs_you"},
             {"id": "scheduled", "status": "idle", "workflow": {"state": "scheduled"}},
+            {"id": "waiting", "status": "idle", "workflow": {"state": "waiting"}},
             {"id": "stale-error", "status": "error"},
             {"id": "old-completed", "status": "completed"},
         ]
         self.assertEqual(
             [item["id"] for item in MODULE.bounded_sessions(sessions, limit=1)],
-            ["older-open", "scheduled"],
+            ["older-open", "scheduled", "waiting"],
         )
 
     def test_builds_redacted_append_only_ledger_and_shared_session(self):
@@ -103,6 +105,11 @@ class SessionConsoleTest(unittest.TestCase):
             MODULE.classify({"runStatuses": ["done"], "updatedAt": "2026-08-01T00:00:00Z"}, workflow, datetime.now(timezone.utc)),
             "needs_you",
         )
+
+    def test_waiting_status_set_event_maps_to_the_waiting_state(self):
+        events = [{"kind": "status.set", "ts": "2026-08-24T15:00:00Z", "details": {"threadId": "123.45", "status": "waiting"}}]
+        workflow = MODULE.workflow_states(events)["123.45"]
+        self.assertEqual((workflow["state"], workflow["emoji"], workflow["outbound"]), ("waiting", "construction", "waiting"))
 
     def test_legacy_reaction_does_not_create_outbound_status(self):
         events = [{
@@ -215,7 +222,8 @@ class SubagentRunCaptureTest(unittest.TestCase):
 
     def add_run(self, run_id, child, parent, ended=None):
         payload = {'childSessionKey': child, 'requesterSessionKey': parent, 'requesterAgentId': 'liv',
-                   'createdAt': 1787300000000, 'task': 'SYNTHETIC PRIVATE BRIEF', 'execution': {'status': 'running'}}
+                   'createdAt': 1787300000000, 'task': 'SYNTHETIC PRIVATE BRIEF', 'taskName': 'synthetic-purpose',
+                   'runtime': 'subagent', 'execution': {'status': 'running'}}
         if ended:
             payload['execution'] = {'status': 'terminal', 'startedAt': 1787300000000, 'endedAt': 1787300000000 + ended[1],
                                     'outcome': {'status': ended[0], 'elapsedMs': ended[1]}}
@@ -270,13 +278,15 @@ class SubagentRunCaptureTest(unittest.TestCase):
         completed = {row['runId']: row for row in self.ledger() if row['kind'] == 'run.completed'}
         self.assertEqual({(row['cost']['status'], json.dumps(row['cost']['tokens'])) for row in completed.values()}, {('unavailable', '{}')})
         self.assertEqual((completed['run-a']['outcome'], completed['run-d']['outcome']), ('succeeded', 'failed'))
+        self.assertEqual((completed['run-a']['run']['purpose'], completed['run-a']['run']['harness']), ('synthetic-purpose', 'subagent'))
         self.assertEqual((completed['run-b']['run']['parentSessionId'], completed['run-b']['run']['rootSessionId']), ('openclaw:liv:child-a', 'slack:C1:123.45'))
 
         session = self.session(result)
         self.assertEqual(session['workerRuns'], 4)
         self.assertEqual([run['runId'] for run in session['runs']], ['run-a', 'run-c', 'run-d'])
         worker = session['runs'][0]
-        self.assertEqual((worker['model'], worker['reasoning'], worker['durationMs']), ('p/m', 'high', 60000))
+        self.assertEqual((worker['purpose'], worker['harness'], worker['model'], worker['reasoning'], worker['durationMs']),
+                         ('synthetic-purpose', 'subagent', 'p/m', 'high', 60000))
         self.assertEqual((worker['tokens']['total'], worker['cost']), (1_100_000, {'amount': 2.0, 'reports': 2, 'unavailable': 0}))
         self.assertEqual([(run['runId'], run['cost']['amount']) for run in worker['children']], [('run-b', 0.5)])  # from the archive
         self.assertEqual([run['cost']['amount'] for run in session['runs'][1:]], [None, None])
@@ -718,6 +728,49 @@ class CanonicalSessionReaderTest(unittest.TestCase):
         self.db.execute('INSERT INTO transcript_events VALUES (?, ?, ?, ?, NULL)', ('current', 1, json.dumps(records[0]), 1))
         self.db.commit()
         self.assertEqual(list(MODULE.iter_transcript_records(self.root, 'liv', self.entry)), records)
+
+    def brotli(self, text):
+        node = os.environ.get('NODE_BIN') or shutil.which('node')
+        return subprocess.run([node, '-e', 'process.stdout.write(require("zlib").brotliCompressSync(require("fs").readFileSync(0)))'],
+                              input=text.encode(), capture_output=True, check=True).stdout
+
+    def trajectory_table(self, rows):
+        """OpenClaw 2026.12 layout: events of 1 KiB or more are brotli in event_payload and event_json is empty."""
+        self.db.execute('CREATE TABLE trajectory_runtime_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, run_id TEXT, '
+                        'event_json TEXT NOT NULL, created_at INTEGER NOT NULL, event_utf8_bytes INTEGER, event_payload BLOB, event_codec TEXT, '
+                        'PRIMARY KEY (session_id, seq))')
+        for seq, event in rows:
+            text = json.dumps(event)
+            packed = len(text) >= 1024
+            self.db.execute('INSERT INTO trajectory_runtime_events VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                            ('current', seq, 'run-1', '' if packed else text, 1000 + seq, len(text.encode()),
+                             self.brotli(text) if packed else None, 'br' if packed else None))
+        self.db.commit()
+
+    def test_brotli_trajectory_events_are_read_with_the_plain_ones(self):
+        small = {'type': 'prompt.submitted', 'data': {}}
+        large = {'type': 'model.completed', 'data': {'text': 'x' * 2048}}
+        self.trajectory_table([(1, small), (2, large), (3, small)])
+        events = list(MODULE.iter_trajectory_events(self.root, 'liv'))
+        self.assertEqual([row['event'] for row in events], [small, large, small])
+        self.assertEqual([row['seq'] for row in events], [1, 2, 3])
+
+    def test_trajectory_payload_that_cannot_be_trusted_stops_the_read(self):
+        self.trajectory_table([(1, {'type': 'model.completed', 'data': {'text': 'x' * 2048}})])
+        self.db.execute('UPDATE trajectory_runtime_events SET event_utf8_bytes = event_utf8_bytes - 1')
+        self.db.commit()
+        with self.assertRaises(openclaw_sessions.SessionStoreError):
+            list(MODULE.iter_trajectory_events(self.root, 'liv'))
+        self.db.execute('UPDATE trajectory_runtime_events SET event_codec = ?', ('lz4',))
+        self.db.commit()
+        with self.assertRaisesRegex(openclaw_sessions.SessionStoreError, 'codec'):
+            list(MODULE.iter_trajectory_events(self.root, 'liv'))
+
+    def test_build_completes_with_brotli_trajectory_events(self):
+        self.trajectory_table([(1, {'type': 'session.started', 'ts': '2026-09-09T12:00:00Z', 'data': {}}),
+                               (2, {'type': 'model.completed', 'ts': '2026-09-09T12:00:01Z', 'data': {'text': 'x' * 2048}})])
+        result, _ = MODULE.build(str(self.root/'data'), str(self.root/'agents'), dry_run=True)
+        self.assertEqual(result['summary']['total'], 1)
 
     def test_transcript_event_shape_order_usage_and_wal_visibility(self):
         self.db.execute('PRAGMA journal_mode=WAL')

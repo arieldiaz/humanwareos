@@ -26,7 +26,7 @@ Edit the private instance, not the framework. Start with one agent overlay under
 
 Fill the compact memory index at `<DATA_ROOT>/current/memory/index.md`. Do not commit it.
 
-The instance's `runtime/profiles.json` separates identity from execution: it selects from the framework catalog in `runtime/profile-catalog.json` and changes a profile only through an explicit instance override. Give each equivalent agent the same allowed profiles unless a documented trust boundary requires a difference. The selected default profile is rendered directly into the agent configuration before activation. Cursor CLI, Codex app-server, native OpenClaw, ACP, OpenCode, and Pi are supported profiles rather than permanent identities; runtime simplicity or an integration refactor never selects the default implicitly. See [Channels, agents, and execution profiles](channel-runtime.md) for the policy contract.
+The instance's `runtime/profiles.json` separates identity from execution: it selects from the framework catalog in `runtime/profile-catalog.json` and changes a profile only through an explicit instance override. The selected default profile is rendered directly into the agent configuration before activation. Cursor CLI, Codex app-server, native OpenClaw, ACP, OpenCode, and Pi are supported profiles rather than permanent identities; runtime simplicity or an integration refactor never selects the default implicitly. See [Channels, agents, and execution profiles](channel-runtime.md) for the policy contract.
 
 Validate the configuration and build a new runtime:
 

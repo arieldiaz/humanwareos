@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Settings · HumanwareOS</title>
+<link rel="stylesheet" href="/os-shell.css">
+<link rel="stylesheet" href="/dashboard/dashboard.css">
+</head>
+<body class="d-app">
+<main>
+  <header class="d-head"><h1>Settings</h1></header>
+  <div class="d-root">
+    <h2 class="d-section">Integrations</h2>
+    <div id="dashboard"></div>
+    <p class="d-note">Dashboard data: <span class="d-status" id="status" role="status">Loading…</span></p>
+  </div>
+</main>
+<script type="module" src="/dashboard/settings/settings.js"></script>
+<script src="/os-shell.js"></script>
+</body>
+</html>

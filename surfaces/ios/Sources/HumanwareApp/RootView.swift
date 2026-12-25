@@ -2,47 +2,79 @@ import HumanwareKit
 import HumanwareShared
 import SwiftUI
 
-/// The whole app: three screens. Capture is first because the app opens to record.
+/// The whole app: three screens. Home is the day and the week at a glance, Helm
+/// is the private domain's own pages, and Actions is every capture on one page.
+/// Settings is one sheet over all three.
 public struct RootView: View {
     @State private var center: CaptureCenter
     @State private var threads: ThreadsModel
-    @State private var tab = Tab.capture
-    /// A quick action on its way to the Capture screen.
+    @State private var dashboard: DashboardModel
+    @State private var health: HealthSync
+    @State private var player = RecordingPlayer()
+    @State private var tab = Tab.home
+    /// A quick action on its way to the Actions screen.
     @State private var action: CaptureAction?
+    /// An action that arrived while Settings was open, done once it has closed.
+    @State private var deferred: CaptureAction?
+    @State private var showingSettings = false
     @Environment(\.scenePhase) private var phase
-    private let today: URL
+    private let helm: URL
 
-    enum Tab { case capture, today, threads }
+    enum Tab { case home, helm, actions }
 
     /// `center` lives as long as the app, so a recording started from the
     /// Lock Screen before this screen existed is the one it shows.
-    public init(center: CaptureCenter) {
+    /// `onFeed` hears of each successful read of the dashboard feed.
+    public init(center: CaptureCenter, onFeed: (@MainActor (DashboardSnapshot) -> Void)? = nil) {
         let environment = center.environment
         _center = State(initialValue: center)
         _threads = State(initialValue: ThreadsModel(endpoint: environment.configuration.threadsURL, cache: environment.threadCache))
-        today = environment.configuration.todayURL
+        _dashboard = State(initialValue: DashboardModel(endpoint: environment.configuration.dashboardURL, cache: environment.dashboardCache,
+                                                  onRead: onFeed))
+        _health = State(initialValue: HealthSync(center: center))
+        helm = environment.configuration.todayURL
     }
 
     public var body: some View {
         TabView(selection: $tab) {
-            CaptureView(center: center, action: $action).tabItem { Label("Capture", systemImage: "mic") }.tag(Tab.capture)
-            TodayView(threads: threads, page: today).tabItem { Label("Today", systemImage: "sun.max") }.tag(Tab.today)
-            ThreadsView(model: threads).tabItem { Label("Threads", systemImage: "list.bullet") }.tag(Tab.threads)
+            HomeView(dashboard: dashboard) { showingSettings = true }
+                .tabItem { Label("Home", systemImage: "house") }.tag(Tab.home)
+            HelmView(threads: threads, page: helm).tabItem { Label("Helm", systemImage: "sailboat") }.tag(Tab.helm)
+            // The badge is the only thing a capture that was not accepted shows outside Actions and Settings.
+            CaptureView(center: center, player: player, action: $action) { showingSettings = true }
+                .tabItem { Label("Actions", systemImage: "square.grid.2x2") }.tag(Tab.actions)
+                .badge(center.refusedNotes.count)
+        }
+        // A sheet asked for while another is closing is dropped, so an action that arrives over Settings waits for the close.
+        .sheet(isPresented: $showingSettings, onDismiss: { if let next = deferred { deferred = nil; action = next } }) {
+            SettingsView(center: center, dashboard: dashboard, health: health, player: player)
         }
         .onChange(of: center.recorder.isRecording, initial: true) { _, recording in
-            if recording { tab = .capture }
+            if recording { tab = .actions }
         }
         // `initial` covers a cold launch, when the request was made before this screen existed.
         .onChange(of: center.requested, initial: true) { _, requested in
             guard let requested else { return }
             center.requested = nil
-            tab = .capture
-            action = requested
+            tab = .actions
+            if showingSettings {
+                deferred = requested
+                showingSettings = false
+            } else {
+                action = requested
+            }
+        }
+        // A tile of the Home Screen widget, at a cold launch too.
+        .onOpenURL { link in
+            if let action = CaptureAction(link: link) { center.open(action) }
         }
         .onChange(of: phase, initial: true) { _, phase in
             // Coming forward: hand over recordings, and send now what waits, including retries in their backoff.
             guard phase == .active else { return }
             center.handOverRecordings(now: true)
+            Task { await dashboard.load() }
+            // Apple Health, when the permission was asked and the last read is over half an hour old.
+            Task { await health.syncIfDue() }
         }
     }
 }

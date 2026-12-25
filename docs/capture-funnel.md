@@ -1,6 +1,6 @@
 # Capture funnel
 
-One path from a capture to something kept or shared, in four steps: capture, keep, derive, share. The owner's effort belongs only at the ends: making the capture, and a short taste pass before sharing.
+One path from a capture to something kept or shared, in four steps: capture, keep, derive, share. The owner's effort belongs only at the ends: the capture, and a short taste pass before sharing.
 
 Budget: 1,000 words. Over it, consolidate.
 
@@ -10,7 +10,7 @@ Every input has one automatic route, and no route asks the owner to file anythin
 
 - **Voice** arrives through capture intake, owned by [voice-channel.md](docs/voice-channel.md).
 - **Conversations** arrive as session records, owned by [data-plane.md](docs/data-plane.md).
-- **Phone photos and video** arrive through the media library's phone app, backing up in the background. A wearable camera that syncs to the phone rides it.
+- **Phone photos and video** arrive through the media library's phone app, backing up in the background. A wearable camera that syncs to the phone rides it. A tripod video session arrives through capture intake and is kept as evidence ([video-sessions.md](docs/video-sessions.md)).
 - **Camera cards** arrive through an import that starts when the card mounts, only reads it, verifies each copy by checksum, and never erases or formats.
 
 A new input gets a route into one of the two stores below, never a new store.
@@ -36,11 +36,11 @@ Derived items are replaceable and name their sources.
 
 **Albums.** A shoot, a trip, or a day becomes an album when the owner asks or names a rule.
 
-**Cuts.** Video is cut in two passes. The agent makes proxies, a transcript with word timings, and shot boundaries, builds an edit decision list (each clip, its in and out points, the reason, the target shape), and renders a quick captioned preview from the proxies. The owner reviews the preview, never the list. The final render uses the list behind the accepted preview and is cut from the originals. Captions come from the word timings. Music comes only from a library whose license has been read. A public piece, unlike a recap for friends, starts from an idea the owner wants to express; the footage supports it.
+**Cuts.** Video is cut in two passes. The agent makes proxies, a transcript with word timings, and shot boundaries, builds an edit decision list (each clip, its in and out points, the reason, the target shape), and renders a quick captioned preview from the proxies. The owner reviews the preview, never the list. The final render uses the list behind the accepted preview and is cut from the originals. Captions come from the word timings. Music comes only from a library whose license has been read. A public piece starts from an idea the owner wants to express; the footage supports it.
 
 ## Share
 
-A share is one link per album, served by a proxy that can reach only what has been shared. Nothing publishes by default: a capture creates no obligation to share it.
+A share is one link per album, served by a proxy that can reach only what has been shared. Nothing publishes by default.
 
 - **The owner names the album.** An agent creates a link only when asked for that album and reports the link and item count. Revoking is one command.
 - **Downloads are on by default,** at full quality, with one button for the whole album.

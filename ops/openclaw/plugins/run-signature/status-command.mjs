@@ -7,13 +7,14 @@ export const STATUS = {
   working: "🔄 Working",
   act: "✋ Act",
   scheduled: "🗓️ Scheduled",
+  waiting: "🚧 Waiting",
   closed: "✅ Closed",
   unknown: null,
 };
 const reply = (text, isError) => ({content: [{type: "text", text}], ...(isError ? {isError} : {})});
 
 // Every bot-owned root status goes through this journal. The projector is the only writer of the reaction,
-// so the ownership rules live in one place. `when` makes the write conditional on the status the bot holds;
+// so the ownership rules live in one place. `when` (a status or a list) makes the write conditional on the status the bot holds;
 // `hold` marks a status the owner asked for, which the projector keeps until the thread's next run.
 export async function queueThreadStatus(dataRoot, {route, status, requestedBy, id, when, hold}, {append = appendFile, makeDir = mkdir} = {}) {
   const filePath = join(dataRoot, "operations", "slack-notion-sync", "commands.jsonl");
@@ -25,7 +26,7 @@ export async function queueThreadStatus(dataRoot, {route, status, requestedBy, i
     channelId: route.channel,
     messageTs: route.threadId,
     status: STATUS[status],
-    ...(when ? {when: STATUS[when]} : {}),
+    ...(when ? {when: Array.isArray(when) ? when.map(name => STATUS[name]) : STATUS[when]} : {}),
     ...(hold ? {hold: true} : {}),
     requestedBy,
   })}\n`, {mode: 0o600});
@@ -42,7 +43,7 @@ export function setThreadStatusTool(context, {dataRoot, append, makeDir, id = ra
   if (!route) return;
   return {
     name: "set_thread_status",
-    description: "Set or clear this Slack root's bot-owned workflow status when the owner asks for one the run would not set itself. Use working, act, scheduled, closed, or unknown. The status holds until the next run in this thread.",
+    description: "Set or clear this Slack root's bot-owned workflow status when the owner asks for one the run would not set itself. Use working, act, scheduled, waiting, closed, or unknown. The status holds until the next run in this thread.",
     parameters: {
       type: "object",
       additionalProperties: false,

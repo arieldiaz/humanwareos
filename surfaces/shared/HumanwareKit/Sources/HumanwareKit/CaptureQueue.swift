@@ -65,10 +65,19 @@ public actor CaptureQueue {
     private let policy: RetryPolicy
     private let now: @Sendable () -> Date
     private let random: @Sendable () -> Double
+    private let uninterrupted: Uninterrupted
+    /// Sessions whose `reconcile` or `complete` pass was skipped (the system
+    /// gave no time, or the directory could not be opened). Their claims may be
+    /// stale, so the next `dispatch` reconciles them again before sending.
+    private var reconcileOwed: Set<String> = []
 
+    /// - Parameter uninterrupted: runs the lock's critical section so the
+    ///   process is not suspended inside it; tests replace it.
     public init(directory: URL, client: CaptureClient, device: CaptureDevice, clientLabel: String,
                 policy: RetryPolicy = .init(), now: @escaping @Sendable () -> Date = { Date() },
-                random: @escaping @Sendable () -> Double = { Double.random(in: 0...1) }) {
+                random: @escaping @Sendable () -> Double = { Double.random(in: 0...1) },
+                uninterrupted: @escaping Uninterrupted = CaptureQueue.holdingProcessAwake) {
+        self.uninterrupted = uninterrupted
         self.store = CaptureStore(directory: directory)
         self.bodies = CaptureStore(directory: directory.appendingPathComponent("uploads", isDirectory: true))
         self.client = client
@@ -189,7 +198,7 @@ public actor CaptureQueue {
     /// between starting it and recording the claim) is cancelled.
     public func reconcile(_ session: any UploadSession) async {
         let tasks = await session.outstanding()
-        locked {
+        let ran: Void? = locked {
             var claimed = Set<Int>()
             for record in (try? store.records()) ?? [] {
                 guard let claim = record.upload, claim.session == session.identifier else { continue }
@@ -202,6 +211,7 @@ public actor CaptureQueue {
             for task in tasks.keys where !claimed.contains(task) { session.cancel(task) }
             sweepBodies()
         }
+        if ran != nil { reconcileOwed.remove(session.identifier) } else { reconcileOwed.insert(session.identifier) }
     }
 
     /// Hands waiting items to `session`, oldest first, up to `maximumUploads`
@@ -209,6 +219,12 @@ public actor CaptureQueue {
     /// tried again and a retry waiting out its backoff starts at once.
     @discardableResult
     public func dispatch(_ session: any UploadSession, now owner: Bool = false) async -> DispatchResult {
+        let cannotOpen = DispatchResult(started: 0, uploading: 0, pending: 0, unauthorized: false,
+                                        problem: "The capture queue cannot be opened yet.")
+        if reconcileOwed.contains(session.identifier) {
+            await reconcile(session)
+            if reconcileOwed.contains(session.identifier) { return cannotOpen }
+        }
         let headers = await client.headers()
         let result = locked { () -> DispatchResult in
             let at = now()
@@ -248,8 +264,7 @@ public actor CaptureQueue {
             return DispatchResult(started: started, uploading: waiting.filter { $0.upload != nil }.count,
                                   pending: waiting.count, unauthorized: unauthorized, problem: problem)
         }
-        return result ?? DispatchResult(started: 0, uploading: 0, pending: 0, unauthorized: false,
-                                        problem: "The capture queue cannot be opened yet.")
+        return result ?? cannotOpen
     }
 
     /// Records the end of an upload task and returns how it ended, or nil when
@@ -293,7 +308,12 @@ public actor CaptureQueue {
             }
             return outcome
         }
-        return outcome ?? nil
+        guard let outcome else {
+            // The task ended but its claim could not be cleared: the next dispatch reconciles.
+            reconcileOwed.insert(session.identifier)
+            return nil
+        }
+        return outcome
     }
 
     /// Writes the body, starts the task, then commits the claim. A failure at
@@ -343,11 +363,42 @@ public actor CaptureQueue {
     }
 
     /// Runs `body` holding the queue's lock, shared with every process using
-    /// this directory. Nil when the directory cannot be opened.
+    /// this directory, on the calling thread (the actor's), inside a process
+    /// assertion that spans taking and releasing the lock, so iOS cannot
+    /// suspend the process in between. Nil when the directory cannot be
+    /// opened or the system gives no time (the caller treats both as "try
+    /// again later").
     private func locked<T>(_ body: () -> T) -> T? {
-        guard (try? store.prepare()) != nil, let lock = try? QueueLock(store.url(".queue.lock")) else { return nil }
-        defer { lock.release() }
-        return body()
+        // `uninterrupted` runs the closure synchronously on this thread, so nothing else touches `result`.
+        nonisolated(unsafe) var result: T?
+        let ran = uninterrupted {
+            guard (try? store.prepare()) != nil, let lock = try? QueueLock(store.url(".queue.lock")) else { return }
+            defer { lock.release() }
+            result = body()
+        }
+        return ran ? result : nil
+    }
+
+    /// The system's assertion that keeps the process running while `work`
+    /// runs (`performExpiringActivity`, unavailable on macOS, where nothing
+    /// suspends a process this way). `work` runs on the calling thread; the
+    /// assertion is held from the system's block until `work` returns. False,
+    /// with `work` not run, when the system says time is already up. `work`
+    /// is short; it cannot be interrupted if the assertion later expires.
+    public static func holdingProcessAwake(_ work: () -> Void) -> Bool {
+        #if os(iOS) || os(watchOS)
+        let assertion = ProcessAssertion()
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Humanware capture queue") { expired in
+            assertion.hold(granted: !expired)
+        }
+        guard assertion.waitForAnswer() else { return false }
+        work()
+        assertion.release()
+        return true
+        #else
+        work()
+        return true
+        #endif
     }
 
     /// Present after the service refused the credential; removed when the owner is back.
@@ -383,10 +434,45 @@ public actor CaptureQueue {
 extension CaptureQueue: RecordingCustodian {
     public func takeCustody(of recording: RecordingManifest, media: URL) throws {
         try adopt(recording.identity, media: media,
-                  recording: RecordingSummary(duration: recording.duration, interruption: recording.interruption),
+                  recording: RecordingSummary(duration: recording.duration, interruption: recording.interruption,
+                                             microphone: recording.input?.label),
                   location: recording.location)
     }
 }
+
+/// Runs a short piece of work so the process cannot be suspended while it
+/// runs; returns whether it ran.
+public typealias Uninterrupted = @Sendable (_ work: () -> Void) -> Bool
+
+#if os(iOS) || os(watchOS)
+/// The system's block, seen from the thread that wants to work: the block says
+/// once whether time was granted and, if so, stays blocked (holding the
+/// assertion) until `release`. The system calls the block a second time, with
+/// `expired`, if time runs out meanwhile; that call changes nothing.
+private final class ProcessAssertion: @unchecked Sendable {
+    private let lock = NSLock()
+    private let answered = DispatchSemaphore(value: 0)
+    private let finished = DispatchSemaphore(value: 0)
+    private var seen = false
+    private var granted = false
+
+    /// Called on the system's thread.
+    func hold(granted time: Bool) {
+        let first = lock.withLock { () -> Bool in defer { seen = true }; if !seen { granted = time }; return !seen }
+        guard first else { return }
+        answered.signal()
+        if time { finished.wait() }
+    }
+
+    /// Whether the system granted time; waits for its answer.
+    func waitForAnswer() -> Bool {
+        answered.wait()
+        return lock.withLock { granted }
+    }
+
+    func release() { finished.signal() }
+}
+#endif
 
 /// An exclusive `flock` on a lock file, waiting for any other holder, which
 /// holds it only for file operations. Closing the descriptor releases it,

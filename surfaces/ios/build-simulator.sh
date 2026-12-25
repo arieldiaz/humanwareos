@@ -21,9 +21,13 @@ xcodegen generate --spec project.yml
 xcodebuild -project Humanware.xcodeproj -scheme Humanware \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath "$DERIVED" \
   CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES DEVELOPMENT_TEAM= build
+APP="$DERIVED/Build/Products/Debug-iphonesimulator/Humanware.app"
+# The start and the stop must still be able to run on a locked iPhone.
+"$HERE/check-intent-metadata.py" "$APP"
+# Every HealthKit identifier this SDK defines is read or excluded by name.
+"$HERE/check-health-types.py"
 
 if [ -n "$SIM" ]; then
-  APP="$DERIVED/Build/Products/Debug-iphonesimulator/Humanware.app"
   BUNDLE="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")"
   xcrun simctl boot "$SIM" 2>/dev/null || true
   xcrun simctl bootstatus "$SIM" -b >/dev/null

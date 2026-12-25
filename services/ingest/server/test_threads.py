@@ -81,6 +81,14 @@ class SessionMenuMapping(unittest.TestCase):
         self.assertEqual(enriched["threads"][0]["status"], "working")
         self.assertEqual(enriched["threads"][0]["root_text"], "First human message")
 
+    def test_waiting_ledger_status_enters_the_snapshot_and_its_own_group(self):
+        snapshot = ingest.snapshot_from_sessions({
+            "generatedAt": "2026-08-24T14:22:15Z",
+            "sessions": [session(title="Parked", outboundStatus="waiting")],
+        })
+        self.assertEqual(snapshot["threads"][0]["status"], "waiting")
+        self.assertEqual(ingest.render_thread_groups_for_team(snapshot, "T1")["groups"][0]["label"], "Waiting")
+
     def test_enrichment_does_not_close_from_a_cached_root_checkmark(self):
         snapshot = ingest.snapshot_from_sessions({
             "generatedAt": "2026-08-24T14:22:15Z",

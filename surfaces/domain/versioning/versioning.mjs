@@ -87,7 +87,7 @@ export function renderVersionDiff(item, versionId, diff) {
 }
 
 // node versioning.mjs footer <version-id> | history | diff <version-id> <patch-file>  (item JSON on stdin)
-if (typeof process !== 'undefined' && import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const { readFileSync } = await import('node:fs');
   const item = JSON.parse(readFileSync(0, 'utf8'));
   const [command, versionId, patch] = process.argv.slice(2);

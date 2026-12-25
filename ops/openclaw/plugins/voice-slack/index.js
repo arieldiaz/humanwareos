@@ -5,6 +5,7 @@ const STATUS_REACTIONS = new Map([
   ['raised_hand', 'act'],
   ['hand', 'act'],
   ['calendar', 'scheduled'],
+  ['construction', 'waiting'],
   ['white_check_mark', 'closed'],
 ]);
 
@@ -58,7 +59,7 @@ function cleanMessage(message) {
 }
 
 function isActiveStatus(status) {
-  return status === 'working' || status === 'act' || status === 'scheduled';
+  return status === 'working' || status === 'act' || status === 'scheduled' || status === 'waiting';
 }
 
 export function createVoiceSlackTool(context, {config, tokenFor, call = slackApi}) {
@@ -80,7 +81,7 @@ export function createVoiceSlackTool(context, {config, tokenFor, call = slackApi
         action: {type: 'string', enum: ['list_channels', 'list_threads', 'read_thread', 'reply_thread', 'create_thread']},
         channel: {type: 'string', description: 'Slack channel name, #name, or ID.'},
         threadId: {type: 'string', pattern: '^\\d+\\.\\d+$', description: 'Slack root message timestamp.'},
-        status: {type: 'string', enum: ['any', 'active', 'working', 'act', 'scheduled', 'closed', 'unknown'], description: 'Optional thread-status filter; defaults to active.'},
+        status: {type: 'string', enum: ['any', 'active', 'working', 'act', 'scheduled', 'waiting', 'closed', 'unknown'], description: 'Optional thread-status filter; defaults to active.'},
         query: {type: 'string', description: 'Optional case-insensitive channel-name filter.'},
         limit: {type: 'integer', minimum: 1, maximum: 100},
         message: {type: 'string', minLength: 1, maxLength: 5000},

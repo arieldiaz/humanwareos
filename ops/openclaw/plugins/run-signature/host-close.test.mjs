@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {ThreadLifecycle} from './lifecycle.mjs';
 import {closeThreadTool, registerHostClose, wakeRoute} from './host-close.mjs';
-import {interruptedRuns, threadClosed} from './plugin-runtime.mjs';
+import {interruptedRuns, recordRunLifecycle, threadClosed} from './plugin-runtime.mjs';
 import {formatCloseReport, loadSlackThreadSnapshot} from './close-report.mjs';
 import {exportSlackThread, runSessionRecords, sessionRecordsScript} from './session-record.mjs';
 import {mkdir, mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
@@ -37,7 +37,7 @@ test('owner close during a run records closure and posts the report without a ro
   await f.runtime.start(params);
   const result = await closeThreadTool(toolContext, {lifecycle: f.runtime}).execute('call', WORDS);
   assert.equal(result.isError, undefined);
-  assert.match(result.content[0].text, /final response/);
+  assert.match(result.content[0].text, /The close report is your reply to the owner: end the turn with exactly NO_REPLY/);
   assert.deepEqual(f.order, ['record:working', 'record:closed', 'report']);
   await f.runtime.end(params);
   assert.deepEqual(f.order.slice(3), [], 'in-process, the close is the latest event, so the run end records nothing');
@@ -142,6 +142,15 @@ test('one agent\'s run never replaces the other\'s, but its own newer run replac
   assert.equal(f.order.at(-1), 'record:act');
 });
 
+test('a run that compacts its session first is admitted once, as itself', async () => {
+  const f = fixture();
+  await f.runtime.start({...params, runId: 'r1:compaction:cmp-1'});
+  await f.runtime.start(params);
+  assert.deepEqual(f.runtime.running('slack:C123:1790050400.000001').map(turn => turn.runId), ['r1']);
+  await f.runtime.end(params);
+  assert.deepEqual(f.order, ['record:working', 'record:act']);
+});
+
 test('a close stays closed when a run that began before it ends afterwards', async () => {
   const f = fixture();
   await f.runtime.start({sessionKey: liv, runId: 'l1'});
@@ -172,11 +181,11 @@ function fakeRecords({writes = []} = {}) {
   return {records, calls, state};
 }
 
-async function host({slack, records, dataRoot = '/nonexistent', interruptedRuns, threadClosed, ledger = []}) {
+async function host({slack, records, dataRoot = '/nonexistent', interruptedRuns, threadClosed, ledger = [], recordRunLifecycle = async entry => { ledger.push(entry); }}) {
   const hooks = new Map(), faults = [];
   const lifecycle = registerHostClose({config: {channels: {slack: {accounts: {}}}}, on: (name, fn) => hooks.set(name, fn), registerTool() {}}, {
     isExcludedChannel: () => false,
-    recordRunLifecycle: async entry => { ledger.push(entry); },
+    recordRunLifecycle,
     interruptedRuns,
     threadClosed,
     appendFaultJournal: async entry => faults.push(entry),
@@ -342,15 +351,30 @@ test('a retry with no earlier close says so instead of posting', async () => {
   assert.deepEqual(slack.posts, []);
 });
 
-test('the tool tells the agent which close steps failed', async () => {
-  const lifecycle = {close: async ({retry}) => retry ? [] : ['Slack export (missing_scope)']};
-  const tool = closeThreadTool(toolContext, {lifecycle});
-  assert.match((await tool.execute('call', WORDS)).content[0].text, /failed: Slack export \(missing_scope\).*one plain line/);
-  assert.match((await tool.execute('call', {...WORDS, retry: true})).content[0].text, /^Closed: /);
+// One post per close: the agent stays silent whenever the posted report already says everything, and speaks only
+// for what the thread cannot show.
+test('the tool tells the agent which close steps failed, and to speak only when the thread does not say so', async () => {
+  let failed = ['Slack export (missing_scope)'];
+  const tool = closeThreadTool(toolContext, {lifecycle: {close: async () => failed}});
+  const said = async (words = WORDS) => (await tool.execute('call', words)).content[0].text;
+  assert.match(await said(), /failed: Slack export \(missing_scope\)\. The close report is your reply to the owner and names the failure: end the turn with exactly NO_REPLY/);
+  for (const unposted of ['close report post (channel_not_found)', 'close sequence (no data root)']) {
+    failed = ['Slack export (missing_scope)', unposted];
+    assert.match(await said(), /The close report did not post: put the complete answer to the owner's message in your final response/);
+  }
+  failed = ['Notion entry (EACCES)'];
+  assert.match(await said(), /failed: Notion entry \(EACCES\)\. The thread does not say this: your final response is one plain line/, 'the Notion queue fails after the post');
+  for (failed of [[], ['Slack export (missing_scope)']]) {
+    const retried = await said({...WORDS, retry: true});
+    assert.match(retried, /^Closed[:,] .*one plain line/, 'a retry answers "finish closing", which no report does');
+    assert.doesNotMatch(retried, /NO_REPLY/);
+  }
   assert.equal(tool.parameters.properties.retry.type, 'boolean');
+  assert.match(tool.description, /never while a decision is open with the owner/);
+  assert.match(tool.parameters.properties.followUps.description, /needs no decision from the owner/);
 });
 
-test('the closing agent writes both summaries: the tool requires them and hands them on as one paragraph and a clean list', async () => {
+test('the closing agent writes both summaries: the tool preserves readable Markdown and cleans the follow-up list', async () => {
   const closes = [];
   const tool = closeThreadTool(toolContext, {lifecycle: {close: async turn => { closes.push(turn); return []; }}});
   assert.deepEqual(tool.parameters.required, ['summary', 'technical']);
@@ -361,7 +385,7 @@ test('the closing agent writes both summaries: the tool requires them and hands 
   }
   assert.deepEqual(closes, [], 'nothing is recorded without them');
   await tool.execute('call', {summary: ' Asked for X.\n\nDid X. ', technical: '- repo r\n- PR 1\n', followUps: [' rerun the backup ', '', 3]});
-  assert.deepEqual(closes[0].summaries, {summary: 'Asked for X. Did X.', technical: '- repo r\n- PR 1', followUps: ['rerun the backup']});
+  assert.deepEqual(closes[0].summaries, {summary: 'Asked for X.\n\nDid X.', technical: '- repo r\n- PR 1', followUps: ['rerun the backup']});
   await tool.execute('call', {summary: 'Done.', technical: 'PR 1.'});
   assert.deepEqual(closes[1].summaries.followUps, []);
 });
@@ -467,6 +491,30 @@ test('a run that ends with a wake pending for its thread leaves the root schedul
   assert.deepEqual((await f.queued()).filter((_, index) => index % 2).map(command => command.status), ['🗓️ Scheduled', '✋ Act', '🗓️ Scheduled']);
 });
 
+// The job shapes OpenClaw's scheduler lists: a time schedule (at, every, cron), a trigger script on a time schedule,
+// or a watcher (stream, event, on-exit) that has no next run.
+test('job shape decides the resting status: a condition gates the wake, a time only schedules it', async (t) => {
+  const f = await statusHost(t);
+  const at = Date.now() + 60_000, target = {sessionTarget: `session:${params.sessionKey}`};
+  const cases = [
+    [[wake(at, {...target, schedule: {kind: 'every', everyMs: 60_000}})], '🗓️ Scheduled'],
+    [[wake(at, {...target, schedule: {kind: 'cron', expr: '0 9 * * *'}})], '🗓️ Scheduled'],
+    [[wake(at, {...target, schedule: {kind: 'cron', expr: '* * * * *'}, trigger: {script: 'check.sh'}})], '🚧 Waiting'],
+    [[wake(undefined, {...target, schedule: {kind: 'stream', command: ['tail']}})], '🚧 Waiting'],
+    [[wake(undefined, {...target, schedule: {kind: 'event'}})], '🚧 Waiting'],
+    [[wake(at, {...target, schedule: {kind: 'at', at: 'later'}}), wake(undefined, {...target, schedule: {kind: 'stream', command: ['tail']}})], '🚧 Waiting'],
+    [[], '✋ Act'],
+    [[{...wake(undefined, {...target, schedule: {kind: 'stream', command: ['tail']}}), enabled: false}], '✋ Act'],
+    [[wake(Date.now() - 1_000, {...target, schedule: {kind: 'every', everyMs: 60_000}})], '✋ Act'],
+    [[wake(undefined, {sessionTarget: 'isolated', schedule: {kind: 'stream', command: ['tail']}})], '✋ Act'],
+  ];
+  for (const [index, [jobs, expected]] of cases.entries()) {
+    await f.cron(jobs);
+    await f.run(`r${index}`);
+    assert.equal((await f.queued()).at(-1).status, expected, JSON.stringify(jobs));
+  }
+});
+
 test('a scheduler that cannot be read is journaled and the thread returns to the human', async (t) => {
   const f = await statusHost(t);
   await f.hooks.get('cron_reconciled')({reason: 'reload'}, {getCron: () => ({list: async () => { throw new Error('store locked'); }})});
@@ -509,6 +557,87 @@ test('a close answered by another process survives the end of the run that asked
   assert.equal((await f.queued()).at(-1).status, '✋ Act', 'a later run reopens the thread as before');
 });
 
+// The thread of 2026-12-22: one owner message woke both agents, Max's run began by compacting, and Liv closed
+// the thread before Max's first real model call. Both the ledger and the status journal are the real ones.
+async function closedThread(t) {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'inflight-'));
+  t.after(() => rm(dataRoot, {recursive: true, force: true}));
+  const instance = () => host({slack: fakeSlack().slack, records: fakeRecords().records, dataRoot, recordRunLifecycle, threadClosed});
+  const journal = async (path, pick) => (await readFile(join(dataRoot, path), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line)).flatMap(pick);
+  const ledger = async () => (await Promise.all((await readdir(join(dataRoot, 'evidence/sessions/events'))).sort().map(day =>
+    journal(join('evidence/sessions/events', day), event => event.kind === 'lifecycle.set' ? [`${event.agent} ${event.details.lifecycle}`] : [])))).flat();
+  const statuses = () => journal('operations/slack-notion-sync/commands.jsonl', command => command.kind ? [] : [command.status]);
+  return {instance, ledger, statuses};
+}
+const max = params.sessionKey, compaction = {sessionKey: max, runId: 'm1:compaction:cmp-1'};
+
+test('a close holds against a run already in flight, and the owner\'s next message reopens the thread', async (t) => {
+  const f = await closedThread(t), {hooks, lifecycle} = await f.instance();
+  await hooks.get('gateway_start')({}, {getCron: () => ({list: async () => []})});
+  await hooks.get('llm_input')({sessionKey: liv, runId: 'l1'}, {});
+  await hooks.get('model_call_started')(compaction, {});  // Max's run starts by compacting its session
+  await lifecycle.close({route, sessionKey: liv, accountId: 'liv', summaries: WORDS});
+  await hooks.get('model_call_started')({sessionKey: max, runId: 'm1'}, {});  // the same run's first real model call
+  await hooks.get('agent_end')({sessionKey: liv, runId: 'l1'}, {});
+  await hooks.get('agent_end')({sessionKey: max, runId: 'm1'}, {});
+  assert.deepEqual(await f.ledger(), ['liv working', 'max working', 'liv closed'], 'the in-flight run records nothing over the close');
+  assert.deepEqual(await f.statuses(), ['🔄 Working', '🔄 Working', '✅ Closed'], 'and queues no root status after it');
+  await hooks.get('llm_input')({sessionKey: liv, runId: 'l2'}, {});  // the owner writes again
+  await hooks.get('agent_end')({sessionKey: liv, runId: 'l2'}, {});
+  assert.deepEqual((await f.ledger()).slice(3), ['liv working', 'liv act']);
+  assert.deepEqual((await f.statuses()).slice(3), ['🔄 Working', '✋ Act'], 'a run admitted after the close reopens the thread');
+});
+
+test('the close holds when another plugin instance answered it, and when the run reports its start again', async (t) => {
+  const f = await closedThread(t), runs = await f.instance(), tools = await f.instance();
+  await runs.hooks.get('gateway_start')({}, {getCron: () => ({list: async () => []})});
+  await runs.hooks.get('llm_input')({sessionKey: liv, runId: 'l1'}, {});
+  await runs.hooks.get('llm_input')({sessionKey: max, runId: 'm1'}, {});
+  await tools.lifecycle.close({route, sessionKey: liv, accountId: 'liv', summaries: WORDS});
+  await runs.hooks.get('model_call_started')({sessionKey: max, runId: 'm1'}, {});  // a later model call of the same run
+  await tools.hooks.get('model_call_started')({sessionKey: max, runId: 'm1'}, {});  // or one seen where the run is unknown
+  await runs.hooks.get('agent_end')({sessionKey: max, runId: 'm1'}, {});
+  await runs.hooks.get('agent_end')({sessionKey: liv, runId: 'l1'}, {});
+  assert.deepEqual(await f.ledger(), ['liv working', 'max working', 'liv closed']);
+  assert.deepEqual(await f.statuses(), ['🔄 Working', '🔄 Working', '✅ Closed']);
+  await tools.hooks.get('llm_input')({sessionKey: max, runId: 'm2'}, {});
+  assert.deepEqual((await f.statuses()).slice(3), ['🔄 Working'], 'either agent\'s next run reopens it');
+});
+
+// A manual /compact passes no run id, so OpenClaw reports its model call as `<sessionId>:compaction:<id>` and no
+// agent_end follows. It is not a run: it must neither reopen a closed thread nor hold a thread working.
+const bareCompaction = {sessionKey: liv, sessionId: 'liv-session', runId: 'liv-session:compaction:cmp-1'};
+
+test('a /compact with no run id leaves a closed thread closed', async (t) => {
+  const f = await closedThread(t), {hooks, lifecycle} = await f.instance();
+  await hooks.get('gateway_start')({}, {getCron: () => ({list: async () => []})});
+  await lifecycle.close({route, sessionKey: liv, accountId: 'liv', summaries: WORDS});
+  await hooks.get('model_call_started')(bareCompaction, {});
+  await hooks.get('model_call_started')({sessionKey: liv, runId: 'liv-session:compaction:cmp-2'}, {sessionId: 'liv-session'});  // session id from ctx
+  assert.deepEqual(await f.ledger(), ['liv closed']);
+  assert.deepEqual(await f.statuses(), ['✅ Closed']);
+});
+
+test('a /compact with no run id on an idle thread does not keep another agent\'s next run from settling', async (t) => {
+  const f = await closedThread(t), {hooks} = await f.instance();
+  await hooks.get('gateway_start')({}, {getCron: () => ({list: async () => []})});
+  await hooks.get('model_call_started')(bareCompaction, {});
+  await hooks.get('llm_input')({sessionKey: max, runId: 'm1'}, {});
+  await hooks.get('agent_end')({sessionKey: max, runId: 'm1'}, {});
+  assert.deepEqual(await f.ledger(), ['max working', 'max act']);
+  assert.deepEqual(await f.statuses(), ['🔄 Working', '✋ Act'], 'the root settles when the only real run ends');
+});
+
+test('a run that begins by compacting under its own run id is that one run', async (t) => {
+  const f = await closedThread(t), {hooks} = await f.instance();
+  await hooks.get('gateway_start')({}, {getCron: () => ({list: async () => []})});
+  await hooks.get('model_call_started')({sessionKey: max, sessionId: 'max-session', runId: 'm1:compaction:cmp-1'}, {});
+  await hooks.get('model_call_started')({sessionKey: max, sessionId: 'max-session', runId: 'm1'}, {});
+  await hooks.get('agent_end')({sessionKey: max, sessionId: 'max-session', runId: 'm1'}, {});
+  assert.deepEqual(await f.ledger(), ['max working', 'max act']);
+  assert.deepEqual(await f.statuses(), ['🔄 Working', '✋ Act']);
+});
+
 test('startup returns every interrupted run to the human, except a thread already running again', async (t) => {
   const interrupted = [
     {channel: 'C123', threadId: '1790050400.000001', agent: 'max', sessionKey: params.sessionKey, runId: 'dead'},
@@ -523,7 +652,7 @@ test('startup returns every interrupted run to the human, except a thread alread
   assert.deepEqual((await f.queued()).map(command => [command.channelId, command.status]), [['C123', '🔄 Working'], ['C999', '✋ Act']]);
 });
 
-test('a wake added or removed moves a root between act and scheduled only through a conditional command', async (t) => {
+test('a wake added or removed moves a root among act, scheduled and waiting only through a conditional command', async (t) => {
   const f = await statusHost(t);
   const changed = (action, jobs) => f.cron(jobs).then(() => f.hooks.get('cron_changed')({action, jobId: 'j1', agentId: 'max', job: wake(Date.now() + 60_000)}, {}));
   await changed('added', [wake(Date.now() + 60_000)]);
@@ -533,7 +662,10 @@ test('a wake added or removed moves a root between act and scheduled only throug
   await changed('added', [wake(Date.now() + 60_000)]);
   // No instance needs to know a run is live: the projector drops a conditional command on a working root.
   assert.deepEqual((await f.queued()).map(({status, when}) => [status, when]),
-    [['🗓️ Scheduled', '✋ Act'], ['✋ Act', '🗓️ Scheduled'], ['🔄 Working', undefined], ['🗓️ Scheduled', '✋ Act']]);
+    [['🗓️ Scheduled', ['✋ Act', '🚧 Waiting']], ['✋ Act', ['🗓️ Scheduled', '🚧 Waiting']], ['🔄 Working', undefined], ['🗓️ Scheduled', ['✋ Act', '🚧 Waiting']]]);
+  const gated = wake(undefined, {sessionTarget: `session:${params.sessionKey}`, schedule: {kind: 'stream', command: ['tail']}});
+  await f.cron([gated]).then(() => f.hooks.get('cron_changed')({action: 'updated', jobId: 'j1', agentId: 'max', job: gated}, {}));
+  assert.deepEqual((await f.queued()).at(-1), {...(await f.queued()).at(-1), status: '🚧 Waiting', when: ['✋ Act', '🗓️ Scheduled']});
   assert.equal(wakeRoute({sessionTarget: 'isolated'}), undefined);
   assert.deepEqual(wakeRoute({sessionKey: params.sessionKey}), route);
 });
@@ -552,6 +684,8 @@ test('interrupted runs are the threads whose newest recent ledger record is stil
     [{channel: 'C1', threadId: '2.000001', agent: 'liv', sessionKey: 'agent:liv:slack:channel:c1:thread:2.000001', runId: 'b'}]);
   const now = new Date('2026-12-09T15:00:00Z');
   assert.equal(await threadClosed(dataRoot, 'C1', '3.000001', {now}), true, 'the close is the newest record');
+  assert.equal(await threadClosed(dataRoot, 'C1', '3.000001', {now, admitted: 'c'}), true, 'the run was admitted before that close');
+  assert.equal(await threadClosed(dataRoot, 'C1', '3.000001', {now, admitted: 'd'}), false, 'a run the ledger has not seen is new');
   assert.equal(await threadClosed(dataRoot, 'C1', '1.000001', {now}), false);
   assert.equal(await threadClosed(dataRoot, 'C1', '9.000001', {now}), false, 'a thread with no record is not closed');
 });

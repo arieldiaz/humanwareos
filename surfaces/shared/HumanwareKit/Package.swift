@@ -1,8 +1,10 @@
 // swift-tools-version:6.0
-// HumanwareKit: the capture client, durable offline capture queue, thread
-// feed, the voice recording engine, and the Watch-to-phone relay, shared by the
-// HumanwareOS iOS app (app, share extension, App Intent) and the watchOS app.
-// Foundation, AVFAudio and CryptoKit only; tests use Swift Testing.
+// HumanwareKit: the capture client, device pairing and enrollment and their Keychain
+// items, durable offline capture queue and its background delivery,
+// thread feed, the voice recording engine, and the Watch's own delivery,
+// shared by the HumanwareOS iOS app (app, share extension, App Intent), the
+// watchOS app and the macOS menu bar app.
+// Foundation, AVFAudio, CryptoKit and Security only; tests use Swift Testing.
 // Run tests with surfaces/shared/swift-test.sh surfaces/shared/HumanwareKit.
 import PackageDescription
 

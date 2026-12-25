@@ -15,6 +15,7 @@ import {
   isMainModule,
   isSlackMessageRoot,
   notionProperties,
+  notionSelectOptionWriter,
   rootFingerprint,
   sessionStats,
   slackPermalink,
@@ -34,8 +35,30 @@ import {
   humanClaimedStatus,
   titleFromSlackText,
   validateInput,
+  repairThreadTitle,
+  writeManagedBotMode,
   writeManagedBotStatus,
 } from "./sync.mjs";
+
+test("only repair a managed bot’s own generated Slack session title", async () => {
+  const bots = [{userId: "B", token: "bot"}];
+  const writes = [];
+  const repair = (title, user = "B", participants = ["B"], thread_ts = "1.2") => repairThreadTitle({
+    channelId: "C123", channelName: "inbox",
+    root: {type: "message", ts: "1.2", thread_ts, user, text: "Q &amp; A; next steps",
+      agent_session: {title, agent_bot_user_ids: participants}},
+  }, bots, async (...args) => writes.push(args));
+  const key = "slack:channel:c123:thread:1.2";
+  for (const title of [key, key.replaceAll(":", "_"), "slack_g-c123", "slack:team-#inbox", "slack_team-_inbox"]) {
+    await repair(title);
+    assert.deepEqual(writes.pop(), ["bot", "agents.sessions.rename", {channel_id: "C123", thread_ts: "1.2", title: "Q & A, next steps"}]);
+  }
+  for (const name of [undefined, "My title", "slack: notes", "slack_g-c999", key + "3", "slack:team-#other"]) await repair(name);
+  await repair(key, "human");
+  await repair(key, "B", ["other"]);
+  await repair(key, "B", ["B"], "1.1");
+  assert.deepEqual(writes, []);
+});
 
 test("recognizes a runtime entrypoint whose path contains spaces", () => {
   const entrypoint = "/Users/admin/Library/Application Support/HumanwareOS/sync.mjs";
@@ -332,6 +355,67 @@ test("only the newest lifecycle command for a root is applied, and every older o
     [["C1:2.0", "🔄 Working", ["b"]], ["C1:1.0", "✋ Act", ["a", "c"]]]);
 });
 
+test("construction is the Waiting status for a human, a bot, and the Notion row", async () => {
+  const human = new Set(["UH"]), bots = new Set(["UB"]);
+  const root = (...reactions) => ({reactions: reactions.map(([name, ...users]) => ({name, users}))});
+  const status = (r) => effectiveStatusForThread("C1:1.0", r, {}, {}, human, bots);
+  assert.equal(status(root(["construction", "UH"])), "🚧 Waiting", "one human");
+  assert.equal(status(root(["construction", "UH"], ["raised_hand", "UH"])), null, "many humans");
+  assert.equal(status(root()), null, "no holder");
+  assert.equal(status(root(["construction", "UB"])), "🚧 Waiting", "one bot");
+  assert.equal(status(root(["construction", "UB"], ["calendar", "UB"])), null, "many bots");
+  assert.equal(status(root(["raised_hand", "UB"], ["construction", "UB"], ["hand", "UB"])), null, "hand is raised_hand, so three bot statuses are two");
+  assert.equal(status(root(["hand", "UB"])), "✋ Act", "hand is still normalized");
+  assert.equal(status(root(["construction", "UB"], ["white_check_mark", "UH"])), "✅ Closed", "a human wins over a bot");
+  const row = buildRowFromRoot({channelId: "C1", channelName: "work", slackLink: "l", root: {ts: "1.0", text: "x"}}, null, "2026-10-15T12:00:00Z", undefined, "🚧 Waiting");
+  assert.deepEqual(notionProperties(row).Status, {select: {name: "🚧 Waiting"}});
+  const calls = [];
+  const callNotion = async (endpoint, options = {}) => {
+    calls.push([endpoint, options.method ?? "GET", options.body]);
+    return {properties: {Status: {select: {options: [{name: "✋ Act", color: "red"}]}}}};
+  };
+  const ensure = await notionSelectOptionWriter("Status", callNotion);
+  await ensure("✋ Act");
+  assert.equal(calls.length, 1, "an existing option is not written");
+  await ensure("🚧 Waiting");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][1], "PATCH");
+  assert.deepEqual(calls[1][2], {properties: {Status: {select: {options: [{name: "✋ Act", color: "red"}, {name: "🚧 Waiting", color: "default"}]}}}});
+});
+
+test("a conditional command names one status or a list, and a journaled single string still applies", () => {
+  const command = (id, status, when) => ({id, channelId: "C1", messageTs: "1.0", status, ...(when === undefined ? {} : {when})});
+  const reduce = (...commands) => latestStatusCommands(commands).map(({command, ids}) => [command.status, command.when, ids]);
+  const others = ["✋ Act", "🗓️ Scheduled"];
+  assert.deepEqual(reduce(command("end", "🚧 Waiting"), command("unwait", "✋ Act", "🚧 Waiting")), [["✋ Act", undefined, ["end", "unwait"]]]);
+  assert.deepEqual(reduce(command("end", "🗓️ Scheduled"), command("wait", "🚧 Waiting", others)), [["🚧 Waiting", undefined, ["end", "wait"]]]);
+  assert.deepEqual(reduce(command("start", "🔄 Working"), command("wait", "🚧 Waiting", others)), [["🔄 Working", undefined, ["start", "wait"]]], "a working root drops it");
+  const human = new Set(["UH"]), bots = new Set(["UB"]);
+  const root = (...reactions) => ({reactions: reactions.map(([name, user]) => ({name, users: [user]}))});
+  const wait = {status: "🚧 Waiting", when: ["✋ Act", "🗓️ Scheduled"]};
+  assert.equal(statusCommandApplies(wait, root(["raised_hand", "UB"]), human, bots), true);
+  assert.equal(statusCommandApplies(wait, root(["calendar", "UB"]), human, bots), true);
+  assert.equal(statusCommandApplies(wait, root(["construction", "UB"]), human, bots), false);
+  assert.equal(statusCommandApplies(wait, root(["arrows_counterclockwise", "UB"]), human, bots), false);
+  assert.equal(statusCommandApplies(wait, root(), human, bots), false);
+  assert.equal(statusCommandApplies(wait, root(["raised_hand", "UB"], ["white_check_mark", "UH"]), human, bots), false, "a human status blocks it");
+  assert.equal(statusCommandApplies({status: "✋ Act", when: "🚧 Waiting"}, root(["construction", "UB"]), human, bots), true, "a legacy single string");
+  assert.equal(statusCommandApplies({status: "✋ Act", when: "🚧 Waiting"}, root(["calendar", "UB"]), human, bots), false);
+});
+
+test("a human Waiting blocks bot commands", () => {
+  const human = new Set(["UH"]), bots = new Set(["UB"]);
+  const blocked = {reactions: [{name: "construction", users: ["UH"]}, {name: "raised_hand", users: ["UB"]}]};
+  assert.equal(statusCommandApplies({status: "🗓️ Scheduled"}, blocked, human, bots), false);
+  assert.equal(statusCommandApplies({status: "✋ Act", when: ["🚧 Waiting"]}, blocked, human, bots), false);
+});
+
+test("a hold survives the Act, Scheduled and Waiting commands queued behind it", () => {
+  const command = (id, status, extra = {}) => JSON.stringify({id, channelId: "C1", messageTs: "1.0", status, observedAt: "2026-12-17T16:00:00Z", ...extra});
+  const text = [command("hand", "🚧 Waiting", {hold: true}), command("end", "✋ Act"), command("wake", "🗓️ Scheduled"), command("gate", "🚧 Waiting")].join("\n") + "\n";
+  assert.deepEqual(pendingStatusCommands(text, {}, new Date("2026-12-17T17:00:00Z")).map(({id}) => id), ["hand"]);
+});
+
 test("a conditional command queued behind a pending one does not discard it", () => {
   const command = (id, status, when) => ({id, channelId: "C1", messageTs: "1.0", status, ...(when === undefined ? {} : {when})});
   const reduce = (...commands) => latestStatusCommands(commands).map(({command, ids}) => [command.status, command.when, ids]);
@@ -399,4 +483,74 @@ test("step f records its page id in close.json through session_records.py", () =
   assert.deepEqual([close.steps.notion.status, close.steps.notion.pageId], ["ok", "page-1"]);
   assert.throws(() => recordSealStep({...seal, closeId: undefined, session: "slack:C9:1.1"}, {pageId: "p"}, {dataRoot}), /seal needs a closeId/);
   fs.rmSync(dataRoot, {recursive: true, force: true});
+});
+
+const MODE_BOTS = [{name: "primary", userId: "UBOT", token: "p"}];
+const MODE_HUMAN = new Set(["UOWNER"]);
+async function modeWrites(reactions, preferredName = null, status) {
+  const calls = [];
+  await writeManagedBotMode({reactions}, "C1", "1.0", MODE_BOTS, MODE_HUMAN, preferredName, async (token, method, query) => calls.push([token, method, query.name]), status);
+  return calls;
+}
+
+test("the bot projects ⚡ as the default mode once and never twice", async () => {
+  assert.deepEqual(await modeWrites([]), [["p", "reactions.add", "zap"]]);
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT"]}]), []);
+  assert.deepEqual(await modeWrites([{name: "arrows_counterclockwise", users: ["UBOT"]}]), [["p", "reactions.add", "zap"]]);
+});
+
+test("a human 🧠 wins: the bot removes only its own ⚡ and never the human's reaction", async () => {
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT"]}, {name: "brain", users: ["UOWNER"]}]), [["p", "reactions.remove", "zap"]]);
+  assert.deepEqual(await modeWrites([{name: "brain", users: ["UOWNER"]}]), []);
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT", "UOWNER"]}]), []);
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UOWNER"]}]), []);
+});
+
+test("when the human removes their mode the bot default returns", async () => {
+  assert.deepEqual(await modeWrites([{name: "arrows_counterclockwise", users: ["UBOT"]}]), [["p", "reactions.add", "zap"]]);
+  assert.deepEqual(await modeWrites([{name: "brain", users: ["UBOT"]}]), [["p", "reactions.remove", "brain"], ["p", "reactions.add", "zap"]]);
+});
+
+test("a closed root holds no bot mode, and the human's own is never touched", async () => {
+  // Projected: the root snapshot still shows the status being replaced.
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT"]}, {name: "arrows_counterclockwise", users: ["UBOT"]}], null, "✅ Closed"), [["p", "reactions.remove", "zap"]]);
+  assert.deepEqual(await modeWrites([], null, "✅ Closed"), []);
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT", "UOWNER"]}, {name: "brain", users: ["UOWNER"]}], null, "✅ Closed"), [["p", "reactions.remove", "zap"]]);
+  // Read from the root: the human's status first, then the bot's.
+  assert.deepEqual(await modeWrites([{name: "zap", users: ["UBOT"]}, {name: "white_check_mark", users: ["UOWNER"]}]), [["p", "reactions.remove", "zap"]]);
+  assert.deepEqual(await modeWrites([{name: "white_check_mark", users: ["UBOT"]}]), []);
+  assert.deepEqual(await modeWrites([{name: "white_check_mark", users: ["UBOT"]}, {name: "raised_hand", users: ["UOWNER"]}]), [["p", "reactions.add", "zap"]]);
+  // A run after a soft close projects a status again, and the default returns with it.
+  assert.deepEqual(await modeWrites([{name: "white_check_mark", users: ["UBOT"]}], null, "🔄 Working"), [["p", "reactions.add", "zap"]]);
+});
+
+test("a mode reaction from someone other than a configured human does not win", async () => {
+  assert.deepEqual(await modeWrites([{name: "brain", users: ["UOTHER"]}]), [["p", "reactions.add", "zap"]]);
+});
+
+test("mode reactions never count as status and never change status derivation", () => {
+  const human = new Set(["UOWNER"]), bots = new Set(["UBOT"]);
+  const withMode = (reactions) => [...reactions, {name: "brain", users: ["UOWNER"]}, {name: "zap", users: ["UBOT", "UOWNER"]}];
+  const cases = [
+    [],
+    [{name: "raised_hand", users: ["UOWNER"]}],
+    [{name: "arrows_counterclockwise", users: ["UBOT"]}],
+    [{name: "raised_hand", users: ["UOWNER"]}, {name: "construction", users: ["UOWNER"]}],
+    [{name: "white_check_mark", users: ["UBOT"]}, {name: "calendar", users: ["UBOT"]}],
+  ];
+  for (const reactions of cases) {
+    const plain = {reactions}, moded = {reactions: withMode(reactions)};
+    assert.deepEqual(statusesFromRoot(moded, human), statusesFromRoot(plain, human));
+    assert.deepEqual(statusesFromRoot(moded, bots), statusesFromRoot(plain, bots));
+    assert.equal(effectiveStatusForThread("C1:1.0", moded, {}, {}, human, bots), effectiveStatusForThread("C1:1.0", plain, {}, {}, human, bots));
+    assert.equal(rootFingerprint("work", moded, statusFromRoot(moded, human)), rootFingerprint("work", plain, statusFromRoot(plain, human)));
+  }
+  assert.equal(effectiveStatusForThread("C1:1.0", {reactions: withMode([])}, {}, {}, human, bots), null);
+});
+
+test("mode events are their own group beside status events and never replace one", () => {
+  const status = {id: "s", observedAt: "2026-10-15T12:00:00Z", channelId: "C1", messageTs: "1.0", reaction: "raised_hand"};
+  const mode = {id: "m", observedAt: "2026-10-15T12:00:01Z", channelId: "C1", messageTs: "1.0", reaction: "brain", kind: "mode"};
+  const ready = pendingStatusEvents(`${JSON.stringify(status)}\n${JSON.stringify(mode)}\n`, {processedEvents: {}}, new Date("2026-10-15T12:00:09Z"));
+  assert.deepEqual(ready.map(({threadKey, event}) => [threadKey, event.id]).sort(), [["C1:1.0", "m"], ["C1:1.0", "s"]]);
 });

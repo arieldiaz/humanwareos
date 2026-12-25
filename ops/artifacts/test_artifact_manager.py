@@ -53,6 +53,19 @@ class ArtifactManagerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "session already made artifact learning/1"):
             self.promote("slack:a", project="health")
 
+    def test_renderer_runs_under_a_runtime_path_with_spaces(self):
+        script = self.root / "runtime with spaces.mjs"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_bytes(VERSIONING.read_bytes())
+        link = self.root / "current.mjs"
+        link.symlink_to(script)
+        with patch.object(am, "VERSIONING", link):
+            self.promote("s:a", "Draft")
+            self.assertIn("data-footer-history", (self.review / "learning/1.footer.html").read_text())
+            script.write_text("")
+            with self.assertRaisesRegex(ValueError, "empty history"):
+                am.render_version({"id": "draft"}, "history")
+
     def test_projection_serves_live_versions_history_diffs_footers_and_redirects(self) -> None:
         self.promote("slack:a", "Draft")
         self.promote("slack:a", "Final", body="<p>final</p>")
@@ -64,6 +77,13 @@ class ArtifactManagerTests(unittest.TestCase):
         self.assertEqual((live / "index.html").resolve(), (self.root / "revisions/learning/1-v2/index.html").resolve())
         self.assertEqual((live / "versions/1/index.html").resolve(), (self.root / "revisions/learning/1-v1/index.html").resolve())
         grid = (live / "versions/index.html").read_text()
+        self.assertIn('class="artifact-current" href="/artifacts/learning/1/"', grid)
+        self.assertIn('class="artifact-current" href="/artifacts/learning/1/versions/1/"', grid)
+        self.assertIn("Version 2 · Live", grid)
+        for name in ("index.html", "history/index.html", "2/diff/index.html", "1.crumbs.html", "2.crumbs.html"):
+            self.assertIn('href="/artifacts/learning/1/">Back to live', (live / "versions" / name).read_text())
+        self.assertIn('>Version 1</span>', (live / "versions/1.crumbs.html").read_text())
+        self.assertNotIn('Back to live', (self.review / "learning/1.crumbs.html").read_text())
         self.assertEqual(grid.count('class="card artifact-card"'), 2)
         self.assertIn('href="/artifacts/learning/1/versions/2/diff/">Diff from 1', grid)
         self.assertIn('href="/artifacts/learning/1/versions/history/"', grid)
@@ -93,6 +113,23 @@ class ArtifactManagerTests(unittest.TestCase):
         errors = am.verify_store(self.root, registry)
         self.assertIn("invalid or duplicate artifact number: learning/1", errors)
         self.assertIn("versions are not numbered 1..N: learning/1", errors)
+
+    def test_a_new_artifact_may_not_download_a_font(self) -> None:
+        self.promote("s", body="<p>clean</p>")
+        for name, text, expected in (
+            ("index.html", document(body='<link href="https://fonts.googleapis.com/css2?family=Inter" rel="stylesheet">'), r"index.html:1: downloads a font"),
+            ("site.css", '/* a */\n@import url("https://fonts.bunny.net/css?family=x");', r"site.css:2: downloads a font"),
+            ("site.css", "@font-face { font-family: X; src: local(X) }", r"site.css:1: downloads a font"),
+        ):
+            source = Path(self.temporary.name) / f"bad-{expected[:6]}-{name}"
+            source.mkdir(exist_ok=True)
+            (source / "index.html").write_text(document(body="<p>x</p>"))
+            (source / name).write_text(text)
+            with self.assertRaisesRegex(ValueError, expected):
+                am.create(Namespace(root=self.root, review_root=self.review, source=str(source), project="learning",
+                                    project_name="Learning", session="other", title="T", date="22 Aug 2026"))
+        self.assertEqual(len(am.load_registry(self.root)["projects"][0]["artifacts"]), 1)
+        self.assertEqual(am.validate_fonts(self.source), [])
 
     def test_originals_travel_into_the_revision_only_with_matching_provenance(self) -> None:
         originals = self.source / "originals"
@@ -151,7 +188,7 @@ class ArtifactManagerTests(unittest.TestCase):
                          [["a1", "a2"], ["s1"], ["a3"], ["b1"], ["a4"]])
         self.assertNotIn("session", migrated["projects"][0]["artifacts"][0])
 
-    def test_locate_prints_the_revision_for_an_address_and_media_by_filename(self) -> None:
+    def test_locate_prints_the_revision_for_an_address(self) -> None:
         self.promote("slack:a", "Draft")
         self.promote("slack:a", "Final", body="<p>final</p>")
         revisions = self.root / "revisions" / "learning"
@@ -161,13 +198,6 @@ class ArtifactManagerTests(unittest.TestCase):
                                  ("Learning", "not an artifact address")):
             with self.assertRaisesRegex(LookupError, message):
                 am.locate_artifact(self.root, address)
-        media = Path(self.temporary.name) / "media"
-        (media / "tool-image-generation").mkdir(parents=True)
-        (media / "tool-image-generation" / "cat.png").write_bytes(b"png")
-        self.assertEqual(am.locate_media("cat.png", [media, media / "missing"]), [media / "tool-image-generation" / "cat.png"])
-        for name, message in (("dog.png", "no media file dog.png"), ("../cat.png", "bare filename")):
-            with self.assertRaisesRegex(LookupError, message):
-                am.locate_media(name, [media])
 
     def grouping_fixture(self) -> dict:
         self.promote("s:mac", "Mac IA", "humanware", day="01 Sep 2026")
@@ -364,8 +394,8 @@ class ArtifactManagerTests(unittest.TestCase):
                  "1.crumbs.html": f'{project}<span class="sep">/</span><span class="current">Final</span>',
                  "1/versions/index.html": f'{artifact}<span class="current">Versions</span>',
                  "1/versions/history/index.html": f'{versions}<span class="current">History</span>',
-                 "1/versions/1.crumbs.html": f'{versions}<span class="current">1</span>',
-                 "1/versions/2/diff/index.html": f'{versions}<a href="/artifacts/learning/1/versions/2/">2</a><span class="sep">/</span><span class="current">Diff</span>'}
+                 "1/versions/1.crumbs.html": f'{versions}<span class="current">Version 1</span>',
+                 "1/versions/2/diff/index.html": f'{versions}<a href="/artifacts/learning/1/">Version 2</a><span class="sep">/</span><span class="current">Diff</span>'}
         for name, trail in pages.items():
             self.assertIn(f'<nav class="os-breadcrumbs" aria-label="Breadcrumb">{trail}</nav>', (live / name).read_text(), name)
         self.assertIn('<header class="os-shell-header"><nav', (live / "index.html").read_text())

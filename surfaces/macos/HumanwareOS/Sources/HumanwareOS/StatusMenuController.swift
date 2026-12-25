@@ -8,8 +8,8 @@ import TimeTracking
 /// match another app's pixels. The one sanctioned custom view is the capture
 /// field at the top (a text field cannot be a plain menu item).
 ///
-/// Capture path: `⏎` in the field posts to the ingest service (leading `!` = task,
-/// handled server-side) and closes the menu. `⌥Space` opens the menu; whether the
+/// Capture path: `⏎` in the field sends a note to capture intake (`onSubmitNote`)
+/// and closes the menu. `⌥Space` opens the menu; whether the
 /// in-menu field can take keystrokes during menu tracking is decided empirically
 /// (see `focusDiagnostics`) — if it cannot, `AppDelegate` routes `⌥Space` to the
 /// minimal borderless field instead, per the build brief's sanctioned fallback.
@@ -35,6 +35,12 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
     /// Invoked when the standard "Capture note…" menu item is chosen (borderless
     /// field mode). Set by `AppDelegate` to present the capture field.
     var onCaptureRequested: (() -> Void)?
+    /// A note typed in the in-menu field.
+    var onSubmitNote: ((String) -> Void)?
+    /// Record Audio Note starts a recording, or stops the one running.
+    var onRecordAudioNote: (() -> Void)?
+    var isRecordingAudioNote: () -> Bool = { false }
+    var onOpenSettings: (() -> Void)?
     var onCheckForUpdates: (() -> Void)?
 
     override init() {
@@ -69,8 +75,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
         field.action = #selector(captureSubmitted)
 
         if let button = statusItem.button {
-            button.image = ButterflyIcon.image(pointSize: 19)
-            button.toolTip = "HumanwareOS — capture (⌥Space), tags (⌃⌥T)"
+            button.image = MenuBarIcon.image(pointSize: 16)
+            button.toolTip = "Helm — capture (⌥Space), tags (⌃⌥T)"
         }
         statusItem.menu = buildMenu()
         tags.onChange = { [weak self] in self?.updateStatusTitle() }
@@ -111,6 +117,12 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
             capture.target = self
             menu.addItem(capture)
         }
+        let recording = isRecordingAudioNote()
+        let record = NSMenuItem(title: recording ? "Stop Audio Note" : "Record Audio Note…",
+                                action: #selector(recordAudioNote), keyEquivalent: "")
+        record.image = NSImage(systemSymbolName: recording ? "stop.circle" : "mic", accessibilityDescription: record.title)
+        record.target = self
+        menu.addItem(record)
 
         // Do not expose roadmap capture modes as disabled commands. Disabled
         // controls mean "temporarily unavailable"; these features do not exist
@@ -131,16 +143,16 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
 
         // Footer.
         menu.addItem(.separator())
-        let settings = NSMenuItem(title: "Settings…", action: nil, keyEquivalent: ",")
-        settings.isEnabled = false // no settings window yet — standard disabled state
+        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
         menu.addItem(settings)
-        let open = NSMenuItem(title: "Open HumanwareOS ↗", action: #selector(openDashboard), keyEquivalent: "")
+        let open = NSMenuItem(title: "Open Helm ↗", action: #selector(openDashboard), keyEquivalent: "")
         open.target = self
         menu.addItem(open)
         let updates = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         updates.target = self
         menu.addItem(updates)
-        let quit = NSMenuItem(title: "Quit HumanwareOS", action: #selector(quit), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "Quit Helm", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
     }
@@ -294,6 +306,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
         case "working": symbol = "arrow.triangle.2.circlepath"
         case "act": symbol = "hand.raised"
         case "scheduled": symbol = "calendar"
+        case "waiting": symbol = "hourglass"
         default: symbol = "exclamationmark.triangle"
         }
         return NSImage(systemSymbolName: symbol, accessibilityDescription: label)
@@ -365,12 +378,11 @@ final class StatusMenuController: NSObject, NSMenuDelegate, NSTextFieldDelegate 
         captureField.stringValue = ""
         statusItem.menu?.cancelTracking()
         guard !text.isEmpty else { return }
-        IngestClient.shared.send(text: text) { result in
-            if case .failure(let error) = result {
-                NSLog("HumanwareOS capture failed: \(error.localizedDescription)")
-            }
-        }
+        onSubmitNote?(text)
     }
+
+    @objc private func recordAudioNote() { onRecordAudioNote?() }
+    @objc private func openSettings() { onOpenSettings?() }
 
     private func refreshThreads() {
         ThreadClient.shared.fetch { [weak self] snapshot in

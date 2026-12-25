@@ -81,16 +81,26 @@ def voice_captures(database, start, end, zone):
     return spoken, other
 
 
+def connect_app(folder):
+    """The outside app that held a conversation an app wrote into the data plane, or None for any other session."""
+    try:
+        record = json.loads((folder / "session.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return record.get("source") if isinstance(record, dict) and record.get("origin") == "connect" else None
+
+
 def conversations(data_root, start, end, zone):
-    """Owner turns and delivered replies from that day, per conversation, from the session records."""
+    """Owner turns, turns an app reported, and delivered replies from that day, per conversation, from the session records."""
     local = zoneinfo.ZoneInfo(zone)
     months = {(moment.year, moment.month) for moment in (start.astimezone(dt.timezone.utc), end.astimezone(dt.timezone.utc))}
     months |= {((year, month - 1) if month > 1 else (year - 1, 12)) for year, month in set(months)}  # a long thread is filed under its start month
     found = []
     for year, month in sorted(months):
-        for folder in sorted((pathlib.Path(data_root) / "evidence" / "sessions" / f"{year:04d}" / f"{month:02d}").glob("slack-*")):
+        for folder in sorted((pathlib.Path(data_root) / "evidence" / "sessions" / f"{year:04d}" / f"{month:02d}").glob("*")):
+            app = connect_app(folder)
             transcript = folder / "transcript.jsonl"
-            if not transcript.exists():
+            if not (folder.name.startswith("slack-") or app) or not transcript.exists():
                 continue
             turns, pending_reply, heard = [], None, set()
             for line in transcript.read_text(errors="replace").splitlines():
@@ -99,11 +109,17 @@ def conversations(data_root, start, end, zone):
                 except ValueError:
                     continue
                 moment = parse_time(message.get("ts"))
-                if not moment or not start <= moment < end or message.get("role") not in ("user", "assistant"):
+                if not moment or not start <= moment < end or message.get("role") not in ("user", "reportedUser", "assistant"):
                     continue
                 text = (message.get("text") or "").strip()
                 stamp = moment.astimezone(local).isoformat(timespec="minutes")
-                if message["role"] == "user":
+                if message["role"] == "reportedUser":  # what a key-holding app says the owner said, never the owner speaking
+                    if pending_reply:
+                        turns.append(pending_reply)
+                    pending_reply = None
+                    body, clipped = clip(text)
+                    turns.append({"who": f"reported by {app or 'an app'}", "at": stamp, "text": body, "clipped": clipped})
+                elif message["role"] == "user":
                     if (stamp, text) in heard:  # a thread with two agents records the owner's message once per agent
                         continue
                     heard.add((stamp, text))
@@ -117,11 +133,11 @@ def conversations(data_root, start, end, zone):
                         turns.append({"who": "owner", "at": stamp, "text": body, "clipped": clipped})
                 elif text not in SILENT:  # keep only the last thing said before the owner next spoke
                     body, clipped = clip(text)
-                    pending_reply = {"who": message.get("agent") or "agent", "at": stamp, "text": body, "clipped": clipped}
+                    pending_reply = {"who": message.get("agent") or app or "agent", "at": stamp, "text": body, "clipped": clipped}
             if pending_reply:
                 turns.append(pending_reply)
-            if any(turn["who"] == "owner" for turn in turns):
-                found.append({"id": f"session:{folder.name}", "record": str(folder.relative_to(data_root)), "turns": turns})
+            if any(turn["who"] == "owner" or turn["who"].startswith("reported by ") for turn in turns):
+                found.append({"id": f"session:{folder.name}", "record": str(folder.relative_to(data_root)), **({"app": app} if app else {}), "turns": turns})
     return found
 
 

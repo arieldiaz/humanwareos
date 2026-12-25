@@ -4,83 +4,54 @@ import HumanwareShared
 import PhotosUI
 import SwiftUI
 
-/// The Capture screen: opens ready to record, with text, photo, camera and
-/// meal beside it, and below, the recordings this device holds. A switch picks
-/// the context; the default is the inbox. A photo, chosen or taken, stops at
-/// `PhotoComposer` for its mark, time and note before it is sent. A quick
-/// action (`CaptureAction`) opens it already doing one of these.
+/// Actions: every capture on one page. A note field, then Voice, and under it
+/// Photo, Meal, Library and Note. Everything goes to the inbox. A photo, chosen
+/// or taken, stops at `PhotoComposer` for its mark, time and note before it is
+/// sent. A quick action (`CaptureAction`) opens this page already doing one of
+/// these.
 public struct CaptureView: View {
     @Bindable var center: CaptureCenter
+    let player: RecordingPlayer
     /// What a quick action asked for; taken, set back to nil, and done.
     @Binding var action: CaptureAction?
-    /// An action that arrived while the Device sheet was open, done once it has closed.
-    @State private var deferred: CaptureAction?
+    let openSettings: () -> Void
     @FocusState private var typing: Bool
-    @State private var player = RecordingPlayer()
     @State private var text = ""
     @State private var picked: PhotosPickerItem?
     @State private var camera: CameraRequest?
     /// A photo just taken, held until the camera has closed.
     @State private var taken: PhotoDraft?
     @State private var draft: PhotoDraft?
-    @State private var showingEnrollment = false
+    @State private var choosingPhoto = false
     @State private var starting = false
     @State private var problem: String?
-    @Environment(\.colorScheme) private var scheme
+    @State private var recordingVideo = false
 
-    public init(center: CaptureCenter, action: Binding<CaptureAction?> = .constant(nil)) {
+    init(center: CaptureCenter, player: RecordingPlayer, action: Binding<CaptureAction?> = .constant(nil),
+                openSettings: @escaping () -> Void = {}) {
         self.center = center
+        self.player = player
         _action = action
+        self.openSettings = openSettings
     }
 
     private var recorder: VoiceRecorder { center.recorder }
 
-    private var tint: Color {
-        center.contexts.first { $0.id == center.context }?.color(scheme) ?? .accentColor
-    }
-
     public var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
-                if !center.contexts.isEmpty {
-                    Picker("Context", selection: $center.context) {
-                        Text("Inbox").tag(String?.none)
-                        ForEach(center.contexts) { Text($0.label).tag(String?.some($0.id)) }
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(recorder.isRecording)
-                }
-                recordButton
-                HStack(spacing: 12) {
-                    TextField("Type a note", text: $text, axis: .vertical).lineLimit(1...4).textFieldStyle(.roundedBorder)
-                        .focused($typing)
-                    Button("Send", systemImage: "arrow.up.circle.fill") { sendText() }
-                        .labelStyle(.iconOnly).font(.title).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                HStack(spacing: 24) {
-                    PhotosPicker(selection: $picked, matching: .images) { Label("Photo", systemImage: "photo") }
-                    #if os(iOS)
-                    Button("Camera", systemImage: "camera") { camera = CameraRequest(mark: nil) }
-                    Button("Meal", systemImage: CaptureMark.meal.symbol) { camera = CameraRequest(mark: .meal) }
-                    #endif
-                }
-                QueueStatusView(center: center, showingEnrollment: $showingEnrollment)
-                RecordingList(center: center, player: player)
-            }
-            .padding([.horizontal, .top])
-            .tint(tint)
-            .navigationTitle("Capture")
-            .toolbar { Button("Device", systemImage: "key") { showingEnrollment = true } }
-            .sheet(isPresented: $showingEnrollment, onDismiss: { if let next = deferred { deferred = nil; perform(next) } }) {
-                EnrollmentView(center: center)
-            }
+            ScrollView { actions }
+            .navigationTitle("Actions")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .task { await center.refresh() }
             .onChange(of: action, initial: true) { _, requested in
                 guard let requested else { return }
                 action = nil
                 perform(requested)
             }
             .sheet(item: $draft) { photo in
-                PhotoComposer(draft: photo, destination: destination, canDictate: !recorder.isRecording) { edited, send in
+                PhotoComposer(draft: photo, destination: "your inbox", canDictate: !recorder.isRecording) { edited, send in
                     draft = nil
                     if send {
                         Task { await sendPhoto(edited) }
@@ -97,7 +68,11 @@ public struct CaptureView: View {
                     camera = nil
                 }.ignoresSafeArea()
             }
+            .fullScreenCover(isPresented: $recordingVideo) {
+                VideoSessionView(center: center.video) { recordingVideo = false }
+            }
             #endif
+            .photosPicker(isPresented: $choosingPhoto, selection: $picked, matching: .images)
             .alert("Capture", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(problem ?? "") }
@@ -118,51 +93,118 @@ public struct CaptureView: View {
         }
     }
 
-    /// Three states that never look alike. A tap shows "starting" in the same
-    /// frame, before the microphone is asked for; "recording" appears only once
-    /// audio is being saved, with a ring and tenths of a second that move from
-    /// the first frame, so there is never a still second to wonder about.
-    private var recordButton: some View {
-        let live = recorder.isRecording
-        return VStack(spacing: 12) {
-            Button(action: toggleRecording) {
-                Group {
-                    if starting && !live {
-                        ProgressView().controlSize(.large).tint(.white)
-                    } else {
-                        Image(systemName: live ? "stop.fill" : "mic.fill").font(.system(size: 48))
+    /// The page: one line of state when there is something to say, the note
+    /// field, Voice across the top, and the other captures two to a row.
+    private var actions: some View {
+        VStack(spacing: 12) {
+            captureStatus
+            HStack(spacing: 10) {
+                TextField("Type a note", text: $text, axis: .vertical).lineLimit(1...4).textFieldStyle(.roundedBorder)
+                    .focused($typing)
+                if typing || !text.isEmpty {
+                    Button("Send", systemImage: "arrow.up.circle.fill") { sendText() }
+                        .labelStyle(.iconOnly).font(.title).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            voiceTile
+            Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                #if os(iOS)
+                GridRow {
+                    CaptureTile(symbol: CaptureAction.photo.symbol, title: CaptureAction.photo.shortTitle, label: CaptureAction.photo.title) {
+                        camera = CameraRequest(mark: nil)
+                    }
+                    CaptureTile(symbol: CaptureAction.meal.symbol, title: CaptureAction.meal.shortTitle, label: CaptureAction.meal.title) {
+                        camera = CameraRequest(mark: .meal)
                     }
                 }
-                .frame(width: 132, height: 132)
-                .background(live ? Color.red : tint.opacity(starting ? 0.5 : 1), in: Circle()).foregroundStyle(.white)
-                .overlay { if live { RecordingPulse() } }
+                #endif
+                GridRow {
+                    CaptureTile(symbol: "photo.on.rectangle", title: "Library", label: "Choose a photo from the library") { choosingPhoto = true }
+                    CaptureTile(symbol: CaptureAction.note.symbol, title: CaptureAction.note.shortTitle, label: CaptureAction.note.title) {
+                        typing = true
+                    }
+                }
+                #if os(iOS)
+                // A video session is its own screen; the microphone is the camera's while it records.
+                GridRow {
+                    CaptureTile(symbol: "video", title: "Video session", label: "Record a video session on a tripod") {
+                        if recorder.isRecording {
+                            problem = "Stop the voice recording first."
+                        } else {
+                            typing = false
+                            recordingVideo = true
+                        }
+                    }
+                    .gridCellColumns(2)
+                }
+                #endif
             }
-            .buttonStyle(.plain)
-            .disabled(starting)
-            .accessibilityLabel(live ? "Stop and save" : starting ? "Starting" : "Record")
-            if let startedAt = recorder.startedAt {
-                // Elapsed time from when the microphone started, so it is right after the screen was off.
+        }
+        .padding()
+    }
+
+    /// Three states that never look alike. A tap shows "starting" in the same
+    /// frame, before the microphone is asked for; "recording" appears only once
+    /// audio is being saved: the tile turns red with a ring, and the line above
+    /// counts tenths of a second that move from the first frame, so there is
+    /// never a still second to wonder about.
+    private var voiceTile: some View {
+        let live = recorder.isRecording
+        return Button(action: toggleRecording) {
+            Group {
+                if starting && !live {
+                    ProgressView().tint(.white).frame(maxWidth: .infinity, minHeight: CaptureTile.height)
+                } else {
+                    TileFace(symbol: live ? "stop.fill" : "mic.fill", title: live ? "Stop" : CaptureAction.voice.shortTitle)
+                }
+            }
+            .foregroundStyle(.white)
+            .background(live ? Color.red : Color.accentColor.opacity(starting ? 0.5 : 1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay { if live { RecordingPulse() } }
+        }
+        .buttonStyle(.plain)
+        .disabled(starting)
+        .accessibilityLabel(live ? "Stop and save" : starting ? "Starting" : "Record a voice note")
+    }
+
+    /// One line, only when there is something to say: the recording's clock,
+    /// what is waiting to send, or that this device cannot send.
+    @ViewBuilder private var captureStatus: some View {
+        if let startedAt = recorder.startedAt {
+            // Elapsed time from when the microphone started, so it is right after the screen was off.
+            HStack(spacing: 8) {
+                Text("Recording. Go ahead.").foregroundStyle(.red)
+                Spacer()
                 TimelineView(.periodic(from: startedAt, by: 0.1)) { moment in
                     Text(ElapsedClock.text(moment.date.timeIntervalSince(startedAt))).monospacedDigit().font(.title3)
                 }
-                Text("Recording. Go ahead.").font(.footnote).foregroundStyle(.red)
-            } else if starting {
-                Text("Starting the microphone…").font(.footnote).foregroundStyle(.secondary)
-            } else {
-                Text("Stopping saves it on this device, then sends it.").font(.footnote).foregroundStyle(.secondary)
             }
+            .font(.footnote)
+        } else if starting {
+            statusLine("Starting the microphone…", symbol: "mic")
+        } else if center.status == .needsEnrollment {
+            Button("This device is not enrolled. Open Settings to scan a code.", systemImage: "key.slash", action: openSettings)
+                .font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+        } else if !center.refusedNotes.isEmpty {
+            Button("\(center.refusedNotes.count) not sent. See Settings.", systemImage: "exclamationmark.triangle", action: openSettings)
+                .font(.footnote).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
+        } else if center.status == .waiting {
+            statusLine("\(center.pending.count) waiting. They send when the connection returns.", symbol: "clock")
+        } else if center.status == .sending, !center.pending.isEmpty {
+            statusLine("Sending \(center.pending.count)…", symbol: "arrow.up.circle")
+        } else if let notice = center.notice {
+            statusLine(notice, symbol: "checkmark.circle")
         }
+    }
+
+    private func statusLine(_ text: String, symbol: String) -> some View {
+        Label(text, systemImage: symbol).font(.footnote).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Does what a quick action asked. A photo in the composer or a camera
     /// already open stays as it is: the app just comes forward on it.
     private func perform(_ action: CaptureAction) {
-        if showingEnrollment {
-            // A sheet asked for while another is closing is dropped, so this waits for the close.
-            deferred = action
-            showingEnrollment = false
-            return
-        }
         switch action {
         case .voice:
             if !recorder.isRecording { toggleRecording() }
@@ -200,11 +242,6 @@ public struct CaptureView: View {
         Task { await center.capture(.note(note)) }
     }
 
-    /// Where an unmarked photo goes, for the composer.
-    private var destination: String {
-        center.contexts.first { $0.id == center.context }?.label ?? "your inbox"
-    }
-
     /// Photos are sent as JPEG so every agent can read them; whatever was typed starts the note.
     private func compose(_ data: Data, takenAt: Date, mark: CaptureMark?) -> PhotoDraft {
         let note = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -219,7 +256,40 @@ public struct CaptureView: View {
     }
 }
 
-/// A ring that leaves the record button about once a second while the
+/// A tile's face: a symbol over one word, as on the Home Screen widget.
+private struct TileFace: View {
+    let symbol: String
+    let title: String
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Image(systemName: symbol).font(.system(size: 24, weight: .semibold))
+            Text(title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, minHeight: CaptureTile.height)
+    }
+}
+
+/// One of the captures under the voice tile.
+private struct CaptureTile: View {
+    static let height: CGFloat = 84
+    let symbol: String
+    let title: String
+    let label: String
+    let run: () -> Void
+
+    var body: some View {
+        Button(action: run) {
+            TileFace(symbol: symbol, title: title)
+                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .accessibilityLabel(label)
+    }
+}
+
+/// A ring that leaves the voice tile about once a second while the
 /// microphone is live. With Reduce Motion on it stays still; the clock's
 /// tenths still move.
 private struct RecordingPulse: View {
@@ -227,8 +297,8 @@ private struct RecordingPulse: View {
     @State private var out = false
 
     var body: some View {
-        Circle().stroke(Color.red, lineWidth: 4)
-            .scaleEffect(out ? 1.3 : 1).opacity(out ? 0 : 0.8)
+        RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.red, lineWidth: 3)
+            .scaleEffect(out ? 1.18 : 1).opacity(out ? 0 : 0.8)
             .allowsHitTesting(false)
             .onAppear {
                 guard !reduceMotion else { return }
@@ -294,20 +364,12 @@ extension RecordingRow {
     var title: String {
         let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(capturedAt)
         let when = date?.formatted(date: .abbreviated, time: .shortened) ?? capturedAt
-        guard let duration else { return when }
-        return when + " · " + Duration.seconds(duration.rounded()).formatted(.time(pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
+        let length = duration.map { Duration.seconds($0.rounded()).formatted(.time(pattern: $0 >= 3600 ? .hourMinuteSecond : .minuteSecond)) }
+        return ([when, length, microphone] as [String?]).compactMap { $0 }.joined(separator: " · ")
     }
 
     var detail: String {
-        let state = switch self.state {
-        case .saved: "Saved on this device · preparing to send"
-        case .problem(let message): "Saved on this device · not sent yet: \(message)"
-        case .waiting(let error?): "Saved on this device · waiting to send (\(error))"
-        case .waiting(nil): "Saved on this device · waiting to send"
-        case .refused(let message): "Not sent: \(message)"
-        case .sent: "Sent · kept here for 30 days"
-        }
-        return interruption.map { "Interrupted: \($0) " + state } ?? state
+        interruption.map { "Interrupted: \($0) " + state.label } ?? state.label
     }
 
     var isWarning: Bool {
@@ -348,46 +410,6 @@ final class RecordingPlayer: NSObject, AVAudioPlayerDelegate {
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in self.stop() }
-    }
-}
-
-/// What is waiting and whether this device can send; captures other than
-/// recordings that were refused, each removable after a warning.
-struct QueueStatusView: View {
-    @Bindable var center: CaptureCenter
-    @Binding var showingEnrollment: Bool
-    @State private var removing: QueuedCapture?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            switch center.status {
-            case .needsEnrollment:
-                Button("This device is not enrolled. Scan a code to send.", systemImage: "key.slash") { showingEnrollment = true }
-            case .sending where !center.pending.isEmpty:
-                Label("Sending \(center.pending.count)…", systemImage: "arrow.up.circle")
-            case .waiting:
-                Label("\(center.pending.count) waiting. They send when the connection returns.", systemImage: "clock")
-            default:
-                if let notice = center.notice { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.secondary) }
-            }
-            ForEach(center.refusedNotes) { item in
-                HStack {
-                    Label(item.rejectionMessage, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    Spacer()
-                    Button("Remove") { removing = item }
-                }
-            }
-        }
-        .font(.footnote)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .task { await center.refresh() }
-        .confirmationDialog("Remove this capture?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                            titleVisibility: .visible, presenting: removing) { item in
-            Button("Remove", role: .destructive) { Task { await center.delete(.queued(item.id)) } }
-            Button("Keep", role: .cancel) {}
-        } message: { _ in
-            Text("It was not accepted by your inbox. Removing deletes it from this device.")
-        }
     }
 }
 

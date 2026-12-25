@@ -11,4 +11,4 @@ The human owns consequential decisions. Liv and Max advise and execute within gr
 
 Identity templates contain role, jurisdiction, judgment, and voice. They do not contain reply formats, lifecycle rules, tool procedures, model choices, memory facts, or copies of global policy. Those belong to their owning specification, runtime profile, skill, or private instance overlay.
 
-Add another durable identity only when a genuinely different long-term relationship is needed. A task procedure is a skill, not a new person. The design rationale for the two perspectives is in [yin-and-yang.md](yin-and-yang.md).
+Add another durable identity only when a genuinely different long-term relationship is needed. A task procedure is a skill, not a new person. The character both share, and the contrast between them, is in [yin-and-yang.md](yin-and-yang.md).

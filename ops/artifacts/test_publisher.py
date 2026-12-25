@@ -42,9 +42,16 @@ class PublisherTests(unittest.TestCase):
                 patch.object(publisher, "run", return_value=""),
                 patch.object(publisher, "set_job"),
             ):
-                public_url = publisher.publish_sync("job-1", "humanware", 3)
+                publisher.publish_sync("job-0", "humanware", 3, 1, "3-v1")
+                historical = public_root / "humanware-os" / "3"
+                self.assertIn("First", (historical / "index.html").read_text())
+                self.assertEqual(json.loads((historical / "artifact-publish.json").read_text())["version"], 1)
+                for number in (0, 2, 3):
+                    with self.assertRaisesRegex(ValueError, "reload"):
+                        publisher.publish_sync("stale", "humanware", 3, number, "3-v1")
+                public_url = publisher.publish_sync("job-1", "humanware", 3, 2, "3-v2")
                 with self.assertRaisesRegex(ValueError, "not promoted"):
-                    publisher.publish_sync("job-2", "humanware-os", 4)
+                    publisher.publish_sync("job-2", "humanware-os", 4, 2, "3-v2")
 
             self.assertEqual(public_url, "https://www.example.com/artifacts/humanware-os/3/")
             target = public_root / "humanware-os" / "3"

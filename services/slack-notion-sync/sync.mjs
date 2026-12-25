@@ -45,9 +45,10 @@ const STATUS_BY_REACTION = {
   raised_hand: "✋ Act",
   hand: "✋ Act",
   calendar: "🗓️ Scheduled",
+  construction: "🚧 Waiting",
   white_check_mark: "✅ Closed",
 };
-const RESTING_STATUSES = new Set([STATUS_BY_REACTION.raised_hand, STATUS_BY_REACTION.calendar]);
+const RESTING_STATUSES = new Set([STATUS_BY_REACTION.raised_hand, STATUS_BY_REACTION.calendar, STATUS_BY_REACTION.construction]);
 const NON_MESSAGE_ROOT_SUBTYPES = new Set([
   "channel_archive",
   "channel_convert_to_public",
@@ -346,6 +347,23 @@ function reactionForStatus(status) {
   return Object.entries(STATUS_BY_REACTION).find(([name, label]) => name !== "hand" && label === status)?.[0] ?? null;
 }
 
+// The adapter can copy a routing key into the panel on a follow-up. Use the
+// exact root already fetched for this transition, never a channel-wide sweep.
+export async function repairThreadTitle({root, channelId, channelName}, bots, write = slackWrite) {
+  const session = root.agent_session;
+  if (!session?.title || !root.text?.trim() || !isSlackMessageRoot(root)) return;
+  const id = channelId.toLowerCase();
+  const key = `slack:channel:${id}:thread:${root.ts}`;
+  const generated = [key, `slack:g-${id}`].some(value => session.title === value || session.title === value.replaceAll(":", "_"));
+  const room = session.title.match(/^slack[:_][a-z0-9-]+-[#_]([a-z0-9_-]+)$/i);
+  if (!generated && (!room || room[1] !== channelName)) return;
+  const bot = bots.find(b => b.userId === root.user && session.agent_bot_user_ids?.includes(b.userId));
+  if (!bot) return;
+  const title = root.text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")
+    .replaceAll(";", ",").replace(/\s+/g, " ").trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
+  if (title && title !== session.title) await write(bot.token, "agents.sessions.rename", {channel_id: channelId, thread_ts: root.ts, title});
+}
+
 export async function writeManagedBotStatus(root, channelId, threadTs, status, bots, preferredName = null, callSlackWrite = slackWrite) {
   const desired = reactionForStatus(status);
   const held = [];
@@ -367,6 +385,24 @@ export async function writeManagedBotStatus(root, channelId, threadTs, status, b
     await callSlackWrite(selected.token, "reactions.add", {channel: channelId, timestamp: threadTs, name: desired});
   }
   return selected?.name ?? null;
+}
+
+// A thread's mode (⚡ execution, 🧠 brainstorm) is a bot-owned default beside a human's choice and never part of status.
+// The bot holds only ⚡; a human's mode reaction wins, so the bot removes its own reaction that differs from it and
+// never touches the human's. With no human mode the bot's ⚡ is the default again. A closed root holds no bot mode:
+// `status` is the one being projected, else the root's own (the human's, then the bots').
+const MODE_REACTIONS = ["zap", "brain"];
+export async function writeManagedBotMode(root, channelId, threadTs, bots, humanActorIds = HUMAN_STATUS_ACTORS, preferredName = null, callSlackWrite = slackWrite, status) {
+  const closed = (status ?? statusFromRoot(root, humanActorIds) ?? statusFromRoot(root, new Set(bots.map((bot) => bot.userId)))) === STATUS_BY_REACTION.white_check_mark;
+  const holders = (name) => (root.reactions ?? []).filter((reaction) => reaction.name === name).flatMap((reaction) => reaction.users ?? []);
+  const human = new Set(MODE_REACTIONS.filter((name) => holders(name).some((userId) => humanActorIds.has(userId))));
+  const held = bots.flatMap((bot) => MODE_REACTIONS.filter((name) => holders(name).includes(bot.userId)).map((name) => ({bot, name})));
+  for (const {bot, name} of held) {
+    if (closed || (human.size ? !human.has(name) : name !== "zap")) await callSlackWrite(bot.token, "reactions.remove", {channel: channelId, timestamp: threadTs, name});
+  }
+  if (closed || human.size || held.some(({name}) => name === "zap")) return;
+  const selected = held[0]?.bot ?? bots.find(({name}) => name === preferredName) ?? bots[0];
+  if (selected) await callSlackWrite(selected.token, "reactions.add", {channel: channelId, timestamp: threadTs, name: "zap"});
 }
 
 export async function discoverSlackRoots(callSlack = slack) {
@@ -448,13 +484,15 @@ export function pendingStatusEvents(text, state, now = new Date()) {
       throw error;
     }
     if (!event.id || processed[event.id] || !event.channelId || !event.messageTs) continue;
-    const key = `${event.channelId}:${event.messageTs}`;
+    // A mode event is its own group: it never merges with, replaces, or stands in for a status event.
+    const key = `${event.channelId}:${event.messageTs}${event.kind === "mode" ? "#mode" : ""}`;
     const group = byThread.get(key) ?? [];
     group.push(event);
     byThread.set(key, group);
   }
   const ready = [];
-  for (const [threadKey, events] of byThread) {
+  for (const [groupKey, events] of byThread) {
+    const threadKey = groupKey.replace(/#mode$/, "");
     events.sort((a, b) => String(a.observedAt).localeCompare(String(b.observedAt)));
     const latest = events.at(-1);
     const observedAt = new Date(latest.observedAt);
@@ -510,7 +548,9 @@ export function pendingStatusCommands(text, state, now = new Date()) {
 
 // Run lifecycle queues a command per transition. Only the newest one for a root is worth a Slack write. A
 // conditional command behind a pending one is judged against the status that one leaves, not against a root
-// it has not reached yet: it replaces the pending command when it names that status and is dropped otherwise.
+// it has not reached yet: it replaces the pending command when `when` names that status and is dropped otherwise.
+// `when` is a status or a list of them; commands journaled before the list carry one string.
+const whenNames = (when, status) => [when].flat().includes(status);
 export function latestStatusCommands(commands) {
   const byThread = new Map();
   for (const command of commands) {
@@ -518,7 +558,7 @@ export function latestStatusCommands(commands) {
     const pending = byThread.get(threadKey);
     const {when, ...unconditional} = command;
     const next = !pending || when === undefined ? command
-      : pending.command.status !== when ? pending.command
+      : !whenNames(when, pending.command.status) ? pending.command
       : pending.command.when === undefined ? unconditional : {...unconditional, when: pending.command.when};
     byThread.delete(threadKey);
     byThread.set(threadKey, {threadKey, command: next, ids: [...(pending?.ids ?? []), command.id]});
@@ -526,11 +566,11 @@ export function latestStatusCommands(commands) {
   return [...byThread.values()];
 }
 
-// A command with `when` applies only while the managed bots hold exactly that status, so a write that lost a
-// race with a newer status changes nothing.
+// A command with `when` applies only while the managed bots hold exactly one of the statuses it names, so a write
+// that lost a race with a newer status changes nothing.
 export function statusCommandApplies(command, root, humanActorIds, managedBotIds) {
   if (statusesFromRoot(root, humanActorIds).length) return false;
-  return command.when === undefined || effectiveStatusForThread("", root, {}, {}, humanActorIds, managedBotIds) === command.when;
+  return command.when === undefined || whenNames(command.when, effectiveStatusForThread("", root, {}, {}, humanActorIds, managedBotIds));
 }
 
 function readText(filePath, fallback = "") {
@@ -595,8 +635,8 @@ async function existingNotionRow(threadKey) {
   return page.results?.[0] ? existingRowFromPage(page.results[0]) : null;
 }
 
-async function notionSelectOptionWriter(propertyName) {
-  const source = await notion(`data_sources/${NOTION_DATA_SOURCE_ID}`);
+export async function notionSelectOptionWriter(propertyName, callNotion = notion) {
+  const source = await callNotion(`data_sources/${NOTION_DATA_SOURCE_ID}`);
   const property = source.properties?.[propertyName];
   if (!property?.select) throw new Error(`Notion ${propertyName} property must be a select`);
   const options = (property.select.options || []).map((option) => ({
@@ -607,7 +647,7 @@ async function notionSelectOptionWriter(propertyName) {
   return async (name) => {
     if (!name || names.has(name)) return;
     options.push({ name, color: "default" });
-    await notion(`data_sources/${NOTION_DATA_SOURCE_ID}`, {
+    await callNotion(`data_sources/${NOTION_DATA_SOURCE_ID}`, {
       method: "PATCH",
       body: { properties: { [propertyName]: { select: { options } } } },
     });
@@ -807,6 +847,9 @@ async function main() {
         if (!MIGRATION_WRITEBACK) throw new Error("bot-owned status commands are disabled");
         const item = await discoverSlackRoot(command.channelId, command.messageTs);
         if (!item) throw new Error("status target is not a Slack message root");
+        await repairThreadTitle(item, statusBots).catch(error => {
+          console.error(JSON.stringify({event: "slack_title_repair_failed", threadKey, error: error.message}));
+        });
         if (!statusCommandApplies(command, item.root, HUMAN_STATUS_ACTORS, statusBotIds)) {
           // A human status is never shown beside a bot's, even when the human's reaction event never arrived.
           if (statusesFromRoot(item.root).length) await writeManagedBotStatus(item.root, item.channelId, item.root.ts, null, statusBots);
@@ -815,6 +858,12 @@ async function main() {
           continue;
         }
         const managedStatusBot = await writeManagedBotStatus(item.root, item.channelId, item.root.ts, command.status, statusBots, command.requestedBy);
+        if (command.status) {
+          // The default mode rides along with a projected status and leaves at closed; its failure never fails the status.
+          await writeManagedBotMode(item.root, item.channelId, item.root.ts, statusBots, HUMAN_STATUS_ACTORS, command.requestedBy, undefined, command.status).catch((error) => {
+            process.stderr.write(`${JSON.stringify({event: "slack_notion_mode_failed", threadKey, error: error.message})}\n`);
+          });
+        }
         if (baselineStatuses[threadKey]) {
           state.migrationClaims[threadKey] = command.observedAt ?? now.toISOString();
           state.migrationOwners[threadKey] = "bot";
@@ -844,11 +893,21 @@ async function main() {
     for (const pending of pendingEvents) {
       try {
         const item = await discoverSlackRoot(pending.event.channelId, pending.event.messageTs);
+        if (pending.event.kind === "mode") {
+          // Mode only: no status claim, no Notion row, no change to the bot's status.
+          if (item && MIGRATION_WRITEBACK) await writeManagedBotMode(item.root, item.channelId, item.root.ts, statusBots);
+          for (const id of pending.ids) state.processedEvents[id] = now.toISOString();
+          continue;
+        }
         if (!item) throw new Error("reaction target is not a Slack message root");
         state.migrationClaims[pending.threadKey] = pending.event.observedAt ?? now.toISOString();
         state.migrationOwners[pending.threadKey] = "human";
         if (MIGRATION_WRITEBACK) {
           await writeManagedBotStatus(item.root, item.channelId, item.root.ts, null, statusBots);
+          // The human's status decides the bot's mode too: gone at closed, back when the root reopens.
+          await writeManagedBotMode(item.root, item.channelId, item.root.ts, statusBots, HUMAN_STATUS_ACTORS, null, undefined, humanClaimedStatus(item.root) ?? "").catch((error) => {
+            process.stderr.write(`${JSON.stringify({event: "slack_notion_mode_failed", threadKey: pending.threadKey, error: error.message})}\n`);
+          });
         }
         const statuses = statusesFromRoot(item.root);
         if (statuses.length > 1) {

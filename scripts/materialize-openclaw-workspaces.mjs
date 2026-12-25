@@ -94,8 +94,9 @@ function rollback(actions) {
   }
 }
 
-function installProjection(path, source, backup, actions) {
-  const content = readFileSync(source);
+// `suffix` carries data-plane content that must never enter the runtime bundle.
+function installProjection(path, source, backup, actions, suffix = "") {
+  const content = Buffer.concat([readFileSync(source), Buffer.from(suffix)]);
   const expectedHash = contentHash(content);
   if (projectionMatches(path, expectedHash)) {
     actions.push({kind: "projection", path, source, expectedHash, unchanged: true});
@@ -136,6 +137,8 @@ export function applyWorkspaceContext({runtimeDir, configPath, backupDir}) {
   const instance = JSON.parse(readFileSync(join(runtimeDir, "config", "instance.json"), "utf8"));
   const agents = readAgentEntries(config).entries.map(([id, agent]) => ({...agent, id}));
   const actions = [];
+  const portraitPath = join(instance.paths.dataRoot, "current", "memory", "portrait.md");
+  const portrait = existsSync(portraitPath) ? `\n## The human\n\n${readFileSync(portraitPath, "utf8").trim()}\n` : "";
 
   for (const agent of agents) {
     const id = safeAgentId(agent.id);
@@ -158,7 +161,7 @@ export function applyWorkspaceContext({runtimeDir, configPath, backupDir}) {
         actions.push({kind: "directory", path: workspace});
       }
       for (const filename of CONTEXT_FILES) {
-        installProjection(join(workspace, filename), join(runtimeDir, "instructions", "openclaw", id, filename), join(backupDir, "saved", id, filename), actions);
+        installProjection(join(workspace, filename), join(runtimeDir, "instructions", "openclaw", id, filename), join(backupDir, "saved", id, filename), actions, filename === "USER.md" ? portrait : "");
       }
       installTree(join(workspace, "skills"), join(runtimeDir, "instructions", "skills"), join(backupDir, "saved", id, "skills"), actions);
       const bootstrap = join(workspace, "BOOTSTRAP.md");
