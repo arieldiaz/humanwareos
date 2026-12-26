@@ -34,8 +34,8 @@ const slack = {
   adapter: "slack",
   enabled: true,
   accounts: {
-    liv: {botToken: {id: "liv/BOT"}, appToken: {id: "liv/APP"}},
-    max: {botToken: {id: "max/BOT"}, appToken: {id: "max/APP"}},
+    liv: {botToken: {id: "agents/LIV_BOT"}, appToken: {id: "agents/LIV_APP"}},
+    max: {botToken: {id: "agents/MAX_BOT"}, appToken: {id: "agents/MAX_APP"}},
   },
 };
 
@@ -48,7 +48,7 @@ test("renders Slack references and routing from the instance declarations", () =
     runtimeRoot: "/runtime/build",
     gatewayCode: "/runtime/gateway-code/0123456789abcdef",
   }));
-  assert.deepEqual(rendered.channels.slack.accounts.liv.botToken, {source: "exec", provider: "private_secrets", id: "liv/BOT"});
+  assert.deepEqual(rendered.channels.slack.accounts.liv.botToken, {source: "exec", provider: "private_secrets", id: "agents/LIV_BOT"});
   assert.deepEqual(Object.keys(rendered.channels.slack.accounts), ["liv", "max"]);
   assert.deepEqual(rendered.channels.slack.accounts.liv.allowFrom, ["owner"]);
   assert.equal(rendered.channels.slack.accounts.liv.dmPolicy, "allowlist");

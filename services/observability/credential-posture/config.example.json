@@ -3,12 +3,12 @@
   "doppler": {
     "bin": "/opt/homebrew/bin/doppler",
     "scopes": [
-      {"project": "humanware-core", "configs": ["prd"]}
+      {"project": "humanware-system", "configs": ["prd"]}
     ]
   },
   "checks": [
     {
-      "id": "openai-core-prd",
+      "id": "openai-system-prd",
       "provider": "openai",
       "credentialEnv": "OPENAI_API_KEY"
     }

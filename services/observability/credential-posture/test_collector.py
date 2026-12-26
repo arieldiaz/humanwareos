@@ -27,7 +27,7 @@ class CredentialPostureTests(unittest.TestCase):
         return {
             "schemaVersion": 1,
             "doppler": {"bin": "doppler", "scopes": [
-                {"project": "core", "configs": ["prd"]}
+                {"project": "system", "configs": ["prd"]}
             ]},
             "checks": [],
             "staleAfterHours": 26,
@@ -35,9 +35,9 @@ class CredentialPostureTests(unittest.TestCase):
 
     def entry(self, budget=None):
         return {
-            "id": "openrouter-core-prd",
+            "id": "openrouter-system-prd",
             "provider": "openrouter",
-            "doppler": {"project": "core", "config": "prd", "secret": "OPENROUTER_API_KEY"},
+            "doppler": {"project": "system", "config": "prd", "secret": "OPENROUTER_API_KEY"},
             "consumer": "runtime",
             "environment": "production",
             "owner": "operator",
@@ -52,14 +52,14 @@ class CredentialPostureTests(unittest.TestCase):
         runner = mock.Mock(return_value=Completed({
             "OPENAI_API_KEY": "ignored-if-present",
             "STRIPE_SECRET_KEY": "ignored",
-            "DOPPLER_PROJECT": "core",
+            "DOPPLER_PROJECT": "system",
         }))
         discoveries, sources = collector.discover_doppler(self.config(), runner=runner)
         command = runner.call_args.args[0]
         self.assertIn("--only-names", command)
         self.assertEqual(discoveries, [{
             "provider": "openai",
-            "doppler": {"project": "core", "config": "prd", "secret": "OPENAI_API_KEY"},
+            "doppler": {"project": "system", "config": "prd", "secret": "OPENAI_API_KEY"},
         }])
         self.assertEqual(sources[0]["state"], "current")
 
@@ -67,14 +67,14 @@ class CredentialPostureTests(unittest.TestCase):
         discoveries = [
             {"provider": "openrouter", "doppler": self.entry()["doppler"]},
             {"provider": "openai", "doppler": {
-                "project": "core", "config": "prd", "secret": "OPENAI_API_KEY"}},
+                "project": "system", "config": "prd", "secret": "OPENAI_API_KEY"}},
         ]
         register = {"schemaVersion": 1, "credentials": [
             self.entry({"kind": "alert_only", "confirmedAt": "2026-10-20T00:00:00+00:00"})]}
         snapshot = collector.build_snapshot(
             self.config(), register, discoveries,
-            [{"project": "core", "config": "prd", "state": "current"}],
-            [{"id": "openrouter-core-prd", "provider": "openrouter", "state": "verified"}],
+            [{"project": "system", "config": "prd", "state": "current"}],
+            [{"id": "openrouter-system-prd", "provider": "openrouter", "state": "verified"}],
             now=datetime(2026, 10, 29, tzinfo=timezone.utc))
         codes = {item["code"] for item in snapshot["findings"]}
         self.assertIn("unregistered-credential", codes)
@@ -86,7 +86,7 @@ class CredentialPostureTests(unittest.TestCase):
         snapshot = collector.build_snapshot(
             self.config(), {"schemaVersion": 1, "credentials": [entry]},
             [{"provider": "openrouter", "doppler": entry["doppler"]}],
-            [{"project": "core", "config": "prd", "state": "current"}],
+            [{"project": "system", "config": "prd", "state": "current"}],
             [{"id": entry["id"], "provider": "openrouter", "state": "verified",
               "budget": {"kind": "hard_cap", "amountUsd": 50}}],
             now=datetime(2026, 10, 29, tzinfo=timezone.utc))
@@ -96,7 +96,7 @@ class CredentialPostureTests(unittest.TestCase):
         entry = self.entry()
         snapshot = collector.build_snapshot(
             self.config(), {"schemaVersion": 1, "credentials": [entry]}, [],
-            [{"project": "core", "config": "prd", "state": "unavailable", "error": "timeout"}],
+            [{"project": "system", "config": "prd", "state": "unavailable", "error": "timeout"}],
             [], now=datetime(2026, 10, 29, tzinfo=timezone.utc))
         codes = {item["code"] for item in snapshot["findings"]}
         self.assertIn("doppler-scope-unavailable", codes)
