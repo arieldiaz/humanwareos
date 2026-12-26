@@ -12,11 +12,8 @@
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CONFIG="${1:?usage: build-testflight.sh <instance xcconfig> [icon source PNG]}"
-# The instance's icon is AppIcon-source.png beside its config, so every build of
-# an instance carries its icon without being told; without one, the framework's.
-DEFAULT_ICON="$(dirname "$CONFIG")/AppIcon-source.png"
-[ -f "$DEFAULT_ICON" ] || DEFAULT_ICON="$HERE/../macos/HumanwareOS/AppIcon-source.png"
-ICON_SOURCE="${2:-$DEFAULT_ICON}"
+# The icon is checked first, so a missing one fails before anything else runs.
+"$HERE/install-app-icon.sh" "$CONFIG" ${2:+"$2"}
 : "${APP_STORE_CONNECT_KEY_ID:?missing}" "${APP_STORE_CONNECT_ISSUER_ID:?missing}" "${APP_STORE_CONNECT_KEY_P8:?missing}"
 
 WORK="$(mktemp -d)"
@@ -25,11 +22,6 @@ umask 077
 printf '%s\n' "$APP_STORE_CONNECT_KEY_P8" > "$WORK/AuthKey.p8"
 
 cp "$CONFIG" "$HERE/Config/Instance.xcconfig"
-# An iOS or watchOS icon is one opaque 1,024-pixel square; passing through JPEG drops the transparency.
-ICON="$HERE/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
-sips -z 1024 1024 -s format jpeg "$ICON_SOURCE" --out "$WORK/icon.jpg" >/dev/null
-sips -s format png "$WORK/icon.jpg" --out "$ICON" >/dev/null
-cp "$ICON" "$HERE/../watch/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 
 cd "$HERE"
 xcodegen generate --spec project.yml
