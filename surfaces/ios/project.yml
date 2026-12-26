@@ -1,5 +1,5 @@
 # XcodeGen definition of the iOS app and its Watch app. Generates a project that
-# builds the app, widgets, share extension, Watch app and Watch complication for
+# builds the app, widgets, keyboard, share extension, Watch app and Watch complication for
 # the simulators and the device SDKs. See README.md and ../watch/README.md.
 name: Humanware
 options:
@@ -10,6 +10,9 @@ configFiles:
   Debug: Config/Base.xcconfig
   Release: Config/Base.xcconfig
 packages:
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    revision: 7e73ea3099706a21cf06e478c4440d1e9cdd0830
   HumanwareKit:
     path: ../shared/HumanwareKit
   HumanwareIOS:
@@ -19,7 +22,7 @@ settings:
     SWIFT_VERSION: "6.0"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: $(HW_TEAM_ID)
-    MARKETING_VERSION: "0.2.28"
+    MARKETING_VERSION: "0.2.29"
     CURRENT_PROJECT_VERSION: "1"
     GENERATE_INFOPLIST_FILE: false
     TARGETED_DEVICE_FAMILY: "1,2"
@@ -41,9 +44,26 @@ targets:
       - package: HumanwareKit
       - package: HumanwareIOS
         product: HumanwareShared
+      - package: FluidAudio
+      - target: HumanwareKeyboard
       - target: HumanwareShareExtension
       - target: HumanwareWidgets
       - target: HumanwareWatch
+  HumanwareKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Keyboard
+        excludes: [Info.plist, Keyboard.entitlements]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HW_BUNDLE_ID).keyboard
+        INFOPLIST_FILE: Keyboard/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Keyboard/Keyboard.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+    dependencies:
+      - package: HumanwareIOS
+        product: HumanwareShared
   HumanwareShareExtension:
     type: app-extension
     platform: iOS

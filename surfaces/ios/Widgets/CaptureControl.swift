@@ -8,6 +8,7 @@ import WidgetKit
 struct HumanwareWidgets: WidgetBundle {
     var body: some Widget {
         CaptureControl()
+        KeyboardControl()
         PhotoControl()
         MealControl()
         NoteControl()
@@ -16,6 +17,18 @@ struct HumanwareWidgets: WidgetBundle {
         PhotoLockWidget()
         TodayLockWidget()
         RecordingLiveActivity()
+    }
+}
+
+struct KeyboardControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "humanware.keyboard.dictate") {
+            ControlWidgetButton(action: KeyboardDictationIntent()) {
+                Label("Dictate", systemImage: "keyboard")
+            }
+        }
+        .displayName("Dictate")
+        .description("Start local dictation after tapping the keyboard microphone.")
     }
 }
 
