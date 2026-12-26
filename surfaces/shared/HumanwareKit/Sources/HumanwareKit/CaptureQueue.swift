@@ -92,10 +92,11 @@ public actor CaptureQueue {
     /// capture survives a crash: the payload is written first, then the record,
     /// each atomically; the record's rename is the commit point.
     @discardableResult
-    public func enqueue(_ draft: CaptureDraft) throws -> QueuedCapture {
-        let id = UUID()
+    public func enqueue(_ draft: CaptureDraft, id: UUID = UUID()) throws -> QueuedCapture {
         let ms = CaptureTime.milliseconds(draft.capturedAt)
         let key = CaptureTime.sequencePrefix(milliseconds: ms) + "-" + id.uuidString.lowercased()
+        // A keyboard note may be handed over again after interruption between enqueue and removal.
+        if let existing = record(sequenceKey: key) { return existing }
         let payload: CapturePayload
         var bytes: Data?
         switch draft.content {
