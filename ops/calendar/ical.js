@@ -1,4 +1,5 @@
 import {createHash} from "node:crypto";
+import {startMonth} from "./recurrence.js";
 
 export function escapeText(value) {
   return String(value).replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
@@ -21,12 +22,13 @@ function temporal(name, boundary) {
   return `${name};TZID=${boundary.timeZone}:${basic(boundary.dateTime)}`;
 }
 
-export function feedRevision(calendarId, events) {
+export function feedRevision(calendarId, events, pageUrl = "") {
   const state = events.map((event) => `${event.id}:${event.revision}:${event.status}`).sort().join("\n");
-  return createHash("sha256").update(`${calendarId}\n${state}`).digest("hex");
+  return createHash("sha256").update(`${calendarId}\n${state}${pageUrl ? `\n${pageUrl}` : ""}`).digest("hex");
 }
 
-export function renderICalendar(events, {calendarId, name = "Calendar", prodId = "-//Humanware OS//Calendar//EN", timeZones = {}, generatedAt = new Date().toISOString()} = {}) {
+/** `pageUrl` is the requesting grant's own home page; each description ends with a link to its event there. */
+export function renderICalendar(events, {calendarId, name = "Calendar", prodId = "-//Humanware OS//Calendar//EN", timeZones = {}, generatedAt = new Date().toISOString(), pageUrl = "", timeZone = "UTC"} = {}) {
   if (!calendarId) throw new Error("calendarId is required for a stable feed revision");
   const zones = new Set(events.flatMap((event) => [event.start, event.end, event.recurrenceId].filter((item) => item?.kind === "zoned").map((item) => item.timeZone)));
   for (const zone of zones) if (!timeZones[zone]) throw new Error(`missing VTIMEZONE component for ${zone}`);
@@ -36,7 +38,8 @@ export function renderICalendar(events, {calendarId, name = "Calendar", prodId =
   for (const event of [...events].sort((a, b) => a.uid.localeCompare(b.uid) || a.revision - b.revision)) {
     lines.push("BEGIN:VEVENT", `UID:${event.uid}`, `SEQUENCE:${event.revision}`, `DTSTAMP:${stamp}`, temporal("DTSTART", event.start), temporal("DTEND", event.end), `SUMMARY:${escapeText(event.title)}`);
     if (event.recurrenceId) lines.push(temporal("RECURRENCE-ID", event.recurrenceId));
-    if (event.description) lines.push(`DESCRIPTION:${escapeText(event.description)}`);
+    const details = pageUrl ? `Details and sources: ${pageUrl}?month=${startMonth(event, timeZone)}#event-${event.id}` : null;
+    if (event.description || details) lines.push(`DESCRIPTION:${escapeText([event.description, details].filter(Boolean).join("\n\n"))}`);
     if (event.location) lines.push(`LOCATION:${escapeText(event.location)}`);
     if (event.category) lines.push(`CATEGORIES:${escapeText(event.category)}`);
     if (event.color) lines.push(`COLOR:${event.color}`);
@@ -49,7 +52,7 @@ export function renderICalendar(events, {calendarId, name = "Calendar", prodId =
   }
   lines.push("END:VCALENDAR");
   const body = `${lines.map(foldLine).join("\r\n")}\r\n`;
-  const revision = feedRevision(calendarId, events);
+  const revision = feedRevision(calendarId, events, pageUrl);
   return {body, revision, etag: `"${revision}"`, contentType: "text/calendar; charset=utf-8"};
 }
 

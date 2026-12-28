@@ -1,0 +1,65 @@
+/* Calendar home page: layout only. Every color is a System Colors token; the fallback after each
+   token is the browser's own color, so a page without the stylesheet stays plain and readable. */
+*, ::before, ::after { box-sizing: border-box; }
+html { background: var(--bg, Canvas); color: var(--text, CanvasText); font: 1rem/1.5 var(--font-sans, system-ui, sans-serif); }
+body { margin: 0 auto; max-width: 62rem; padding: 1.5rem 1rem 3rem; overflow-wrap: anywhere; }
+a { color: var(--accent, LinkText); }
+a:focus-visible { outline: 3px solid var(--current, Highlight); outline-offset: 2px; border-radius: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.meta { color: var(--muted, GrayText); font-size: 0.875rem; }
+.empty { color: var(--muted, GrayText); }
+
+.kicker { margin: 0; color: var(--current, GrayText); font-size: 0.875rem; font-weight: 600; }
+h1 { margin: 0.25rem 0 0.5rem; font-size: clamp(1.75rem, 1rem + 4vw, 2.5rem); line-height: 1.15; }
+.lede { max-width: 40rem; margin: 0 0 1rem; color: var(--muted, GrayText); }
+.subscribe { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin: 1rem 0 0.5rem; }
+.primary { display: inline-block; padding: 0.6rem 1.25rem; border-radius: 0.5rem; background: var(--blaze, ButtonFace); color: var(--on-blaze, ButtonText); font-weight: 600; text-decoration: none; }
+.primary:hover { background: var(--blaze-hover, ButtonFace); }
+.primary:active { background: var(--blaze-pressed, ButtonFace); }
+.primary:focus-visible { outline-color: var(--current, Highlight); }
+.feed { display: block; padding: 0.5rem 0.75rem; border: 1px solid var(--line, GrayText); border-radius: 0.5rem; background: var(--well, Canvas); font: 0.8125rem/1.4 var(--font-mono, monospace); overflow-wrap: anywhere; user-select: all; }
+
+.months { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1rem; margin-top: 2rem; }
+.months h2 { flex: 1; margin: 0; font-size: 1.25rem; text-align: center; }
+.months a { white-space: nowrap; }
+.today-link { margin-left: auto; }
+.grid { width: 100%; margin-top: 0.75rem; border-collapse: collapse; table-layout: fixed; }
+.grid th { padding: 0.25rem 0.4rem; border-bottom: 1px solid var(--line, GrayText); color: var(--muted, GrayText); font-size: 0.75rem; font-weight: 600; text-align: left; }
+.grid td { height: 6.5rem; padding: 0.25rem 0.4rem; border: 1px solid var(--line, GrayText); vertical-align: top; overflow: hidden; }
+.grid td.out { background: var(--well, Canvas); }
+.grid td.today { background: var(--highlight, Canvas); outline: 2px solid var(--current, Highlight); outline-offset: -2px; }
+.grid td.today .num { font-weight: 800; }
+.num { font-size: 0.8125rem; font-weight: 600; }
+.grid ul { margin: 0.2rem 0 0; padding: 0; list-style: none; font-size: 0.75rem; line-height: 1.35; }
+.grid li { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.grid .more { color: var(--muted, GrayText); }
+.count { display: none; }
+
+.agenda h2, .roots h2 { margin: 2.5rem 0 0.25rem; font-size: 1.25rem; }
+.day h3 { display: flex; align-items: baseline; gap: 0.5rem; margin: 1.5rem 0 0.75rem; padding-bottom: 0.25rem; border-bottom: 1px solid var(--line, GrayText); font-size: 1rem; scroll-margin-top: 1rem; }
+.day h3 .today { color: var(--current, GrayText); font-size: 0.8125rem; font-weight: 600; }
+.events { display: grid; gap: 1.25rem; margin: 0; padding: 0; list-style: none; }
+.event { padding: 0.25rem 0 0.25rem 0.75rem; border-left: 3px solid var(--line, GrayText); scroll-margin-top: 1rem; }
+.event:target { border-left-color: var(--current, Highlight); background: var(--highlight, Canvas); }
+.event p { margin: 0.125rem 0; }
+.when { font-size: 0.875rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.event h4 { margin: 0.125rem 0; font-size: 1.0625rem; line-height: 1.3; }
+.again h4 { font-size: 1rem; font-weight: 500; }
+.is-cancelled h4 { text-decoration: line-through; }
+.state { font-size: 0.8125rem; font-weight: 600; }
+.state.cancelled { color: var(--error, CanvasText); }
+.state.tentative { color: var(--warning, CanvasText); }
+.description { max-width: 42rem; }
+.description p { margin: 0.4rem 0; }
+.sources { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin: 0.4rem 0 0; padding: 0; list-style: none; font-size: 0.875rem; }
+.event .sources::before { content: "Sources:"; color: var(--muted, GrayText); }
+.roots .sources { display: grid; gap: 0.5rem; margin-top: 0.75rem; font-size: 1rem; }
+footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line, GrayText); color: var(--muted, GrayText); font-size: 0.875rem; }
+footer p { margin: 0.25rem 0; }
+
+@media (max-width: 40rem) {
+  .grid td { height: 3.5rem; padding: 0.2rem; }
+  .grid ul { display: none; }
+  .count { display: inline-block; min-width: 1.5rem; margin-top: 0.2rem; padding: 0 0.35rem; border: 1px solid var(--outline, GrayText); border-radius: 1rem; font-size: 0.75rem; text-align: center; }
+  .months h2 { order: -1; flex-basis: 100%; }
+}

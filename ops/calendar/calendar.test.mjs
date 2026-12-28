@@ -103,3 +103,37 @@ test("named time zones require a complete VTIMEZONE component", () => {
   const feed = renderICalendar([event], {calendarId: "family", timeZones: {"America/New_York": "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nEND:VTIMEZONE"}});
   assert.match(feed.body, /DTSTART;TZID=America\/New_York:20260922T080000/);
 });
+
+const link = {label: "Lakeridge Link 12-25-26", url: "https://example.test/link.pdf", published: "2026-12-25"};
+
+test("events carry root sources through create and revise; only web addresses with a label are accepted", () => {
+  const base = {calendarId: "family", title: "Swim", start: {kind: "date", date: "2026-12-28"}, end: {kind: "date", date: "2026-12-29"}};
+  const event = normalizeEvent({...base, sources: [link, {label: "Email", url: "https://example.test/post"}]}, {id: "s1"});
+  assert.deepEqual(event.sources, [link, {label: "Email", url: "https://example.test/post", published: null}]);
+  assert.deepEqual(normalizeEvent(base, {id: "s2"}).sources, []);
+  assert.deepEqual(reviseEvent(event, {title: "Swim, moved"}).sources, event.sources);
+  assert.deepEqual(reviseEvent(event, {sources: []}).sources, []);
+  for (const url of ["javascript:alert(1)", "data:text/html,x", "ftp://example.test/a", "not a url", undefined]) assert.throws(() => normalizeEvent({...base, sources: [{label: "Bad", url}]}), /source url/);
+  assert.throws(() => normalizeEvent({...base, sources: [{label: " ", url: link.url}]}), /label is required/);
+  assert.throws(() => normalizeEvent({...base, sources: [{...link, published: "yesterday"}]}), /published/);
+  assert.throws(() => normalizeEvent({...base, sources: "https://example.test"}), /must be a list/);
+});
+
+test("a feed rendered for a grant ends each description with that grant's page link, and the validator tracks the content", () => {
+  const events = [
+    normalizeEvent({calendarId: "family", uid: "a@example.test", title: "Swim", description: "Bring a towel.", start: {kind: "zoned", dateTime: "2026-12-31T22:00:00", timeZone: "America/New_York"}, end: {kind: "zoned", dateTime: "2027-01-01T01:00:00", timeZone: "America/New_York"}}, {id: "ev-a"}),
+    normalizeEvent({calendarId: "family", uid: "b@example.test", title: "Meet", start: {kind: "utc", dateTime: "2027-02-03T15:00:00Z"}, end: {kind: "utc", dateTime: "2027-02-03T16:00:00Z"}}, {id: "ev-b"}),
+  ];
+  const zones = {"America/New_York": "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nEND:VTIMEZONE"};
+  const mine = renderICalendar(events, {calendarId: "family", timeZones: zones, timeZone: "America/New_York", pageUrl: "https://cal.example.test/family/TOKEN-ONE", generatedAt: "2026-12-28T12:00:00.000Z"});
+  const unfolded = mine.body.replace(/\r\n /g, "");
+  assert.match(unfolded, /DESCRIPTION:Bring a towel\.\\n\\nDetails and sources: https:\/\/cal\.example\.test\/family\/TOKEN-ONE\?month=2026-12#event-ev-a\r\n/);
+  assert.match(unfolded, /DESCRIPTION:Details and sources: https:\/\/cal\.example\.test\/family\/TOKEN-ONE\?month=2027-02#event-ev-b\r\n/);
+  assert.doesNotMatch(unfolded, /TOKEN-TWO/);
+  const again = renderICalendar(events, {calendarId: "family", timeZones: zones, timeZone: "America/New_York", pageUrl: "https://cal.example.test/family/TOKEN-ONE", generatedAt: "2027-01-05T09:00:00.000Z"});
+  assert.equal(again.etag, mine.etag, "unchanged content keeps its validator");
+  const other = renderICalendar(events, {calendarId: "family", timeZones: zones, timeZone: "America/New_York", pageUrl: "https://cal.example.test/family/TOKEN-TWO"});
+  assert.notEqual(other.etag, mine.etag);
+  assert.doesNotMatch(other.etag, /TOKEN/);
+  assert.doesNotMatch(renderICalendar(events, {calendarId: "family", timeZones: zones}).body, /Details and sources/);
+});

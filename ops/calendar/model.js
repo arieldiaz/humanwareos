@@ -8,6 +8,19 @@ function required(value, name) {
   return value;
 }
 
+/** Root sources: where the event was read from. Only http(s) links are kept. */
+export function normalizeSources(list = []) {
+  if (!Array.isArray(list)) throw new Error("sources must be a list");
+  return list.map((source) => {
+    const label = required(source?.label, "source label");
+    let url;
+    try { url = new URL(source.url); } catch { throw new Error("source url must be a web address"); }
+    if (!["http:", "https:"].includes(url.protocol)) throw new Error("source url must be http or https");
+    if (source.published != null && !DATE.test(source.published)) throw new Error("source published must be an ISO date");
+    return {label, url: url.href, published: source.published ?? null};
+  });
+}
+
 export function validateBoundary(boundary, name) {
   if (boundary?.kind === "date" && DATE.test(boundary.date)) return {...boundary};
   if (boundary?.kind === "utc" && typeof boundary.dateTime === "string" && !Number.isNaN(Date.parse(boundary.dateTime)) && boundary.dateTime.endsWith("Z")) return {...boundary};
@@ -27,6 +40,7 @@ export function normalizeEvent(input, {id = randomUUID(), uid = `${randomUUID()}
     description: input.description ?? null, location: input.location ?? null, start, end,
     category: input.category ?? null, color: input.color ?? null,
     recurrence: [...(input.recurrence ?? [])], recurrenceId: input.recurrenceId ? validateBoundary(input.recurrenceId, "recurrenceId") : null,
+    sources: normalizeSources(input.sources),
     attendees: (input.attendees ?? []).map((attendee) => ({email: required(attendee.email, "attendee email").toLowerCase(), name: attendee.name ?? null, role: attendee.role ?? "REQ-PARTICIPANT", response: attendee.response ?? "NEEDS-ACTION"})),
     provenance: input.provenance ?? {kind: "agent"}, createdAt: input.createdAt ?? now, updatedAt: now,
   };
