@@ -11,7 +11,7 @@ let counter = 0;
 const make = (fields) => normalizeEvent({calendarId: "cal-1", ...fields}, {id: `ev${++counter}`, now: "2026-12-28T12:00:00.000Z"});
 const link = {label: "Lakeridge Link 12-25-26", url: "https://example.test/link-12-25.pdf", published: "2026-12-25"};
 const older = {label: "Association email, Dec 11", url: "https://example.test/post/1", published: "2026-12-11"};
-const render = (events, options = {}) => renderCalendarPage({calendar, events, now: new Date("2026-12-28T15:00:00Z"), pagePath: "/lakeridge/TOKEN", feedUrl: "https://cal.example.test/feed/TOKEN.ics", stylesheetUrl: "https://os.example.test/system.css", brand: "MyHumanware", footerText: "Read-only.", ...options});
+const render = (events, options = {}) => renderCalendarPage({calendar, events, now: new Date("2026-12-28T15:00:00Z"), pagePath: "/lakeridge/TOKEN", feedUrl: "https://cal.example.test/feed/TOKEN.ics", stylesheetUrl: "https://os.example.test/system.css", brand: "MyHumanware", publisher: {name: "Ariel Diaz", url: "https://www.example.test/"}, ...options});
 
 const events = [
   make({title: "Trivia Night", location: "East Lodge", description: "Teams of six.\n\nBring snacks.", category: "Party", start: at("2026-12-28T18:00:00"), end: at("2026-12-28T20:00:00"), sources: [link, older]}),
@@ -23,8 +23,10 @@ const events = [
 test("the page shows the name, one Subscribe action, the feed address, the agenda for this week and every source once", () => {
   const html = render(events);
   assert.match(html, /<h1>Lakeridge<\/h1>/);
-  assert.match(html, /<a class="primary" href="webcal:\/\/cal\.example\.test\/feed\/TOKEN\.ics">Subscribe<\/a>/);
-  assert.equal(html.match(/class="primary"/g).length, 1);
+  assert.match(html, /<a class="primary" href="webcal:\/\/cal\.example\.test\/feed\/TOKEN\.ics">Subscribe in Apple Calendar or Outlook<\/a>/);
+  assert.equal(html.match(/class="primary"/g).length, 1, "Google is a secondary link");
+  assert.match(html, /<a href="https:\/\/calendar\.google\.com\/calendar\/r\?cid=webcal:\/\/cal\.example\.test\/feed\/TOKEN\.ics" rel="noopener noreferrer">Subscribe in Google Calendar<\/a>/);
+  assert.match(html, /<p class="lede">Community events\. Updates arrive automatically\.<\/p>/);
   assert.match(html, /<code class="feed">https:\/\/cal\.example\.test\/feed\/TOKEN\.ics<\/code>/);
   assert.match(html, /<h2 id="agenda">Upcoming<\/h2>/);
   assert.match(html, /Monday, December 28<\/time> <span class="today">Today<\/span>/);
@@ -35,6 +37,7 @@ test("the page shows the name, one Subscribe action, the feed address, the agend
   assert.match(html, /✕<\/span> Cancelled/);
   assert.match(html, /Repeats weekly/);
   assert.match(html, /<link rel="stylesheet" href="https:\/\/os\.example\.test\/system\.css">/);
+  assert.match(html, /<a href="#sources">2 sources<\/a> · Made by <a href="https:\/\/www\.example\.test\/">Ariel Diaz<\/a>/);
   const roots = html.slice(html.indexOf('id="roots"'));
   assert.ok(roots.indexOf("Lakeridge Link 12-25-26") < roots.indexOf("Association email, Dec 11"), "newest source first");
   assert.equal(roots.match(/link-12-25\.pdf/g).length, 1);
@@ -81,7 +84,7 @@ test("hostile stored strings are escaped and only web addresses become links", (
     {label: "unparseable", url: "not a url", published: null},
   ]};
   const named = {...calendar, name: hostile, description: hostile};
-  const html = renderCalendarPage({calendar: named, events: [bad], now: new Date("2026-12-28T15:00:00Z"), pagePath: "/x/TOKEN", feedUrl: "https://cal.example.test/feed/TOKEN.ics", brand: hostile, footerText: hostile});
+  const html = renderCalendarPage({calendar: named, events: [bad], now: new Date("2026-12-28T15:00:00Z"), pagePath: "/x/TOKEN", feedUrl: "https://cal.example.test/feed/TOKEN.ics", brand: hostile, publisher: {name: hostile, url: "javascript:alert(6)"}});
   assert.doesNotMatch(html, /<script|<img|javascript:|data:text/i);
   assert.doesNotMatch(html, /href="[^"]*" onmouseover/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
@@ -103,6 +106,15 @@ test("slugs are cosmetic and never collide with a service route", () => {
   assert.ok(calendarSlug("x".repeat(100)).length <= 48);
   for (const name of RESERVED_SLUGS) assert.ok(!RESERVED_SLUGS.has(calendarSlug(name)), name);
   assert.equal(calendarSlug("API"), "api-calendar");
+});
+
+test("one root source is named and linked in the closing line; the page is a pure function of its inputs", () => {
+  const single = render([events[2]]);
+  assert.match(single, /<p>Source: <a href="https:\/\/example\.test\/post\/1" rel="noopener noreferrer">Association email, Dec 11<\/a> · Made by/);
+  assert.equal(render(events), render(events));
+  assert.doesNotMatch(render(events, {publisher: null}), /Made by/);
+  assert.match(render(events, {layoutUrl: "/static/layout.css"}), /<link rel="stylesheet" href="\/static\/layout\.css">/);
+  assert.match(renderCalendarPage({calendar: {...calendar, description: null}, events: [], now: new Date("2026-12-28T15:00:00Z"), pagePath: "/x/T", feedUrl: "https://h.example.test/feed/T.ics"}), /Events for Lakeridge\. Updates arrive automatically\./);
 });
 
 test("an empty calendar still renders", () => {

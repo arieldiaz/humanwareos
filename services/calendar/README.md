@@ -10,6 +10,7 @@ Configuration (environment):
 | --- | --- | --- |
 | `CALENDAR_INGEST_SECRET` | yes (for ingress) | Shared secret for `/inbound/email` |
 | `CALENDAR_PUBLIC_FEED_BASE` | yes | Public base URL for `.ics` feeds, ending in `/feed`; home pages are served from the same host without that suffix |
+| `CALENDAR_PUBLISHER_NAME`, `CALENDAR_PUBLISHER_URL` | no | Name (and optional link) credited as "Made by" in a home page's closing line |
 | `CALENDAR_STYLESHEET_URL` | no | Absolute address of the one System Colors stylesheet that home pages link; without it a page renders in the browser's own colors |
 | `CALENDAR_BOT_DOMAIN` | yes | Calendar owner addresses must be `@<domain>` |
 | `CALENDAR_AGENT_ALLOWLIST` | yes | Comma-separated `x-calendar-agent` actors allowed to manage calendars |

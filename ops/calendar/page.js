@@ -40,7 +40,11 @@ function sourceList(sources) {
   return items.length ? `<ul class="sources" aria-label="Sources">${items.join("")}</ul>` : "";
 }
 
-export function renderCalendarPage({calendar, events, now = new Date(), month = null, pagePath, feedUrl, stylesheetUrl = "", brand = "", footerText = ""}) {
+/**
+ * A pure function of its arguments: no request, no clock but `now`. `pagePath` is the grant's page address,
+ * `feedUrl` its feed, `publisher` an optional {name, url} for the closing line.
+ */
+export function renderCalendarPage({calendar, events, now = new Date(), month = null, pagePath, feedUrl, stylesheetUrl = "", layoutUrl = "/assets/page.css", brand = "", publisher = null}) {
   const zone = calendar.timeZone;
   const time = new Intl.DateTimeFormat("en-US", {hour: "numeric", minute: "2-digit", timeZone: zone});
   const today = localDay(now.getTime(), zone);
@@ -119,6 +123,11 @@ ${event.description ? `<div class="description">${paragraphs(event.description)}
   const roots = [...distinct.values()].sort((a, b) => (b.published ?? "").localeCompare(a.published ?? "") || a.label.localeCompare(b.label));
   const changed = localDay(Math.max(Date.parse(calendar.updatedAt) || 0, ...events.map((event) => Date.parse(event.updatedAt) || 0)), zone);
   const sheet = webLink(stylesheetUrl);
+  const webcal = feedUrl.replace(/^https?:/, "webcal:");
+  const holds = calendar.description ? calendar.description.trim().replace(/([^.!?])$/, "$1.") : `Events for ${calendar.name}.`;
+  const rootsLine = roots.length === 1 ? `Source: ${webLink(roots[0].url) ? `<a href="${esc(webLink(roots[0].url))}" rel="noopener noreferrer">${esc(roots[0].label)}</a>` : esc(roots[0].label)}`
+    : roots.length ? `<a href="#sources">${roots.length} sources</a>` : "";
+  const credit = publisher?.name ? `Made by ${webLink(publisher.url ?? "") ? `<a href="${esc(webLink(publisher.url))}">${esc(publisher.name)}</a>` : esc(publisher.name)}` : "";
 
   return `<!doctype html>
 <html lang="en">
@@ -129,14 +138,16 @@ ${event.description ? `<div class="description">${paragraphs(event.description)}
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <title>${esc(calendar.name)} · Calendar</title>
-${sheet ? `<link rel="stylesheet" href="${esc(sheet)}">\n` : ""}<link rel="stylesheet" href="/assets/page.css">
+${sheet ? `<link rel="stylesheet" href="${esc(sheet)}">\n` : ""}<link rel="stylesheet" href="${esc(layoutUrl)}">
 </head>
 <body>
 <header class="head">
 <p class="kicker">${esc(brand ? `${brand} · Calendar` : "Calendar")}</p>
 <h1>${esc(calendar.name)}</h1>
-${calendar.description ? `<p class="lede">${esc(calendar.description)}</p>` : ""}
-<p class="subscribe"><a class="primary" href="${esc(feedUrl.replace(/^https?:/, "webcal:"))}">Subscribe</a> <span class="meta">Opens in your calendar app. To add it by hand, copy the feed address:</span></p>
+<p class="lede">${esc(holds)} Updates arrive automatically.</p>
+<p class="subscribe"><a class="primary" href="${esc(webcal)}">Subscribe in Apple Calendar or Outlook</a></p>
+<p><a href="${esc(`https://calendar.google.com/calendar/r?cid=${encodeURI(webcal)}`)}" rel="noopener noreferrer">Subscribe in Google Calendar</a></p>
+<p class="meta">Or copy the feed address:</p>
 <p><code class="feed">${esc(feedUrl)}</code></p>
 </header>
 <main>
@@ -164,8 +175,7 @@ ${roots.length ? `<p class="meta">Where these events come from, newest first.</p
 </section>
 </main>
 <footer>
-<p>${esc(footerText || "Read-only calendar.")}</p>
-<p class="meta">Last changed ${esc(dateName(changed))}. Times are in ${esc(zone)}.</p>
+${rootsLine || credit ? `<p>${[rootsLine, credit].filter(Boolean).join(" · ")}</p>\n` : ""}<p class="meta">Read-only. Last changed ${esc(dateName(changed))}. Times are in ${esc(zone)}.</p>
 </footer>
 </body>
 </html>

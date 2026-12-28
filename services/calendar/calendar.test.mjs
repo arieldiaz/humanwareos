@@ -14,6 +14,8 @@ process.env.CALENDAR_PUBLIC_FEED_BASE = "https://cal.example.test/feed";
 process.env.CALENDAR_BOT_DOMAIN = "bot.example.test";
 process.env.CALENDAR_AGENT_ALLOWLIST = "agent:alpha,agent:beta";
 process.env.CALENDAR_STYLESHEET_URL = "https://style.example.test/system.css";
+process.env.CALENDAR_PUBLISHER_NAME = "Test Publisher";
+process.env.CALENDAR_PUBLISHER_URL = "https://publisher.example.test/";
 const {handler} = await import("./server.mjs");
 const server = http.createServer(handler);
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -109,6 +111,8 @@ test("the page is the share link: 200 at its slug, redirect from a wrong slug, 4
   assert.match(html, /<h1>Share Page<\/h1>/);
   assert.match(html, /webcal:\/\/cal\.example\.test\/feed\/[\w-]+\.ics/);
   assert.match(html, /href="https:\/\/style\.example\.test\/system\.css"/);
+  assert.match(html, /Made by <a href="https:\/\/publisher\.example\.test\/">Test Publisher<\/a>/);
+  assert.match(html, /Subscribe in Google Calendar/);
   assert.doesNotMatch(html, /<form|<script|<input/);
   const month = await (await fetch(`${origin}/share-page/${token}?month=2027-01`)).text();
   assert.match(month, /<h4>Concert &lt;b&gt;night&lt;\/b&gt;<\/h4>/);

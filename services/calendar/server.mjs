@@ -25,6 +25,7 @@ const PORT = Number(process.env.CALENDAR_PORT ?? 8794);
 // Calendar home pages live at the root of the public host, beside /feed.
 const PUBLIC_BASE = PUBLIC_FEED_BASE.replace(/\/feed\/?$/, "");
 const STYLESHEET_URL = process.env.CALENDAR_STYLESHEET_URL || "";
+const PUBLISHER = process.env.CALENDAR_PUBLISHER_NAME ? {name: process.env.CALENDAR_PUBLISHER_NAME, url: process.env.CALENDAR_PUBLISHER_URL} : null;
 const PAGE_CSP = `default-src 'none'; style-src 'self' ${STYLESHEET_URL ? new URL(STYLESHEET_URL).origin : ""}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 
 const [{CalendarService}, {normalizeCalendar}, {normalizeInvitation}, {renderICalendar}, {RESERVED_SLUGS, calendarSlug, renderCalendarPage}] = await Promise.all([
@@ -170,7 +171,7 @@ export async function handler(request, response) {
       if (slug !== canonical) { response.writeHead(302, {...headers, location: `/${canonical}/${token}${url.search}`}); return response.end(); }
       const events = await store.list({calendarId, includeCancelled: true});
       response.writeHead(200, {...headers, "content-type": "text/html; charset=utf-8"});
-      return response.end(renderCalendarPage({calendar, events, month: url.searchParams.get("month"), pagePath: `/${canonical}/${token}`, feedUrl: `${PUBLIC_FEED_BASE}/${token}.ics`, stylesheetUrl: STYLESHEET_URL, brand: BRAND_NAME, footerText: FOOTER_TEXT}));
+      return response.end(renderCalendarPage({calendar, events, month: url.searchParams.get("month"), pagePath: `/${canonical}/${token}`, feedUrl: `${PUBLIC_FEED_BASE}/${token}.ics`, stylesheetUrl: STYLESHEET_URL, brand: BRAND_NAME, publisher: PUBLISHER}));
     }
     const asset = ASSETS[url.pathname];
     if (asset) {
