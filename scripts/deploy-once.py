@@ -379,9 +379,9 @@ def main():
     launch_command.add_argument('--allow-active-sessions', action='store_true',
                                 help='let a restart interrupt sessions that are still running')
     launch_command.add_argument('--openclaw-version')
-    verify = commands.add_parser('check')
-    verify.add_argument('pid', type=int)
-    verify.add_argument('supervisor')
+    supervisor = commands.add_parser('check')
+    supervisor.add_argument('pid', type=int)
+    supervisor.add_argument('supervisor')
     observer = commands.add_parser('verify', help='verify and report an exited one-shot deploy')
     observer.add_argument('directory', type=Path)
     args = parser.parse_args()

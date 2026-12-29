@@ -27,6 +27,13 @@ class SupervisorTests(unittest.TestCase):
         once.verify_supervisor(label or self.label, 123, output or self.output,
                                self.spec if spec is None else spec, self.path, self.deploy)
 
+    def test_cli_dispatches_to_observer(self):
+        with tempfile.TemporaryDirectory() as root:
+            result = subprocess.run([once.sys.executable, '-B', once.__file__, 'verify',
+                                     str(Path(root) / self.label)], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('Deploy check will retry: FileNotFoundError', result.stderr)
+
     def test_independent_one_shot(self):
         self.verify()
 
@@ -174,8 +181,9 @@ class DeployCheckTests(unittest.TestCase):
         once.save(self.report / 'result.json', dict(path=path, gateway=gateway, plugins=plugins,
                                                     gatewayBefore=self.before, gatewayAfter=self.after))
 
-    def check(self):
-        once.verify(self.directory)
+    def check(self, expected_exit=0):
+        with mock.patch.object(once.sys, 'argv', [once.__file__, 'verify', str(self.directory)]):
+            self.assertEqual(once.main(), expected_exit)
         return once.read(self.directory / 'verdict.json')
 
     def test_handoff_arms_only_observer_to_repeat_and_cleans_up_on_failure(self):
@@ -290,8 +298,7 @@ class DeployCheckTests(unittest.TestCase):
 
     def test_status_retry_does_not_repost(self):
         self.run_command.side_effect = [self.run_command.return_value, OSError('queue unavailable')]
-        with self.assertRaises(OSError):
-            self.check()
+        self.check(expected_exit=2)
         self.run_command.side_effect = None
         self.check()
         self.assertEqual(self.post.call_count, 2)
@@ -326,8 +333,7 @@ class DeployCheckTests(unittest.TestCase):
 
     def test_outage_retries_only_unconfirmed_delivery_after_saved_verdict(self):
         self.post.side_effect = ['1000000000.000001', OSError('offline'), '1000000000.000002']
-        with self.assertRaises(OSError):
-            self.check()
+        self.check(expected_exit=2)
         self.assertTrue(once.read(self.directory / 'verdict.json')['final'])
         self.gateway.reset_mock()
         self.run_command.reset_mock()
