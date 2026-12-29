@@ -137,6 +137,8 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
         public var averageBpm: Double?
         /// End of interval in seconds from start, cumulative meters, optional interval bpm.
         public var track: [[Double]]?
+        /// Every observation in this workout, including pauses: elapsed seconds, BPM.
+        public var heartRates: [[Double]]?
         public var via: String
 
         public init(id: String, at: String, activity: String, durationSeconds: Double, activeKcal: Double? = nil, meters: Double? = nil, via: String) {
@@ -245,6 +247,22 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
         Set(metrics.map(\.type) + samples.map(\.type) + categories.map(\.type) + records.map(\.type)).count
             + (days.isEmpty ? 0 : 1) + (weights.isEmpty ? 0 : 1) + (bodyFat.isEmpty ? 0 : 1) + (bloodPressure.isEmpty ? 0 : 1)
             + (sleep.isEmpty ? 0 : 1) + (workouts.isEmpty ? 0 : 1)
+    }
+
+    /// Keep sparse data and sleep together. If detailed workouts push an ordinary
+    /// upload over the limit, send them separately using the history day splitter.
+    func captureFiles(limit: Int) throws -> [Data] {
+        let bytes = try encoded()
+        if bytes.count <= limit { return [bytes] }
+        guard !workouts.isEmpty else { throw HealthSyncError.tooLarge(bytes: bytes.count) }
+        var base = self
+        base.workouts = []
+        let sessions = AppleHealthDocument(generatedAt: generatedAt, timeZone: timeZone, fromDay: fromDay,
+                                           toDay: toDay, workouts: workouts)
+        var files = try sessions.split(maxBytes: limit).map { try $0.encoded() }
+        if base.sampleCount > 0 { files.insert(try base.encoded(), at: 0) }
+        if let large = files.first(where: { $0.count > limit }) { throw HealthSyncError.tooLarge(bytes: large.count) }
+        return files
     }
 
     /// The bytes that are queued: sorted keys, so the same read is the same file.
@@ -483,10 +501,10 @@ public actor HealthSyncer {
             current.lastMetricCount = document.metricCount
             current.lastWeightCount = document.weights.count
             if count > 0 {
-                let bytes = try document.encoded()
-                guard bytes.count <= Self.maxBytes else { throw HealthSyncError.tooLarge(bytes: bytes.count) }
-                try await queue.enqueue(CaptureDraft(.file(bytes, fileName: AppleHealthDocument.fileName),
-                                                     context: AppleHealthDocument.context, capturedAt: started))
+                for bytes in try document.captureFiles(limit: Self.maxBytes) {
+                    try await queue.enqueue(CaptureDraft(.file(bytes, fileName: AppleHealthDocument.fileName),
+                                                         context: AppleHealthDocument.context, capturedAt: started))
+                }
                 current.lastSentAt = started
                 current.lastSampleCount = count
             }
@@ -541,9 +559,11 @@ public actor HealthSyncer {
                 let window = HealthWindow(now: day(1, from: last).addingTimeInterval(-1), calendar: calendar,
                                           days: (calendar.dateComponents([.day], from: next, to: last).day ?? 0) + 1)
                 for part in try await reader.readHistory(window: window).split(maxBytes: Self.historyMaxBytes) where part.sampleCount > 0 {
-                    try await queue.enqueue(CaptureDraft(.file(try part.encoded(), fileName: AppleHealthDocument.fileName),
-                                                         context: AppleHealthDocument.context, capturedAt: started))
-                    queued += 1
+                    for bytes in try part.captureFiles(limit: Self.maxBytes) {
+                        try await queue.enqueue(CaptureDraft(.file(bytes, fileName: AppleHealthDocument.fileName),
+                                                             context: AppleHealthDocument.context, capturedAt: started))
+                        queued += 1
+                    }
                 }
                 current.historyThrough = last
                 try current.save(to: stateFile)

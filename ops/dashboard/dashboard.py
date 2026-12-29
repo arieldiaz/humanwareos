@@ -287,6 +287,11 @@ def history(entries: list[dict], zone: ZoneInfo) -> dict:
                     isinstance(point, list) and len(point) in (2, 3) and all(type(n) in (float, int) for n in point)
                     for point in track):
                 row["track"] = track
+            rates = payload.get("heartRates")
+            if isinstance(rates, list) and rates and all(
+                    isinstance(pair, list) and len(pair) == 2 and all(type(n) in (float, int) for n in pair)
+                    for pair in rates):
+                row["heartRates"] = rates
             workouts.append(row)
         else:
             keys = (*health.NUMBERS.get(domain, {}), *extra.get(domain, ()))

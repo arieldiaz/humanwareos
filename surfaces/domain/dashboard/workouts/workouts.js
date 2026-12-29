@@ -23,14 +23,66 @@ function svg(tag, attrs, text) {
   return node;
 }
 
+// Draw each observation, never a line across a gap. Equal timestamps remain separate rows.
+function pulse(w) {
+  const root = $('pulse');
+  const rates = w?.heartRates;
+  if (!rates?.length) {
+    root.replaceChildren();
+    return;
+  }
+  const width = root.clientWidth, left = 56, right = width-20;
+  const graph = svg('svg',{viewBox:'0 0 '+width+' 190',role:'img',
+    'aria-label':'Heart rate in BPM by elapsed time. All readings listed below.'});
+  const low = Math.floor(rates.reduce((a,r)=>Math.min(a,r[1]),Infinity)/10)*10;
+  const high = Math.max(low+20,Math.ceil(rates.reduce((a,r)=>Math.max(a,r[1]),0)/10)*10);
+  const end = Math.max(1,elapsed(w)||0,rates.at(-1)[0]);
+  const x = t => left+(right-left)*t/end;
+  const y = bpm => 150-136*(bpm-low)/(high-low);
+  for (let i=0; i<=2; i++) {
+    const bpm = low+(high-low)*i/2;
+    graph.append(svg('line',{x1:left,y1:y(bpm),x2:right,y2:y(bpm),stroke:'var(--line)'}),
+      svg('text',{x:left-7,y:y(bpm)+4,'text-anchor':'end'},number(bpm)),
+      svg('text',{x:x(end*i/2),y:169,'text-anchor':'middle'},duration(end*i/2)));
+  }
+  const dots = rates.map(([t,b])=>'M'+x(t)+','+y(b)+'h0.01').join('');
+  graph.append(svg('path',{d:dots,stroke:sportColor(w.sport),'stroke-width':3.5,'stroke-linecap':'round'}));
+  const marker = svg('circle',{r:5,fill:'none',stroke:'var(--ink)',visibility:'hidden'});
+  graph.append(marker);
+  const output = el('output',{},'Tap or hover for time and BPM.');
+  graph.onpointermove = graph.onpointerdown = event => {
+    const box = graph.getBoundingClientRect();
+    const cost = ([t,b]) => (x(t)-event.clientX+box.left)**2+(y(b)-event.clientY+box.top)**2;
+    const [t,b] = rates.reduce((a,b)=>cost(a)<cost(b)?a:b);
+    marker.setAttribute('cx',x(t));
+    marker.setAttribute('cy',y(b));
+    marker.setAttribute('visibility','visible');
+    output.textContent = duration(t)+' elapsed · '+b+' bpm';
+  };
+  const details = el('details',{},el('summary',{},'All '+whole(rates.length)+' heart-rate readings'));
+  details.ontoggle = () => {
+    if (details.open && details.children.length===1) details.append(el('div',{class:'scroll',tabindex:0},
+      table(['Elapsed (min:sec)','Seconds from start','BPM'],rates.map(([t,b])=>[duration(t),t.toFixed(3),b]))));
+  };
+  root.replaceChildren(el('h2',{},'Heart rate · BPM'),el('p',{class:'d-note'},stamp(w)),graph,output,details);
+}
+
+function comparable(s) {
+  return data.workouts.filter(w=>w.sport===s && (w.heartRates?.length || (w.distanceMeters>0 && elapsed(w)>0)));
+}
+
 function plot() {
   const s = sport.value;
-  const candidates = data.workouts.filter(w => w.sport === s && w.distanceMeters > 0 && elapsed(w) > 0);
-  const rows = pick.value ? candidates.filter(w=>w.at===pick.value) : candidates;
+  const candidates = comparable(s);
+  const selected = pick.value ? candidates.find(w=>w.key===pick.value) : null;
+  const focus = selected || (candidates.length===1 ? candidates[0] : null);
+  pulse(focus);
+  const rows = (selected ? [selected] : candidates).filter(w=>w.distanceMeters>0 && elapsed(w)>0);
   const root = $('plot');
   root.style.setProperty('--sport',sportColor(s));
   if (!rows.length) {
-    root.replaceChildren(el('p',{class:'d-empty'},'No timed distances recorded for this sport.'));
+    root.replaceChildren(el('p',{class:'d-empty'},focus?.heartRates?.length ? 'No distance recorded.' :
+      candidates.length ? 'Select a session to see heart rate.' : 'No timed distances or heart-rate readings recorded.'));
     return;
   }
   const width = root.clientWidth, right = width - 20, bottom = 241, left = 56;
@@ -86,7 +138,7 @@ function plot() {
     readout.textContent = [stamp(p.w),duration(p.t),distance(p.m,s),p.bpm ? p.bpm+' bpm' : 'No interval HR'].join(' · ');
   };
   const bands = [['cool','<110'],['mid','110–139'],['warm','140–159'],['hot','160+'],['muted','No HR']];
-  root.replaceChildren(el('div',{class:'key'},el('b',{},rows.length + (rows.length===1?' session · ':' sessions · ') + (s==='swimming'?'yards':'miles')),'BPM',
+  root.replaceChildren(el('div',{class:'key'},el('b',{},rows.length + (rows.length===1?' session · ':' sessions · ') + (s==='swimming'?'yards':'miles')),'Interval BPM',
     bands.map(([color,text]) => el('span',{},el('i',{class:color==='muted'?'missing':'',style:'color:var(--'+color+')'}),text))),
     graph,readout,rows.length===1 && rows[0].track?.length ? intervals(rows[0]) : "",summaries && el('p',{class:'d-note'},'○ ' + summaries + ' totals only. Without timed samples, points show recorded duration and distance, not pace.') || '');
 }
@@ -137,15 +189,22 @@ function intervals(w) {
 }
 function session(w) {
   const date = w.track?.length ? intervals(w) : stamp(w);
+  const readings = w.heartRates?.length ? button(whole(w.heartRates.length)+' readings',false,()=>{
+    sport.value = w.sport;
+    comparison();
+    pick.value = w.key;
+    plot();
+    $('pulse').scrollIntoView({block:'center'});
+  }) : '—';
   return [date,el('span',{class:'sport',style:'--sport:'+sportColor(w.sport)},label(w.sport)),
     duration(w.durationSeconds),duration(w.elapsedSeconds),distance(w.distanceMeters,w.sport),
-    number(w.calories),number(w.averageBpm),w.via || '—',w.source];
+    number(w.calories),number(w.averageBpm),readings,w.via || '—',w.source];
 }
 function history() {
   const rows = data.workouts.filter(w=>!filter.value || w.sport===filter.value);
   daily(rows);
   $('sessions').textContent = 'Workout history · '+rows.length;
-  paged($('log'),['Start','Sport','Active min:sec','Elapsed','Distance','kcal','Avg BPM','Device / app','Source'],
+  paged($('log'),['Start','Sport','Active min:sec','Elapsed','Distance','kcal','Avg BPM','Heart rate','Device / app','Source'],
     rows,logPage,session,n=>{ logPage+=n; history(); });
 }
 function health() {
@@ -161,8 +220,9 @@ function choices(select,values,format,initial) {
   if (values.includes(value)) select.value = value;
 }
 function comparison() {
-  const rows = data.workouts.filter(w=>w.sport===sport.value && w.distanceMeters>0 && elapsed(w)>0);
-  const names = new Map(rows.map(w=>[w.at,stamp(w)+' · '+distance(w.distanceMeters,w.sport)]));
+  const rows = comparable(sport.value);
+  const names = new Map(rows.map(w=>[w.key,stamp(w)+' · '+(w.distanceMeters ? distance(w.distanceMeters,w.sport) : duration(w.durationSeconds))
+    + (w.heartRates?.length ? ' · '+whole(w.heartRates.length)+' HR' : '')]));
   choices(pick,['',...names.keys()],v=>names.get(v) || 'All sessions','');
   pick.disabled = !rows.length;
   sport.style.setProperty('--sport',sportColor(sport.value));
@@ -176,6 +236,12 @@ function render(next) {
   data = next;
   const newest = (a,b)=>Date.parse(b.at)-Date.parse(a.at);
   data.workouts.sort(newest);
+  const occurrences = new Map();
+  for (const w of data.workouts) {
+    const n = occurrences.get(w.at) || 0;
+    w.key = w.at+'#'+n;
+    occurrences.set(w.at,n+1);
+  }
   data.readings.sort(newest);
   const sports = [...new Set(data.workouts.map(w=>w.sport))].sort();
   choices(sport,sports,label,'swimming');

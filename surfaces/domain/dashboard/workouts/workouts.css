@@ -22,7 +22,11 @@
 .key { flex-wrap:wrap; justify-content:flex-start; gap:6px 15px; font-size:13px; }
 .key i { display:inline-block; width:15px; border-top:4px solid; margin:0 5px 3px 0; }
 #plot svg { display:block; width:100%; height:278px; touch-action:pan-y; }
-#plot text { fill:var(--muted); font:12px var(--os-font); }
+#pulse { margin-top:12px; }
+#pulse svg { display:block; width:100%; height:190px; touch-action:pan-y; }
+#pulse output { display:block; min-height:1.6em; font-size:14px; }
+#pulse .scroll { max-height:38vh; }
+#plot text, #pulse text { fill:var(--muted); font:12px var(--os-font); }
 #plot output { display:block; min-height:2.8em; font-size:14px; }
 #plot .trace { cursor:pointer; }
 #plot svg:has(.trace:hover) .trace:not(:hover) { opacity:.16; }

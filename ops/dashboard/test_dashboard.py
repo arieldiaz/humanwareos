@@ -236,12 +236,13 @@ class Dashboard(unittest.TestCase):
 
     def test_history_includes_old_sessions_but_not_private_data_or_notes(self):
         stamp = "2024-03-04T08:00:00-08:00"
-        self.log("workout", "swimming", stamp, {"distanceMeters": 200, "track": [[30, 100, 120], [60, 200]], "note": "secret"})
+        self.log("workout", "swimming", stamp, {"distanceMeters": 200, "heartRates": [[20.125, 111.5]], "track": [[30, 100, 120], [60, 200]], "note": "secret"})
         self.log("weight", "scale", stamp, {"weightKg": 80})
         with health.Log(self.root, ZONE, WEDNESDAY) as log:
             log.add({"domain": "workout", "type": "secret", "occurredAt": stamp, "source": "agent",
-                     "payload": {"durationSeconds": 150}, "privacy": "private"})
+                     "payload": {"durationSeconds": 150, "heartRates": [[15, 99]]}, "privacy": "private"})
         history = self.build()["history"]
+        self.assertEqual([w["heartRates"] for w in history["workouts"]], [[[20.125, 111.5]]])
         self.assertEqual(history["workouts"][0]["track"][0], [30, 100, 120])
         self.assertEqual(history["readings"][0]["values"], {"weightKg": 80})
         self.assertNotIn("secret", json.dumps(history))

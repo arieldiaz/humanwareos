@@ -17,7 +17,7 @@ python3 ops/dashboard/dashboard.py --tz <zone> [--targets FILE] [--weekly-review
 
 ## Workouts and health
 
-The private /dashboard/workouts/ page reads /dashboard/history.json only, served no-store from generated/dashboard/history.json. The same build writes both feeds separately, each by atomic rename, mode 0600. The history feed carries every standing non-private workout and allowlisted measurement, not free text or IDs. Food has its own Explore page. Swim distances are yards; other distances are miles. Tracks use elapsed seconds including pauses, cumulative meters and optional interval BPM. A legacy session has a point at its recorded duration, never a reconstructed line. Daily totals count active duration by the logged local start day. Sending all history again from the updated iPhone fills older sessions.
+The private /dashboard/workouts/ page reads /dashboard/history.json only, served no-store from generated/dashboard/history.json. The same build writes both feeds separately, each by atomic rename, mode 0600. The history feed carries every standing non-private workout and allowlisted measurement, not free text or IDs. Food has its own Explore page. Swim distances are yards; other distances are miles. Tracks use elapsed seconds including pauses, cumulative meters and optional interval BPM. Selecting a session shows each available heart-rate observation separately as a dot and a table row. A legacy session has a point at its recorded duration, never a reconstructed line. Daily totals count active duration by the logged local start day. Sending all history again from the updated iPhone fills older sessions.
 
 ## Targets
 

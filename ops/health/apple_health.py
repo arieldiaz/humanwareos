@@ -140,6 +140,19 @@ def workout_event(row: dict, zone: ZoneInfo) -> dict:
         if not 0 < bpm <= 300:
             raise Unreadable("invalid average heart rate")
         fields["averageBpm"] = round(bpm, 1)
+    rates = row.get("heartRates")
+    if rates is not None:
+        if not isinstance(rates, list) or not rates:
+            raise Unreadable("invalid heart rate series")
+        previous = 0
+        for pair in rates:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise Unreadable("invalid heart rate sample")
+            seconds, bpm = map(num, pair)
+            if not previous <= seconds <= fields.get("elapsedSeconds", fields["durationSeconds"]) or not 0 < bpm <= 300:
+                raise Unreadable("invalid heart rate values")
+            previous = seconds
+        fields["heartRates"] = rates
     if row.get("track") is not None:
         track = row["track"]
         if not isinstance(track, list) or not 2 <= len(track) <= 100000:
@@ -328,6 +341,8 @@ def run(path: Path, root: Path, zone: ZoneInfo, now: datetime) -> dict:
                 if item["domain"] == "workout":
                     # Overlapping windows from an older phone must not erase richer samples.
                     old = log.key(SOURCE, item["externalId"])
+                    if old and "heartRates" in old["payload"] and old["occurredAt"] == item["occurredAt"]:
+                        item["payload"].setdefault("heartRates", old["payload"]["heartRates"])
                     if old and old["payload"].get("distanceMeters") == item["payload"].get("distanceMeters"):
                         for key in ("track", "elapsedSeconds", "averageBpm"):
                             if key in old["payload"]:

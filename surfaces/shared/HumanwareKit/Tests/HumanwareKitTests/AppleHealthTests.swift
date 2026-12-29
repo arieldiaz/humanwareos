@@ -523,10 +523,16 @@ private final class Clock: @unchecked Sendable {
         }
         var sessions = days.map { AppleHealthDocument.Workout(id: $0.day, at: $0.day + "T15:00:00Z",
             activity: "swimming", durationSeconds: 90, meters: 100, via: "watch") }
+        sessions[0].heartRates = [[0, 98.5], [45.1, 123], [45.1, 124], [89, 132]]
         sessions[0].track = [[45, 50, 130], [90, 100]]
         let whole = window.document(days: days, workouts: sessions, metrics: metrics)
         #expect(try whole.split(maxBytes: 1_000_000) == [whole])
         let limit = try whole.encoded().count / 3
+        let uploads = try whole.captureFiles(limit: whole.encoded().count - 1)
+        #expect(uploads.count == 2)
+        let decoded = try uploads.map { try JSONDecoder().decode(AppleHealthDocument.self, from: $0) }
+        #expect(decoded.flatMap { $0.workouts } == sessions)
+        #expect(decoded.flatMap { $0.metrics } == metrics)
         let parts = try whole.split(maxBytes: limit)
         #expect(parts.flatMap(\.workouts) == sessions)
         #expect(parts.allSatisfy { part in part.workouts.allSatisfy { $0.id >= part.fromDay && $0.id <= part.toDay } })
