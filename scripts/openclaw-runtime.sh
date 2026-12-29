@@ -84,12 +84,7 @@ $(/usr/bin/plutil -convert xml1 -o - "$plist")" || return 1
   if [ -d "$data/operations/control/restart-approvals/pending" ]; then
     find "$data/operations/control/restart-approvals/pending" -name '*.json' -mmin +31 -delete
   fi
-  # Finished one-shot deploy jobs stay registered in launchd until something boots them out.
-  if command -v launchctl >/dev/null 2>&1; then
-    launchctl list 2>/dev/null | awk '$3 ~ /^com\.humanwareos\.deploy\./ && $1 == "-" {print $3}' | while IFS= read -r label; do
-      launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
-    done
-  fi
+  # The verifier owns both jobs. Idle does not mean finished: it sleeps between checks.
 }
 
 # The shared state database and every agent database: the files whose schema an OpenClaw build owns.
