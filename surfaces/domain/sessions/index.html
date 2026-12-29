@@ -12,6 +12,14 @@
 <main>
   <div class="topbar"><div><strong>Live agent work</strong><div class="meta" id="source">Loading session ledger…</div></div><div class="live"><i class="pulse"></i><span id="updated">connecting</span><a href="/activity/">Activity</a></div></div>
   <section class="summary" id="summary"></section>
+  <details class="routes" id="models">
+    <summary>Model routing <span id="routeState" class="meta"></span></summary>
+    <p>Primary first, then backups. Checks use a fresh session per agent and model. Actual runs appear below.</p>
+    <div id="routes"></div>
+    <p id="changeHelp">Select a verified backup to make it primary. Copy the request to your agent for review and deployment. Nothing changes on selection.</p>
+    <button type="button" id="copyChange" disabled>Copy change request</button>
+    <output id="change" aria-live="polite"></output>
+  </details>
   <div class="controls"><div class="segments" id="statusFilters" aria-label="Session status filters"></div><div class="meta" id="count"></div></div>
   <section class="session-list" id="sessions"></section>
 </main>

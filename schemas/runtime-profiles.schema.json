@@ -18,6 +18,8 @@
         "properties": {
           "defaultProfile": {"type": "string", "minLength": 1},
           "escalationProfile": {"type": "string", "minLength": 1},
+          "smallProfile": {"type": "string", "minLength": 1},
+          "smallFallbackProfiles": {"$ref": "#/$defs/alternatives"},
           "workerProfile": {"type": "string", "minLength": 1},
           "fallbackProfiles": {"$ref": "#/$defs/alternatives"},
           "workerFallbackProfiles": {"$ref": "#/$defs/alternatives"},

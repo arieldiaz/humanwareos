@@ -48,3 +48,19 @@ The framework Sessions page at `surfaces/domain/sessions/` serves the establishe
 Python tests exercise synthetic two-identity causal traces, multi-day queries, idempotent emission/rebuild, memory membership, malformed evidence, cost states, list pricing and date-effective rates, roll-ups, single counting of usage, capture across child cleanup, partial source writes, and payload exclusion from the SQLite store and both web feeds. Node tests cover filters, escaping, navigation, and trace rendering. JSON Schema validation is a test-only dependency; production uses the closed metadata helper and standard-library SQLite.
 
 Live coverage on each enabled harness, actual provider reconciliation, instance-overlay adoption, and unauthorized-client rejection require separately reviewed instance integration and deployment. This slice does not claim universal harness instrumentation or retroactive lineage for prose-only memory. There is no merge, restart, or deployment authorization in implementation approval.
+
+## Model routing
+
+Sessions → Model routing reads only rendered role choices and gateway check metadata. Choices are not observations. Copy a proposed change to the owner conversation for authorization. In an isolated instance worktree, run the framework helper with the policy path, role, expected current profile and chosen backup. Review and deploy the resulting diff normally. The previous primary becomes first backup; swapping back restores a two-model route. Never write the live gateway or expose a policy writer to the dashboard.
+
+```sh
+node scripts/model-roles.mjs promote "$instance/runtime/profiles.json" "$role" "$expected" "$backup"
+```
+
+For a fresh standalone task, pass a role, never a model. The active runtime reads its own policy. Use only input approved for that role's data scope. Existing conversations and scheduled worker turns retain gateway failover; never replay a partially executed turn.
+
+```sh
+python3 "$current/framework/ops/session-console/model_health.py" run "$agent.small" < prompt.txt
+```
+
+Schedule the same script with `check` under the gateway account. One synthetic, non-delivered turn per unique agent/model verifies the effective model, not just exit status. A model check does not certify tools or delivery. Notify on nonempty output (transitions, including recovery) or nonzero exit. The console marks results stale after twelve hours. No raw error or prompt goes into health data.
