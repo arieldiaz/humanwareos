@@ -69,18 +69,19 @@ final class HealthKitReader: HealthReading, @unchecked Sendable {
         }
     }
 
-    /// The daily rows of any run of days, for the one-time send of the whole history: what `read` sends for its two weeks, and only that.
+    /// Daily measurements and workouts for one history window.
     func readHistory(window: HealthWindow) async throws -> AppleHealthDocument {
         guard isAvailable else { throw HealthSyncError.unavailable }
-        return window.document(days: try await days(window), metrics: try await metrics(window), categories: try await categories(window))
+        return window.document(days: try await days(window), workouts: try await workouts(window),
+                               metrics: try await metrics(window), categories: try await categories(window))
     }
 
-    /// The oldest sample of any type read as daily rows, which is where the history begins.
+    /// The oldest daily measurement or workout, which is where the history begins.
     func earliestSampleDate() async throws -> Date? {
         guard isAvailable else { throw HealthSyncError.unavailable }
         var earliest: Date?
         let types: [HKSampleType] = HealthTypes.dailyQuantities.compactMap { Self.quantityType($0.name) } + HealthTypes.categories.compactMap(Self.categoryType)
-        for type in types {
+        for type in types + [HKObjectType.workoutType()] {
             let query = HKSampleQueryDescriptor(predicates: [.sample(type: type)], sortDescriptors: [SortDescriptor(\.startDate)], limit: 1)
             if let first = try await query.result(for: store).first?.startDate, first < (earliest ?? .distantFuture) { earliest = first }
         }
@@ -279,14 +280,71 @@ final class HealthKitReader: HealthReading, @unchecked Sendable {
 
     private func workouts(_ window: HealthWindow) async throws -> [AppleHealthDocument.Workout] {
         let query = HKSampleQueryDescriptor(predicates: [.workout(overlapping(window.start, window))], sortDescriptors: [SortDescriptor(\.startDate)])
-        return try await query.result(for: store).map { workout in
+        var rows: [AppleHealthDocument.Workout] = []
+        for workout in try await query.result(for: store) {
             let energy = workout.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?.doubleValue(for: .kilocalorie())
-            let meters = Self.distances.lazy
-                .compactMap { workout.statistics(for: HKQuantityType($0))?.sumQuantity()?.doubleValue(for: .meter()) }.first
-            return .init(id: workout.uuid.uuidString, at: AppleHealthDocument.timestamp(workout.startDate),
-                         activity: Self.name(workout.workoutActivityType), durationSeconds: workout.duration,
-                         activeKcal: energy, meters: meters, via: workout.sourceRevision.source.name)
+            let preferred: [HKQuantityTypeIdentifier] = switch workout.workoutActivityType {
+            case .swimming: [.distanceSwimming]
+            case .cycling: [.distanceCycling]
+            case .rowing: [.distanceRowing]
+            default: []
+            }
+            let distance = (preferred + Self.distances + [.distanceRowing, .distancePaddleSports,
+                .distanceSkatingSports, .distanceCrossCountrySkiing]).lazy.compactMap { id -> (HKQuantityType, Double)? in
+                let type = HKQuantityType(id)
+                guard let meters = workout.statistics(for: type)?.sumQuantity()?.doubleValue(for: .meter()), meters > 0 else { return nil }
+                return (type, meters)
+            }.first
+            var row = AppleHealthDocument.Workout(id: workout.uuid.uuidString, at: AppleHealthDocument.timestamp(workout.startDate),
+                activity: Self.name(workout.workoutActivityType), durationSeconds: workout.duration,
+                activeKcal: energy, meters: distance?.1, via: workout.sourceRevision.source.name)
+            row.elapsedSeconds = workout.endDate.timeIntervalSince(workout.startDate)
+            row.averageBpm = workout.statistics(for: HKQuantityType(.heartRate))?.averageQuantity()?.doubleValue(for: Self.bpm)
+            if let distance {
+                row.track = try await track(workout, distance.0)
+            }
+            rows.append(row)
         }
+        return rows
+    }
+
+    private static var bpm: HKUnit { HKUnit.count().unitDivided(by: .minute()) }
+
+    /// Only samples linked to this workout. Never fill holes with a daily or session average.
+    private func track(_ workout: HKWorkout, _ distance: HKQuantityType) async throws -> [[Double]]? {
+        func samples(_ type: HKQuantityType) async throws -> [HKQuantitySample] {
+            let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: type, predicate: HKQuery.predicateForObjects(from: workout))],
+                                                sortDescriptors: [SortDescriptor(\.endDate)])
+            return try await query.result(for: store)
+        }
+        let lengths = try await samples(distance)
+        guard lengths.count > 1 else { return nil }
+        let rates = try await samples(HKQuantityType(.heartRate))
+        var index = 0, points: [[Double]] = []
+        var meters = 0.0
+        var previous = workout.startDate
+        for length in lengths where length.endDate > workout.startDate && length.endDate <= workout.endDate {
+            let start = max(previous, length.startDate)
+            var sum = 0.0, count = 0
+            while index < rates.count && rates[index].endDate <= length.endDate {
+                if rates[index].endDate >= start {
+                    sum += rates[index].quantity.doubleValue(for: Self.bpm)
+                    count += 1
+                }
+                index += 1
+            }
+            if start > previous && start < length.endDate {
+                points.append([start.timeIntervalSince(workout.startDate), meters])
+            }
+            meters += length.quantity.doubleValue(for: .meter())
+            let end = length.endDate.timeIntervalSince(workout.startDate)
+            if points.last?.first == end { points.removeLast() }
+            var point = [end, meters]
+            if count > 0 { point.append((sum / Double(count)).rounded()) }
+            points.append(point)
+            previous = length.endDate
+        }
+        return points.count > 1 ? points : nil
     }
 
     /// The activities the owner is likely to log, by name; anything else is `other`.
@@ -298,6 +356,12 @@ final class HealthKitReader: HealthReading, @unchecked Sendable {
         case .cycling: "cycling"
         case .swimming: "swimming"
         case .rowing: "rowing"
+        case .paddleSports: "paddling"
+        case .skatingSports: "skating"
+        case .crossCountrySkiing: "cross-country skiing"
+        case .downhillSkiing: "downhill skiing"
+        case .snowboarding: "snowboarding"
+        case .wheelchairWalkPace, .wheelchairRunPace: "wheelchair"
         case .elliptical: "elliptical"
         case .stairClimbing: "stair climbing"
         case .yoga: "yoga"

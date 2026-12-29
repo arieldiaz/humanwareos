@@ -130,6 +130,30 @@ def workout_event(row: dict, zone: ZoneInfo) -> dict:
         fields["calories"] = round(num(row["activeKcal"]), 1)
     if row.get("meters") is not None:
         fields["distanceMeters"] = round(num(row["meters"]), 1)
+    if row.get("elapsedSeconds") is not None:
+        elapsed = num(row["elapsedSeconds"])
+        if not 0 <= elapsed <= 7 * health.DAY:
+            raise Unreadable("invalid elapsed time")
+        fields["elapsedSeconds"] = elapsed
+    if row.get("averageBpm") is not None:
+        bpm = num(row["averageBpm"])
+        if not 0 < bpm <= 300:
+            raise Unreadable("invalid average heart rate")
+        fields["averageBpm"] = round(bpm, 1)
+    if row.get("track") is not None:
+        track = row["track"]
+        if not isinstance(track, list) or not 2 <= len(track) <= 100000:
+            raise Unreadable("invalid track")
+        last_time = last_distance = 0
+        for point in track:
+            if not isinstance(point, list) or len(point) not in (2, 3):
+                raise Unreadable("invalid track point")
+            seconds, meters = map(num, point[:2])
+            if not (last_time < seconds <= fields.get("elapsedSeconds", fields["durationSeconds"])
+                    and last_distance <= meters <= 1_000_000 and (len(point) == 2 or 0 < num(point[2]) <= 300)):
+                raise Unreadable("invalid track values")
+            last_time, last_distance = seconds, meters
+        fields["track"] = track
     return sample_event("workout", "session", "workout", row, zone, fields)
 
 
@@ -301,6 +325,13 @@ def run(path: Path, root: Path, zone: ZoneInfo, now: datetime) -> dict:
     with health.Log(root, zone, now) as log:
         for item in events:
             try:
+                if item["domain"] == "workout":
+                    # Overlapping windows from an older phone must not erase richer samples.
+                    old = log.key(SOURCE, item["externalId"])
+                    if old and old["payload"].get("distanceMeters") == item["payload"].get("distanceMeters"):
+                        for key in ("track", "elapsedSeconds", "averageBpm"):
+                            if key in old["payload"]:
+                                item["payload"].setdefault(key, old["payload"][key])
                 counts[log.upsert(item)[1]] += 1
             except health.HealthError as error:
                 skipped.append(f"{item['externalId']}: {error}")

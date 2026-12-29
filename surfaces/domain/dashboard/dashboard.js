@@ -61,7 +61,8 @@ function render(next) {
   data = next;
   heading.textContent = `Week ${data.weeks.find((entry) => entry.current).number}`;
   root.replaceChildren(weekChart(data.days.slice(-7)),
-    el('p', {class: 'd-more'}, el('a', {href: '/dashboard/day/'}, 'Meal by meal'), ' · ', el('a', {href: '/dashboard/explore/'}, 'Explore')));
+    el('p', {class: 'd-more'}, el('a', {href: '/dashboard/day/'}, 'Meal by meal'), ' · ', el('a', {href: '/dashboard/explore/'}, 'Explore'), ' · ',
+      el('a', {href: '/dashboard/workouts/'}, 'Workouts'), ' · ', el('a', {href: '/dashboard/workouts/#health'}, 'Health')));
 }
 
 startFeed(root, document.getElementById('status'), render);

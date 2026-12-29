@@ -1,0 +1,33 @@
+.d-head, .tools { flex-wrap: wrap; }
+#history { --cool:#1764af; --mid:#0d8475; --warm:#b35900; --hot:#c82e52; font-variant-numeric: tabular-nums; }
+@media (prefers-color-scheme:dark) {
+  #history { --cool:#7cbfff; --mid:#46cdb2; --warm:#ffb44d; --hot:#ff819b; }
+}
+#history section { padding: 20px 0; border-bottom: 1px solid var(--line); }
+#history h2 { font: 680 16px var(--os-font); margin: 0; }
+#history #sessions { margin: 26px 0 8px; }
+.tools, .key { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 12px; }
+#history :is(button,select) { color:var(--ink); font: 600 14px var(--os-font); padding:6px 9px; border:1px solid var(--line); border-radius:7px; background:var(--bg); max-width:100%; cursor:pointer; }
+#history button:disabled { opacity:.45; cursor:default; }
+#history :focus-visible { outline:2px solid var(--cool); outline-offset:2px; }
+.key { flex-wrap:wrap; justify-content:flex-start; gap:6px 15px; font-size:13px; }
+.key i { display:inline-block; width:15px; border-top:4px solid; margin:0 5px 3px 0; }
+#plot svg { display:block; width:100%; height:278px; touch-action:pan-y; }
+#plot text { fill:var(--muted); font:12px var(--os-font); }
+#plot output { display:block; min-height:2.8em; font-size:14px; }
+#plot .trace { cursor:pointer; }
+#plot svg:has(.trace:hover) .trace:not(:hover) { opacity:.16; }
+.scroll { overflow:auto; margin-bottom:10px; max-height:65vh; }
+#history table { margin:0; border-collapse:collapse; white-space:nowrap; width:100%; font-size:14px; }
+#history :is(th,td) { text-align:right; padding:8px; border-bottom:1px solid var(--line); }
+#history :is(th,td):first-child { text-align:left; padding-left:0; position:sticky; left:0; background:var(--bg); }
+#history th { position:sticky; top:0; background:var(--bg); z-index:1; font-size:12px; color:var(--muted); }
+#history th:first-child { z-index:2; }
+#history summary { cursor:pointer; }
+#history .tools span { font-size:13px; }
+.days { display:grid; grid-template-columns:repeat(14,minmax(0,1fr)); gap:3px; align-items:end; font-size:12px; text-align:center; }
+.days b { display:block; font-weight:600; }
+.days i { display:block; margin:4px auto; width:75%; background:var(--cool); border-radius:3px 3px 0 0; }
+.days small { font:inherit; color:var(--muted); }
+.days span { display:block; font-size:16px; line-height:1.3; overflow-wrap:anywhere; }
+@media(max-width:620px) { .days { grid-template-columns:repeat(7,minmax(0,1fr)); row-gap:16px; } }
