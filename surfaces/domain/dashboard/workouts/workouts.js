@@ -1,8 +1,8 @@
 import {el, clock, monthDay, whole, startFeed, mountTabs} from '../shared.js';
-import {icons, unit, convert, tone, elapsed, dayAt, fortnight} from './model.mjs';
+import {icons, unit, convert, tone, elapsed, dayAt, fortnight, sportColor, splits} from './model.mjs';
 
 const $ = id => document.getElementById(id);
-const sport = $('sport'), filter = $('filter'), metric = $('metric');
+const pick = $('session'), sport = $('sport'), filter = $('filter'), metric = $('metric');
 const icon = name => icons[name] || '🏅';
 const label = name => icon(name) + ' ' + name;
 const stamp = row => row.day + ' · ' + clock(row.at);
@@ -25,8 +25,10 @@ function svg(tag, attrs, text) {
 
 function plot() {
   const s = sport.value;
-  const rows = data.workouts.filter(w => w.sport === s && w.distanceMeters > 0 && elapsed(w) > 0);
+  const candidates = data.workouts.filter(w => w.sport === s && w.distanceMeters > 0 && elapsed(w) > 0);
+  const rows = pick.value ? candidates.filter(w=>w.at===pick.value) : candidates;
   const root = $('plot');
+  root.style.setProperty('--sport',sportColor(s));
   if (!rows.length) {
     root.replaceChildren(el('p',{class:'d-empty'},'No timed distances recorded for this sport.'));
     return;
@@ -69,7 +71,7 @@ function plot() {
       group.append(svg('path',{d,fill:'none',stroke:'var(--'+color+')','stroke-width':2.6,
         'stroke-linecap':'round','stroke-dasharray':color === 'muted' ? '3 4' : 'none'}));
     }
-    group.append(svg('circle',{cx:a,cy:b,r:4,fill:'var(--bg)',stroke:'var(--ink)','stroke-width':2}));
+    group.append(svg('circle',{cx:a,cy:b,r:4,fill:'var(--bg)',stroke:'var(--sport)','stroke-width':3}));
     graph.append(group);
   }
   const cursor = svg('circle',{r:5,fill:'var(--ink)',visibility:'hidden','pointer-events':'none'});
@@ -84,9 +86,9 @@ function plot() {
     readout.textContent = [stamp(p.w),duration(p.t),distance(p.m,s),p.bpm ? p.bpm+' bpm' : 'No interval HR'].join(' · ');
   };
   const bands = [['cool','<110'],['mid','110–139'],['warm','140–159'],['hot','160+'],['muted','No HR']];
-  root.replaceChildren(el('div',{class:'key'},el('b',{},rows.length + ' sessions · ' + (s==='swimming'?'yards':'miles')),'BPM',
-    bands.map(([color,text]) => el('span',{},el('i',{style:'color:var(--'+color+')'}),text))),
-    graph,readout,summaries && el('p',{class:'d-note'},'○ ' + summaries + ' totals only. Without timed samples, points show recorded duration and distance, not pace.') || null);
+  root.replaceChildren(el('div',{class:'key'},el('b',{},rows.length + (rows.length===1?' session · ':' sessions · ') + (s==='swimming'?'yards':'miles')),'BPM',
+    bands.map(([color,text]) => el('span',{},el('i',{class:color==='muted'?'missing':'',style:'color:var(--'+color+')'}),text))),
+    graph,readout,rows.length===1 && rows[0].track?.length ? intervals(rows[0]) : "",summaries && el('p',{class:'d-note'},'○ ' + summaries + ' totals only. Without timed samples, points show recorded duration and distance, not pace.') || '');
 }
 
 function button(text,disabled,run) {
@@ -103,11 +105,14 @@ function daily(rows) {
   const move = n => { end = dayAt(end,-14*n); daily(rows); };
   $('daily').replaceChildren(pager(monthDay(days[0].day)+' – '+monthDay(end)+', '+end.slice(0,4),
     rows.some(w=>w.day<days[0].day),end<data.today,move),
-    el('div',{class:'days'},days.map(({day,sports,seconds}) => {
+    el('div',{class:'days'},days.map(({day,sessions,seconds}) => {
+      const sports = sessions.map(w=>w.sport);
       const info = [day,...sports,duration(seconds)].join(' · ');
       return el('div',{title:info,'aria-label':info},el('span',{},sports.map(icon).join('')),
         el('b',{},!sports.length?'–':seconds==null?'?':whole(seconds/60)),
-        el('i',{style:'height:'+(seconds ? Math.max(2,92*seconds/max) : 0)+'px'}),
+        el('div',{class:'stack',style:'height:'+(seconds ? Math.max(2,92*seconds/max) : 0)+'px'},
+          sessions.map(w=>el('i',{title:label(w.sport)+' · '+duration(w.durationSeconds),
+            style:'--sport:'+sportColor(w.sport)+';flex:'+ (w.durationSeconds || 0)}))),
         el('small',{},day.slice(-2)));
     })),el('p',{class:'d-note'},'One icon per session · – no workout logged · ? duration missing'));
 }
@@ -121,17 +126,19 @@ function paged(root,headers,rows,page,render,change) {
   root.replaceChildren(el('div',{class:'scroll',tabindex:0},table(headers,rows.slice(first,last).map(render))));
   if (rows.length>50) root.append(pager((first+1)+'–'+last+' of '+rows.length,last<rows.length,page>0,change));
 }
+function intervals(w) {
+  const details = el('details',{},el('summary',{},w.track.length+' timed samples · '+stamp(w)));
+  details.ontoggle = () => {
+    if (details.open && details.children.length===1) details.append(el('div',{class:'scroll',tabindex:0},
+      table(['Elapsed','Distance','Split time','Split distance','BPM'],splits(w.track).map(r=>[
+        duration(r.t),distance(r.m,w.sport),duration(r.seconds),w.sport==="swimming" ? distance(r.meters,w.sport) : number(r.meters)+" m",number(r.bpm)]))));
+  };
+  return details;
+}
 function session(w) {
-  const at = stamp(w);
-  let date = at;
-  if (w.track?.length) {
-    date = el('details',{},el('summary',{},at));
-    date.ontoggle = () => {
-      if (date.open && date.children.length===1) date.append(table(['Min:sec','Distance','BPM'],
-        w.track.map(([t,m,bpm])=>[duration(t),distance(m,w.sport),number(bpm)])));
-    };
-  }
-  return [date,label(w.sport),duration(w.durationSeconds),duration(w.elapsedSeconds),distance(w.distanceMeters,w.sport),
+  const date = w.track?.length ? intervals(w) : stamp(w);
+  return [date,el('span',{class:'sport',style:'--sport:'+sportColor(w.sport)},label(w.sport)),
+    duration(w.durationSeconds),duration(w.elapsedSeconds),distance(w.distanceMeters,w.sport),
     number(w.calories),number(w.averageBpm),w.via || '—',w.source];
 }
 function history() {
@@ -153,6 +160,15 @@ function choices(select,values,format,initial) {
   select.replaceChildren(...values.map(v=>el('option',{value:v},format(v))));
   if (values.includes(value)) select.value = value;
 }
+function comparison() {
+  const rows = data.workouts.filter(w=>w.sport===sport.value && w.distanceMeters>0 && elapsed(w)>0);
+  const names = new Map(rows.map(w=>[w.at,stamp(w)+' · '+distance(w.distanceMeters,w.sport)]));
+  choices(pick,['',...names.keys()],v=>names.get(v) || 'All sessions','');
+  pick.disabled = !rows.length;
+  sport.style.setProperty('--sport',sportColor(sport.value));
+  filter.style.setProperty('--sport',filter.value?sportColor(filter.value):'var(--line)');
+  plot();
+}
 function render(next) {
   const first = !data;
   if (data && data.generatedAt===next.generatedAt) return;
@@ -165,13 +181,20 @@ function render(next) {
   choices(sport,sports,label,'swimming');
   choices(filter,['',...sports],s=>s?label(s):'All sports','');
   choices(metric,[...new Set(data.readings.map(r=>r.name))].sort(),human,'sleep');
-  plot(); history(); health();
+  const at = data.appleHealthAt;
+  const stale = at && Date.now()-Date.parse(at)>86400000;
+  $('sync').toggleAttribute('data-stale',Boolean(stale));
+  $('sync').textContent = at ? 'Apple Health last imported '+monthDay(at.slice(0,10))+' · '+clock(at)
+    + (stale ? ' · Over 24 hours ago. Open Helm on iPhone → Settings → Apple Health → Sync now.' : '')
+    : 'No Apple Health import time available.';
+  comparison(); history(); health();
   if (first && location.hash==='#health') $('health').scrollIntoView();
 }
+pick.onchange = plot;
 sport.onchange = () => { filter.value=sport.value; filter.onchange(); };
 filter.onchange = () => {
   if (filter.value) sport.value=filter.value;
-  end=data.today; logPage=0; plot(); history();
+  end=data.today; logPage=0; pick.value=''; comparison(); history();
 };
 metric.onchange = () => { healthPage=0; health(); };
 window.addEventListener('resize',()=>{ if (data) plot(); });

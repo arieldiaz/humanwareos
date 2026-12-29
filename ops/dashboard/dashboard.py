@@ -300,6 +300,7 @@ def history(entries: list[dict], zone: ZoneInfo) -> dict:
 def write(root: Path, document: dict) -> Path:
     if "history" in document:
         metadata = {k: document[k] for k in ("schemaVersion", "generatedAt", "timeZone", "today", "unreadableLines")}
+        metadata["appleHealthAt"] = next((r["lastAt"] for r in document["integrations"] if r["id"] == APPLE_HEALTH), None)
         write_feed(root, "history.json", {**metadata, **document["history"]})
     return write_feed(root, "current.json", {k: v for k, v in document.items() if k != "history"})
 
