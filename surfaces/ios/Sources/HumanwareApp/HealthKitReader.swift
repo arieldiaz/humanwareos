@@ -300,8 +300,10 @@ final class HealthKitReader: HealthReading, @unchecked Sendable {
                 activeKcal: energy, meters: distance?.1, via: workout.sourceRevision.source.name)
             row.elapsedSeconds = workout.endDate.timeIntervalSince(workout.startDate)
             row.averageBpm = workout.statistics(for: HKQuantityType(.heartRate))?.averageQuantity()?.doubleValue(for: Self.bpm)
+            let rates = try await heartRates(workout)
+            row.heartRates = rates.isEmpty ? nil : rates.map { [$0.date.timeIntervalSince(workout.startDate), $0.bpm] }
             if let distance {
-                row.track = try await track(workout, distance.0)
+                row.track = try await track(workout, distance.0, rates)
             }
             rows.append(row)
         }
@@ -310,25 +312,37 @@ final class HealthKitReader: HealthReading, @unchecked Sendable {
 
     private static var bpm: HKUnit { HKUnit.count().unitDivided(by: .minute()) }
 
-    /// Only samples linked to this workout. Never fill holes with a daily or session average.
-    private func track(_ workout: HKWorkout, _ distance: HKQuantityType) async throws -> [[Double]]? {
-        func samples(_ type: HKQuantityType) async throws -> [HKQuantitySample] {
-            let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: type, predicate: HKQuery.predicateForObjects(from: workout))],
-                                                sortDescriptors: [SortDescriptor(\.endDate)])
-            return try await query.result(for: store)
+    private typealias Rate = (date: Date, bpm: Double)
+
+    /// Expand condensed series. Some workouts have no linked HR objects, so use the workout
+    /// window, not a source filter. Exclude readings outside it even if their series overlaps.
+    private func heartRates(_ workout: HKWorkout) async throws -> [Rate] {
+        let window = HKQuery.predicateForSamples(withStart: workout.startDate, end: workout.endDate)
+        let query = HKQuantitySeriesSampleQueryDescriptor(predicate: .quantitySample(type: HKQuantityType(.heartRate), predicate: window))
+        var rates: [Rate] = []
+        for try await reading in query.results(for: store) {
+            let date = reading.dateInterval.start
+            guard date >= workout.startDate, date <= workout.endDate else { continue }
+            rates.append((date, reading.quantity.doubleValue(for: Self.bpm)))
         }
-        let lengths = try await samples(distance)
+        return rates.sorted { $0.date == $1.date ? $0.bpm < $1.bpm : $0.date < $1.date }
+    }
+
+    /// Distance stays linked to the workout. Interval colors never substitute for the raw series.
+    private func track(_ workout: HKWorkout, _ distance: HKQuantityType, _ rates: [Rate]) async throws -> [[Double]]? {
+        let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: distance, predicate: HKQuery.predicateForObjects(from: workout))],
+                                            sortDescriptors: [SortDescriptor(\.endDate)])
+        let lengths = try await query.result(for: store)
         guard lengths.count > 1 else { return nil }
-        let rates = try await samples(HKQuantityType(.heartRate))
         var index = 0, points: [[Double]] = []
         var meters = 0.0
         var previous = workout.startDate
         for length in lengths where length.endDate > workout.startDate && length.endDate <= workout.endDate {
             let start = max(previous, length.startDate)
             var sum = 0.0, count = 0
-            while index < rates.count && rates[index].endDate <= length.endDate {
-                if rates[index].endDate >= start {
-                    sum += rates[index].quantity.doubleValue(for: Self.bpm)
+            while index < rates.count && rates[index].date <= length.endDate {
+                if rates[index].date >= start {
+                    sum += rates[index].bpm
                     count += 1
                 }
                 index += 1

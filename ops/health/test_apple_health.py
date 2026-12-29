@@ -90,6 +90,17 @@ class Importer(unittest.TestCase):
         self.assertEqual((workout["type"], workout["externalId"], workout["day"]), ("session", "workout:K-1", "2026-03-04"))
         self.assertEqual(workout["payload"], {"activity": "running", "durationSeconds": 1800, "calories": 310.3, "distanceMeters": 5012.3, "via": "Apple Watch"})
 
+    def test_heart_rates_without_distance_keep_equal_times_and_fractional_values(self):
+        row = dict(id="gym", activity="strength training", at="2026-03-04T12:00:00-05:00", via="watch", durationSeconds=75)
+        rates = [[0, 95.2], [45.125, 115.75], [45.125, 116], [90, 106]]
+        rich = document(workouts=[dict(row, elapsedSeconds=90, heartRates=rates)])
+        self.assertEqual(self.run_import(rich)["created"], 1)
+        self.assertEqual(self.run_import(rich)["unchanged"], 1)
+        self.assertEqual(self.run_import(document(workouts=[row]))["unchanged"], 1)
+        for bad in ([], [[1]], [[0, True]], [[1, 123, 5]], [[10, 110], [5, 120]], [[76, 130]], [[1, 0]]):
+            self.assertEqual(self.run_import(document(workouts=[dict(row, heartRates=bad)]))["skipped"], 1)
+        self.assertEqual(self.entries(domain="workout")[0]["payload"]["heartRates"], rates)
+
     def test_timed_laps_survive_legacy_sync_and_bad_samples(self):
         row = dict(id="swim", activity="swimming", at="2026-03-04T12:00:00Z", via="watch", durationSeconds=60, meters=100)
         track = [[30, 50, 130], [75, 100]]
