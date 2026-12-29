@@ -176,10 +176,9 @@ services() {
 # The live settings are the ones proven on an isolated gateway: a new load path for the same
 # plugin replaces that plugin, an exec secrets provider's command is read on each use, and the
 # media retention window is read by each hourly sweep. Model routing (a provider's model list, the
-# model catalog and allowlist, and an agent's model selection) is applied by the gateway's model
-# runtime without replacing the process. Every
-# other changed key restarts under approval, because hybrid reload restarts the gateway by itself
-# for a key it cannot apply hot.
+# model catalog and allowlist, default and per-agent model selection, and worker models and
+# thinking) applies without replacing the process. Other keys require approval because hybrid
+# reload can restart the gateway for a key it cannot apply hot.
 deploy_path() {
   [ "$#" -eq 6 ] || usage
   local previous=$1 runtime=$2 live_config=$3 package=$4 version=$5 migrations=$6 installed keys kind key reasons="" live=""
@@ -201,12 +200,18 @@ deploy_path() {
     def leaf: (type != "object" and type != "array") or length == 0;
     def leaves: [paths(leaf) as $p | [$p, getpath($p)]];
     def plugin: tostring | split("/") | last;
+    # Empty fallback arrays are leaves themselves; populated arrays have numeric index leaves.
+    def model_field: . == ["primary"] or . == ["fallbacks"]
+      or (length == 2 and .[0] == "fallbacks" and (.[1] | type == "number"));
     ($live[0].plugins.load.paths // []) as $loaded | ($candidate[0].plugins.load.paths // []) as $wanted
     | def applies_live: (.[0:3] == ["plugins", "load", "paths"] and length == 4 and ($loaded[.[3]] | plugin) == ($wanted[.[3]] | plugin))
       or (.[0:2] == ["secrets", "providers"] and length >= 4 and (.[3] == "command" or .[3] == "trustedDirs"))
       or . == ["attachments", "ttlHours"]
       or . == ["tools", "sessions", "allowThreadTargets"]
       or .[0:3] == ["agents", "defaults", "models"]
+      or (.[0:3] == ["agents", "defaults", "model"] and (.[3:] | model_field))
+      or (.[0:2] == ["agents", "entries"] and .[3] == "subagents" and
+          (.[4:] == ["thinking"] or .[4:] == ["model"] or (.[4] == "model" and (.[5:] | model_field))))
       or .[0:4] == ["agents", "defaults", "modelPolicy", "allow"]
       or (.[0:2] == ["agents", "entries"] and length >= 4 and (.[3] == "model" or .[3] == "models"))
       or (.[0:2] == ["models", "providers"] and length >= 4 and .[3] == "models");

@@ -279,3 +279,25 @@ test("rejects ambiguous or invalid agent identities before rendering", () => {
   assert.throws(() => applyRuntimeProfiles({...source, agents: {entries: {"../max": {}}}}, catalog), /unsafe agent id/);
   assert.throws(() => applyRuntimeProfiles({...source, agents: {entries: {max: null}}}, catalog), /must be an object/);
 });
+
+test("role alternatives are ordered, independently replaceable and scoped", () => {
+  const policy = loadProfilePolicy(templatePath);
+  policy.fallbackProfiles = ["codex-astra-high"];
+  policy.agents.liv.fallbackProfiles = ["codex-astra-high", "claude-sonnet-high"];
+  policy.agents.max.workerFallbackProfiles = ["codex-astra-high"];
+  policy.agents.max.fallbackProfiles = [];
+  const {defaults, list: [liv, max]} = applyRuntimeProfiles(source, policy).agents;
+  assert.deepEqual(defaults.model.fallbacks, ["openai/gpt-6-astra"]);
+  assert.deepEqual(liv.model.fallbacks, ["openai/gpt-6-astra", "anthropic/claude-sonnet-5-5"]);
+  assert.deepEqual(max.model.fallbacks, []);
+  assert.deepEqual(max.subagents, {model: {primary: policy.profiles[policy.agents.max.workerProfile].model, fallbacks: ["openai/gpt-6-astra"]}, thinking: "medium"});
+  for (const change of [{dataScope: "tier-0"}, {permissions: "elevated"}, {workspace: "none"}, {enabled: false}, {authProfile: "openai:other"}]) {
+    const bad = structuredClone(policy);
+    Object.assign(bad.profiles["codex-astra-high"], change);
+    assert.throws(() => applyRuntimeProfiles(source, bad), /fallback/);
+  }
+  for (const bad of ["unknown", ["unknown"], ["claude-fable-high"], ["codex-astra-high", "codex-astra-low"]]) {
+    policy.agents.liv.fallbackProfiles = bad;
+    assert.throws(() => applyRuntimeProfiles(source, policy), /fallback|repeats model/);
+  }
+});
