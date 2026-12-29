@@ -1,15 +1,24 @@
 .d-head, .tools { flex-wrap: wrap; }
-#history { --cool:#1764af; --mid:#0d8475; --warm:#b35900; --hot:#c82e52; font-variant-numeric: tabular-nums; }
-@media (prefers-color-scheme:dark) {
-  #history { --cool:#7cbfff; --mid:#46cdb2; --warm:#ffb44d; --hot:#ff819b; }
+#history { font-variant-numeric: tabular-nums; }
+#plot {
+  --cool: color-mix(in srgb, var(--sport) 60%, var(--bg));
+  --mid: color-mix(in srgb, var(--sport) 80%, var(--bg));
+  --warm: var(--sport);
+  --hot: color-mix(in srgb, var(--sport) 68%, var(--ink));
 }
+#history .sport { border-left:5px solid var(--sport); padding-left:6px; }
+#history #sport, #history #filter { border-left:6px solid var(--sport, var(--line)); }
+#sync[data-stale] { color:var(--warning); font-weight:600; }
+#plot .key .missing { border-top-style:dashed; }
+#history .stack { display:flex; flex-direction:column-reverse; margin:4px auto; width:75%; border-radius:3px 3px 0 0; overflow:hidden; }
+.days i { background:var(--sport); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ink) 20%,transparent); }
 #history section { padding: 20px 0; border-bottom: 1px solid var(--line); }
 #history h2 { font: 680 16px var(--os-font); margin: 0; }
 #history #sessions { margin: 26px 0 8px; }
 .tools, .key { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 12px; }
 #history :is(button,select) { color:var(--ink); font: 600 14px var(--os-font); padding:6px 9px; border:1px solid var(--line); border-radius:7px; background:var(--bg); max-width:100%; cursor:pointer; }
 #history button:disabled { opacity:.45; cursor:default; }
-#history :focus-visible { outline:2px solid var(--cool); outline-offset:2px; }
+#history :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .key { flex-wrap:wrap; justify-content:flex-start; gap:6px 15px; font-size:13px; }
 .key i { display:inline-block; width:15px; border-top:4px solid; margin:0 5px 3px 0; }
 #plot svg { display:block; width:100%; height:278px; touch-action:pan-y; }
@@ -27,7 +36,6 @@
 #history .tools span { font-size:13px; }
 .days { display:grid; grid-template-columns:repeat(14,minmax(0,1fr)); gap:3px; align-items:end; font-size:12px; text-align:center; }
 .days b { display:block; font-weight:600; }
-.days i { display:block; margin:4px auto; width:75%; background:var(--cool); border-radius:3px 3px 0 0; }
 .days small { font:inherit; color:var(--muted); }
 .days span { display:block; font-size:16px; line-height:1.3; overflow-wrap:anywhere; }
 @media(max-width:620px) { .days { grid-template-columns:repeat(7,minmax(0,1fr)); row-gap:16px; } }

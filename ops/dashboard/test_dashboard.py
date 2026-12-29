@@ -225,7 +225,14 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads(path.read_text())["schemaVersion"], 1)
         self.assertNotIn("history", json.loads(path.read_text()))
-        self.assertEqual((path.parent / "history.json").stat().st_mode & 0o777, 0o600)
+        history = path.parent / "history.json"
+        self.assertEqual(history.stat().st_mode & 0o777, 0o600)
+        self.assertIsNone(json.loads(history.read_text())["appleHealthAt"])
+        state = self.root / "operations/state/health/apple_health.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"lastImportAt": "2026-03-01T12:00:00-08:00"}))
+        dashboard.write(self.root, self.build())
+        self.assertEqual(json.loads(history.read_text())["appleHealthAt"], "2026-03-01T12:00:00-08:00")
 
     def test_history_includes_old_sessions_but_not_private_data_or_notes(self):
         stamp = "2024-03-04T08:00:00-08:00"
