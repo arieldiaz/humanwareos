@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import importlib.util
 import json
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -83,47 +84,6 @@ class ApprovalTests(unittest.TestCase):
         self.assertIs(record['allowActiveSessions'], False)
         self.assertRegex(record['approvalId'], r'^[A-Za-z0-9._-]+$')
 
-    def test_wake_posts_to_the_report_channel(self):
-        args = SimpleNamespace(agent='agent-a', channel='C1', thread='1.2')
-        completed = subprocess.CompletedProcess([], 0, '{"job":{"id":"wake-1"}}', '')
-        with mock.patch.object(once.subprocess, 'run', return_value=completed) as run:
-            self.assertEqual(once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS', None, 'node status.mjs /data'), 'wake-1')
-        command = run.call_args.args[0]
-        self.assertEqual(command[command.index('--agent') + 1], 'agent-a')
-        self.assertEqual(command[command.index('--to') + 1], 'channel:C-OPS')
-        self.assertNotIn('--thread-id', command, 'a Slack ts is not a Telegram topic id')
-        self.assertIn('--delete-after-run', command)
-
-    def test_topic_id_stays_with_the_initiating_channel(self):
-        args = SimpleNamespace(agent='agent-a', channel='C1', thread='42')
-        completed = subprocess.CompletedProcess([], 0, '{"job":{"id":"wake-1"}}', '')
-        with mock.patch.object(once.subprocess, 'run', return_value=completed) as run:
-            once.schedule_wake(args, 'approval-1', '/reports/job', 'C1', None, 'node status.mjs /data')
-            once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS', None, 'node status.mjs /data')
-        same, other = (call.args[0] for call in run.call_args_list)
-        self.assertEqual(same[same.index('--thread-id') + 1], '42')
-        self.assertNotIn('--thread-id', other)
-
-    def test_check_tells_the_owner_what_changed_not_the_deploy_internals(self):
-        args = SimpleNamespace(agent='agent-a', channel='C1', thread='1.2')
-        completed = subprocess.CompletedProcess([], 0, '{"job":{"id":"wake-1"}}', '')
-
-        def prompt(changes):
-            with mock.patch.object(once.subprocess, 'run', return_value=completed) as run:
-                once.schedule_wake(args, 'approval-1', '/reports/job', 'C-OPS', changes, 'node status.mjs /data')
-            command = run.call_args.args[0]
-            return command[command.index('--message') + 1]
-
-        named = prompt(['Meals: log by voice (#1)', 'Fix the footer (#2)'])
-        self.assertIn('"Meals: log by voice (#1)"; "Fix the footer (#2)"', named)
-        self.assertIn('"Humanware deploy: " then what changed for the owner in six words at most', named)
-        self.assertIn('"Humanware deploy failed: "', named)
-        self.assertIn('plain language', named)
-        self.assertIn('leave out IDs', named)
-        self.assertIn('run `node status.mjs /data C-OPS <root ts> closed agent-a` when the owner has nothing to do', named)
-        self.assertIn('could not be read', prompt(None))
-        self.assertIn('no merged changes', prompt([]))
-
     def test_merged_changes_are_the_commits_since_the_active_runtime(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -147,35 +107,6 @@ class ApprovalTests(unittest.TestCase):
             self.assertEqual(once.merged_changes(root / 'framework', root / 'instance', manifest),
                              ['framework new', 'instance new'])
 
-    def test_report_channel_is_the_registered_ops_channel_or_the_initiating_one(self):
-        with tempfile.TemporaryDirectory() as directory:
-            manifest = {'channels': ['channels/other.json', 'channels/slack.json']}
-            channels = Path(directory) / 'channels'
-            channels.mkdir()
-            (channels / 'other.json').write_text(json.dumps({'adapter': 'other', 'registry': {'ops': {'channelId': 'X'}}}))
-            (channels / 'slack.json').write_text(json.dumps({'adapter': 'slack', 'registry': {'ops': {'channelId': 'C-OPS'}}}))
-            self.assertEqual(once.report_channel(directory, manifest, 'C1'), 'C-OPS')
-            (channels / 'slack.json').write_text(json.dumps({'adapter': 'slack', 'registry': {}}))
-            self.assertEqual(once.report_channel(directory, manifest, 'C1'), 'C1')
-            self.assertEqual(once.report_channel(directory, {}, 'C1'), 'C1')
-
-    def test_launch_removes_approval_and_wake_when_handoff_fails(self):
-        with tempfile.TemporaryDirectory() as directory:
-            args = SimpleNamespace(framework='/framework', instance=directory, agent='agent-a', channel='C1',
-                                   openclaw_version=None)
-            (Path(directory) / 'humanware.instance.json').write_text(json.dumps(
-                {'id': 'example-os', 'agents': ['agent-a'], 'paths': {'dataRoot': directory, 'runtimeRoot': directory}}))
-            approval = Path(directory) / 'approval.json'
-            approval.write_text('{}')
-            with mock.patch.object(once, 'write_approval', return_value=approval), \
-                    mock.patch.object(once, 'schedule_wake', return_value='wake-1'), \
-                    mock.patch.object(once, 'cancel_wake') as cancel, \
-                    mock.patch.object(once, 'submit', side_effect=OSError('bootstrap failed')):
-                with self.assertRaises(OSError):
-                    once.launch(args)
-            self.assertFalse(approval.exists())
-            cancel.assert_called_once_with('wake-1')
-
     def test_launch_rejects_agent_outside_instance_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             args = SimpleNamespace(framework='/framework', instance=directory, agent='stranger', openclaw_version=None)
@@ -192,6 +123,219 @@ class ApprovalTests(unittest.TestCase):
             approval.write_text('{}')
             with self.assertRaises(ValueError):
                 once.submit(directory, directory, approval)
+
+
+class DeployCheckTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.directory = self.root / 'generated/reports/deploy-jobs' / (once.PREFIX + 'b' * 32)
+        self.directory.mkdir(parents=True)
+        self.current = self.root / 'current'
+        self.current.mkdir()
+        self.report = self.root / 'operations/deploy-transactions/openclaw-build/activation'
+        self.report.mkdir(parents=True)
+        self.request = dict(data=temp.name, runtime=temp.name, agent='one', approval='approve', channel='C1',
+                            revisions=dict(frameworkRevision='a', instanceRevision='b'),
+                            accounts=['one', 'two'], changes=['Meals by voice', 'Fix the footer'])
+        once.save(self.current / 'manifest.json', dict(buildId='build', **self.request['revisions']))
+        once.save(self.directory / 'request.json', self.request)
+        once.save(self.report / 'restart-approval.json', dict(approvalId='approve'))
+        self.before = dict(pid=123, started='Monday', uptimeMs=200)
+        self.after = dict(self.before, uptimeMs=300)
+        self.logs()
+        self.status = dict(service=dict(loaded=True, runtime=dict(pid=123)), rpc=dict(ok=True))
+        self.rows = [dict(accountId=name, connected=True, running=True) for name in self.request['accounts']]
+        self.config = dict(configRevisionHash='new', appliedConfigHash='new')
+
+        def gateway(*args):
+            return {'--require-rpc': self.status, 'channels.status': dict(channelAccounts=dict(slack=self.rows)),
+                    'config.get': self.config}[args[-1]]
+
+        self.gateway = self.patch('gateway', side_effect=gateway)
+        self.adapter = once.post
+        self.post = self.patch('post', side_effect=['1000000000.000001', '1000000000.000002'])
+        patch = mock.patch.object(once.subprocess, 'run', return_value=subprocess.CompletedProcess(
+            [], 0, 'state = not running\nlast exit code = 0\n', ''))
+        self.addCleanup(patch.stop)
+        self.run_command = patch.start()
+
+    def patch(self, target, **kwargs):
+        patch = mock.patch.object(once, target, **kwargs)
+        self.addCleanup(patch.stop)
+        return patch.start()
+
+    def logs(self, path='switch', plugins='untouched'):
+        gateway = 'restarted' if path == 'restart' else 'same'
+        line = f'Deploy complete: path={path} gateway={gateway} (reason). Report: {self.report}\n'
+        (self.directory / 'stdout.log').write_text(line)
+        (self.directory / 'stderr.log').touch()
+        once.save(self.report / 'result.json', dict(path=path, gateway=gateway, plugins=plugins,
+                                                    gatewayBefore=self.before, gatewayAfter=self.after))
+
+    def check(self):
+        once.verify(self.directory)
+        return once.read(self.directory / 'verdict.json')
+
+    def test_handoff_arms_only_observer_to_repeat_and_cleans_up_on_failure(self):
+        manifest = dict(agents=['one'], paths=dict(dataRoot=str(self.root), runtimeRoot=str(self.root)),
+                        channels=['slack.json'])
+        once.save(self.root / 'humanware.instance.json', manifest)
+        slack = dict(enabled=True, adapter='slack', accounts={'one': {}, 'two': {}, 'off': {'enabled': False}})
+        approval = self.root / 'approval.json'
+        args = SimpleNamespace(instance=self.root, framework=once.DEPLOY.parent.parent, openclaw_version=None,
+                               agent='one', channel='C1')
+        self.patch('write_approval', return_value=approval)
+        self.patch('merged_changes', return_value=[])
+        for channel in ('C1', 'C2'):
+            approval.touch()
+            if channel == 'C2':
+                slack['registry'] = {'ops': {'channelId': channel}}
+            once.save(self.root / 'slack.json', slack)
+            self.run_command.side_effect = [subprocess.CompletedProcess([], 0, 'revision\n', '')] * 3 + [
+                OSError('handoff failed'), None]
+            with self.assertRaises(OSError):
+                once.launch(args)
+            observer, job, cleanup = [c.args[0] for c in self.run_command.call_args_list[-3:]]
+            directory = Path(observer[-1]).parent
+            spec = plistlib.loads(Path(observer[-1]).read_bytes())
+            self.assertEqual(spec['ProgramArguments'][-2:], ['verify', str(directory)])
+            self.assertEqual(spec['StartInterval'], 60)
+            self.assertNotIn('StartInterval', plistlib.loads(Path(job[-1]).read_bytes()))
+            self.assertEqual(cleanup, [once.CTL, 'bootout', f"{once.DOMAIN}/{spec['Label']}"])
+            self.assertFalse(approval.exists())
+            request = once.read(directory / 'request.json')
+            self.assertEqual(request['accounts'], ['one', 'two'])
+            self.assertEqual(request['channel'], channel)
+
+    def test_lost_job_is_not_mistaken_for_success_or_relaunched(self):
+        self.run_command.return_value.returncode = 113
+        for _ in range(2):
+            self.assertFalse(self.check()['final'])
+        verdict = self.check()
+        self.assertTrue(verdict['final'])
+        self.assertEqual(verdict['state'], 'failed')
+        self.assertEqual([call.args[0][2] for call in self.run_command.call_args_list if call.args[0][1] == 'bootout'],
+                         [f'{once.DOMAIN}/{self.directory.name}.verify'])
+
+    def test_expired_pending_window_reports_action_not_success(self):
+        self.logs('reload', 'pending')
+        self.config['appliedConfigHash'] = 'old'
+        once.save(self.directory / 'verdict.json', dict(attempts=29, final=False))
+        verdict = self.check()
+        self.assertTrue(verdict['final'])
+        self.assertEqual(verdict['state'], 'pending')
+        self.assertEqual(once.read(self.directory / 'delivery.json')['status'], 'act')
+
+    def test_running_job_is_never_unloaded(self):
+        self.run_command.return_value.stdout = 'state = running\nlast exit code = 0'
+        once.verify(self.directory)
+        self.assertEqual(self.run_command.call_count, 1)
+        self.post.assert_not_called()
+
+    def test_switch_and_restart(self):
+        self.assertEqual(self.check()['state'], 'success')
+        self.assertIn('Meals by voice', self.post.call_args_list[0].args[1])
+        self.assertIn('Fix the footer', self.post.call_args.args[1])
+        self.assertEqual(once.read(self.directory / 'delivery.json')['status'], 'closed')
+        self.assertEqual([c.args[0][1] for c in self.run_command.call_args_list[-2:]], ['bootout', 'bootout'])
+        self.logs('restart')
+        once.save(self.report / 'gateway-status.json', self.status)
+        self.assertEqual(once.inspect_deploy(self.directory, self.request, 0)['state'], 'success')
+
+    def test_failed_exit_even_with_completion_line(self):
+        self.run_command.return_value.stdout = 'state = not running\nlast exit code = 77'
+        self.assertEqual(self.check()['state'], 'failed')
+        self.assertEqual(once.read(self.directory / 'delivery.json')['status'], 'act')
+
+    def test_account_outage_is_not_a_failed_deploy_or_missing_job(self):
+        self.rows[1]['connected'] = False
+        for _ in range(3):
+            verdict = self.check()
+        self.assertEqual(verdict['disconnected'], ['two'])
+        self.assertIn('deploy check failed', self.post.call_args_list[0].args[1])
+        self.assertEqual([c.args[0][1] for c in self.run_command.call_args_list[-2:]], ['bootout', 'bootout'])
+
+    def test_false_success_is_rejected(self):
+        def failed():
+            self.assertEqual(once.inspect_deploy(self.directory, self.request, 0)['state'], 'failed')
+
+        (self.directory / 'stdout.log').write_text('')
+        failed()
+        for field, value in [('pid', 124), ('started', 'Tuesday'), ('uptimeMs', 100)]:
+            self.after[field] = value
+            self.logs()
+            failed()
+            self.after = dict(self.before)
+        self.logs()
+        self.status['rpc']['ok'] = False
+        failed()
+        self.status['rpc']['ok'] = True
+        self.rows[1]['connected'] = False
+        failed()
+        self.rows.pop()
+        failed()
+        self.rows.append(dict(accountId='two', connected=True, running=True))
+        self.request['revisions']['instanceRevision'] = 'wrong'
+        failed()
+
+    def test_pending_waits_for_applied_hash(self):
+        self.logs('reload', 'pending')
+        self.config['appliedConfigHash'] = 'old'
+        self.assertEqual(self.check()['state'], 'pending')
+        self.post.assert_not_called()
+        self.config['appliedConfigHash'] = 'new'
+        self.assertEqual(self.check()['state'], 'success')
+
+    def test_status_retry_does_not_repost(self):
+        self.run_command.side_effect = [self.run_command.return_value, OSError('queue unavailable')]
+        with self.assertRaises(OSError):
+            self.check()
+        self.run_command.side_effect = None
+        self.check()
+        self.assertEqual(self.post.call_count, 2)
+        self.assertEqual(once.read(self.directory / 'delivery.json')['status'], 'closed')
+
+    def test_adapter_uses_stable_ids_and_rejects_unconfirmed_delivery(self):
+        config = self.current / 'config/openclaw/openclaw.json'
+        config.parent.mkdir(parents=True)
+        ref = dict(source='exec', provider='test', id='test/BOT')
+        provider = dict(env=dict(HUMANWARE_DOPPLER_ENV_FILE='/fake'))
+        once.save(config, dict(channels=dict(slack=dict(accounts=dict(one=dict(botToken=ref)))),
+                               secrets=dict(providers=dict(test=provider))))
+        self.run_command.return_value.stdout = '{"channel":"C2","ts":"1000000000.000001"}'
+        with self.assertRaises(ValueError):
+            self.adapter(self.request, 'Title')
+        self.run_command.return_value.stdout = '{"channel":"C1","ts":"1000000000.000001"}'
+        root = self.adapter(self.request, 'Title')
+        self.adapter(self.request, 'Body', root)
+        attempts = [json.loads(call.args[0][-1]) for call in self.run_command.call_args_list]
+        self.assertEqual(attempts[0], attempts[1])
+        self.assertNotEqual(attempts[1]['client_msg_id'], attempts[2]['client_msg_id'])
+        self.assertEqual(attempts[2]['thread_ts'], root)
+
+    def test_gateway_outage_is_reported_after_bounded_health_rechecks(self):
+        self.gateway.side_effect = OSError('offline')
+        for _ in range(2):
+            self.assertFalse(self.check()['final'])
+        verdict = self.check()
+        self.assertEqual(verdict['state'], 'failed')
+        self.assertTrue(verdict['final'])
+        self.assertIn('Gateway health', self.post.call_args.args[1])
+
+    def test_outage_retries_only_unconfirmed_delivery_after_saved_verdict(self):
+        self.post.side_effect = ['1000000000.000001', OSError('offline'), '1000000000.000002']
+        with self.assertRaises(OSError):
+            self.check()
+        self.assertTrue(once.read(self.directory / 'verdict.json')['final'])
+        self.gateway.reset_mock()
+        self.run_command.reset_mock()
+        self.check()
+        self.gateway.assert_not_called()
+        self.assertEqual(self.post.call_args_list[1], self.post.call_args_list[2])
+        self.assertEqual(self.post.call_count, 3)
+        self.assertNotIn('bootstrap', [c.args[0][1] for c in self.run_command.call_args_list])
 
 
 if __name__ == '__main__':
