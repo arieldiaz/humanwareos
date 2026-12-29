@@ -90,6 +90,15 @@ class Importer(unittest.TestCase):
         self.assertEqual((workout["type"], workout["externalId"], workout["day"]), ("session", "workout:K-1", "2026-03-04"))
         self.assertEqual(workout["payload"], {"activity": "running", "durationSeconds": 1800, "calories": 310.3, "distanceMeters": 5012.3, "via": "Apple Watch"})
 
+    def test_timed_laps_survive_legacy_sync_and_bad_samples(self):
+        row = dict(id="swim", activity="swimming", at="2026-03-04T12:00:00Z", via="watch", durationSeconds=60, meters=100)
+        track = [[30, 50, 130], [75, 100]]
+        self.run_import(document(workouts=[dict(row, track=track, elapsedSeconds=75, averageBpm=130)]))
+        self.assertEqual(self.run_import(document(workouts=[row]))["unchanged"], 1)
+        for bad in ([[30, 50], [25, 60]], [[30, 50], [45, 25]], [[30, 50, 999], [45, 60]], [[20, 20], [90, 100]]):
+            self.assertEqual(self.run_import(document(workouts=[dict(row, track=bad)]))["skipped"], 1)
+        self.assertEqual(self.entries(domain="workout")[0]["payload"]["track"], track)
+
     def test_a_workout_without_energy_or_distance_does_not_invent_them(self):
         self.run_import(document(workouts=[{"id": "K-2", "at": "2026-03-04T22:00:00Z", "activity": "yoga", "durationSeconds": 900, "via": "Apple Watch"}]))
         self.assertEqual(self.entries(domain="workout")[0]["payload"], {"activity": "yoga", "durationSeconds": 900, "via": "Apple Watch"})

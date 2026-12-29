@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The dashboard's data: one JSON file the private dashboard page draws from.
+"""The dashboard's data: private summary and history feeds.
 
 Reads the health event log through ../health (its arithmetic, never a second copy), the
 owner's targets, and optionally the weekly review files. Writes
@@ -259,13 +259,53 @@ def build(root: Path, zone: ZoneInfo, now: datetime, targets_path: Path | None =
     return {"schemaVersion": SCHEMA_VERSION, "generatedAt": now.astimezone(zone).isoformat(timespec="seconds"),
             "timeZone": str(zone), "today": today, "trackingStart": config["trackingStart"],
             "targets": targets_for(config["targets"], today), "days": days, "weeks": weeks,
+            "history": history(entries, zone),
             "mealHistory": [explore_row(e, zone) for e in entries if e["domain"] == "food"],
             "meals": meals, "timeline": timeline, "review": read_review(reviews_root, week_id(today_date)),
             "integrations": integration_rows(entries, root), "unreadableLines": unreadable}
 
 
+def history(entries: list[dict], zone: ZoneInfo) -> dict:
+    """Standing measurements only; no notes, external IDs or arbitrary payload fields."""
+    workouts, readings = [], []
+    extra = {"activity": ("restingCalories",), "sleep": ("bedtimeStart", "bedtimeEnd"),
+             "metric": ("unit", "sum", "min", "max", "avg", "last", "count", "seconds", "value",
+                        "averageHeartRate", "classification", "symptomsStatus")}
+    for entry in entries:
+        domain, payload = entry["domain"], entry["payload"]
+        if domain not in health.NUMBERS and domain not in extra:
+            continue
+        row = {"day": entry["day"], "at": datetime.fromisoformat(entry["occurredAt"]).astimezone(zone).isoformat(timespec="seconds"),
+               "source": entry["source"], "via": payload.get("via") if isinstance(payload.get("via"), str) else None}
+        if domain == "workout":
+            row["sport"] = payload.get("activity") if isinstance(payload.get("activity"), str) else entry["type"]
+            for key in (*health.NUMBERS[domain], "elapsedSeconds", "averageBpm"):
+                if isinstance(payload.get(key), (int, float)):
+                    row[key] = payload[key]
+            track = payload.get("track")
+            if isinstance(track, list) and len(track) > 1 and all(
+                    isinstance(point, list) and len(point) in (2, 3) and all(type(n) in (float, int) for n in point)
+                    for point in track):
+                row["track"] = track
+            workouts.append(row)
+        else:
+            keys = (*health.NUMBERS.get(domain, {}), *extra.get(domain, ()))
+            values = {k: payload[k] for k in keys if isinstance(payload.get(k), (float, int, str))}
+            if values:
+                name = payload.get("metric") if isinstance(payload.get("metric"), str) else domain
+                readings.append({**row, "name": name, "values": values})
+    return {"workouts": workouts, "readings": readings}
+
+
 def write(root: Path, document: dict) -> Path:
-    target = root / "generated" / "dashboard" / "current.json"
+    if "history" in document:
+        metadata = {k: document[k] for k in ("schemaVersion", "generatedAt", "timeZone", "today", "unreadableLines")}
+        write_feed(root, "history.json", {**metadata, **document["history"]})
+    return write_feed(root, "current.json", {k: v for k, v in document.items() if k != "history"})
+
+
+def write_feed(root: Path, name: str, document: dict) -> Path:
+    target = root / "generated" / "dashboard" / name
     target.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=".current-", suffix=".json")
     with os.fdopen(handle, "w") as stream:

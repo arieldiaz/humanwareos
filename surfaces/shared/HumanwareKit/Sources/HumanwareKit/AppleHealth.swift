@@ -133,6 +133,10 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
         public var durationSeconds: Double
         public var activeKcal: Double?
         public var meters: Double?
+        public var elapsedSeconds: Double?
+        public var averageBpm: Double?
+        /// End of interval in seconds from start, cumulative meters, optional interval bpm.
+        public var track: [[Double]]?
         public var via: String
 
         public init(id: String, at: String, activity: String, durationSeconds: Double, activeKcal: Double? = nil, meters: Double? = nil, via: String) {
@@ -201,12 +205,18 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
         }
     }
 
-    /// The document cut at a day so that each part fits `maxBytes`: the days (those of `days`, `metrics` and `categories`)
-    /// are halved until every part fits, or is one day. Only a document made by `HealthReading.readHistory` has days alone,
-    /// so only those are split; the other fields stay with the first part.
+    /// Split history at local day boundaries, keeping workouts with their start day.
     public func split(maxBytes: Int) throws -> [AppleHealthDocument] {
         if try encoded().count <= maxBytes { return [self] }
-        let all = Set(days.map(\.day) + metrics.map(\.day) + categories.map(\.day)).sorted()
+        let parser = ISO8601DateFormatter()
+        let local = DateFormatter()
+        local.locale = Locale(identifier: "en_US_POSIX")
+        local.timeZone = TimeZone(identifier: timeZone)
+        local.dateFormat = "yyyy-MM-dd"
+        let starts = workouts.map { workout in
+            parser.date(from: workout.at).map { local.string(from: $0) } ?? String(workout.at.prefix(10))
+        }
+        let all = Set(days.map(\.day) + metrics.map(\.day) + categories.map(\.day) + starts).sorted()
         guard all.count > 1 else { return [self] }
         let middle = all.count / 2
         func part(_ keep: ArraySlice<String>) -> AppleHealthDocument {
@@ -216,6 +226,7 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
             copy.toDay = keep.last ?? toDay
             copy.days = days.filter { wanted.contains($0.day) }
             copy.metrics = metrics.filter { wanted.contains($0.day) }
+            copy.workouts = zip(starts, workouts).compactMap { wanted.contains($0.0) ? $0.1 : nil }
             copy.categories = categories.filter { wanted.contains($0.day) }
             return copy
         }
@@ -385,9 +396,9 @@ public protocol HealthReading: Sendable {
     /// Whether HealthKit would show its permission sheet now: true when a type has never been asked about, as after an update that reads more.
     func needsAccessRequest() async -> Bool
     func read(window: HealthWindow) async throws -> AppleHealthDocument
-    /// The oldest day any daily-row type has a sample on, or nil when Apple Health holds none.
+    /// The oldest day with a workout or daily reading, or nil when Apple Health holds none.
     func earliestSampleDate() async throws -> Date?
-    /// Only what a day holds (`days`, `metrics`, `categories`) for the days of the window, which may be any length and any time ago.
+    /// Workouts and daily measurements (`days`, `metrics`, `categories`) for the days of the window, which may be any length and any time ago.
     func readHistory(window: HealthWindow) async throws -> AppleHealthDocument
 }
 
@@ -496,7 +507,7 @@ public actor HealthSyncer {
     public static let historyChunkDays = 60
     public static let historyMaxBytes = 2_000_000
 
-    /// Sends every day Apple Health holds as daily rows (`days`, `metrics`, `categories`), oldest first, in documents of at most
+    /// Sends every day Apple Health holds as workouts and daily rows (`days`, `metrics`, `categories`), oldest first, in documents of at most
     /// `historyMaxBytes` through the same durable queue, and stops before today (the ordinary read has the last two weeks).
     /// It is resumable: the state keeps the last day queued, so a run that was cut off continues after it, and a day sent
     /// again changes nothing in the log. With `restart` it begins again from the first day, which is the only way to send

@@ -224,7 +224,20 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue()), {"written": str(path), "today": "2026-03-04", "meals": 1, "unreadableLines": 0})
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads(path.read_text())["schemaVersion"], 1)
-        self.assertEqual([p.name for p in path.parent.iterdir()], ["current.json"])
+        self.assertNotIn("history", json.loads(path.read_text()))
+        self.assertEqual((path.parent / "history.json").stat().st_mode & 0o777, 0o600)
+
+    def test_history_includes_old_sessions_but_not_private_data_or_notes(self):
+        stamp = "2024-03-04T08:00:00-08:00"
+        self.log("workout", "swimming", stamp, {"distanceMeters": 200, "track": [[30, 100, 120], [60, 200]], "note": "secret"})
+        self.log("weight", "scale", stamp, {"weightKg": 80})
+        with health.Log(self.root, ZONE, WEDNESDAY) as log:
+            log.add({"domain": "workout", "type": "secret", "occurredAt": stamp, "source": "agent",
+                     "payload": {"durationSeconds": 150}, "privacy": "private"})
+        history = self.build()["history"]
+        self.assertEqual(history["workouts"][0]["track"][0], [30, 100, 120])
+        self.assertEqual(history["readings"][0]["values"], {"weightKg": 80})
+        self.assertNotIn("secret", json.dumps(history))
 
 
 if __name__ == "__main__":
