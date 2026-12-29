@@ -34,6 +34,8 @@ SLACK_WORKSPACE_DOMAIN = os.environ.get("HUMANWARE_SLACK_WORKSPACE_DOMAIN", "")
 MAX_SESSIONS = 150
 MAX_EVENTS_PER_SESSION = 100
 # The OpenClaw plugin rewrites this file at every run end and lifecycle change; launchd starts a build when it changes.
+ROLES = pathlib.Path(__file__).resolve().parents[3] / "config" / "model-roles.json"
+HEALTH = "model-health.json"
 CHANGE_MARKER = os.path.join("generated", "sessions", ".changed")
 SESSION_RECORDS = pathlib.Path(__file__).resolve().parents[1] / "session-records" / "session_records.py"
 
@@ -535,6 +537,7 @@ def input_fingerprint(data_root: str, openclaw_root: str) -> str:
                 os.path.join(openclaw_root, "*", "sessions", "*.trajectory.jsonl"),
                 os.path.join(data_root, "evidence", "sessions", "events", "*.jsonl"), os.path.join(data_root, "evidence", "sessions", "raw", "openclaw", "*.jsonl"),
                 os.path.join(data_root, "evidence", "memory", "events", "**", "*.json*")]
+    patterns.extend([str(ROLES), os.path.join(data_root, "generated", "sessions", HEALTH)])
     digest = hashlib.sha256()
     for path in sorted({path for pattern in patterns for path in glob(pattern, recursive=True)}):
         try:
@@ -879,6 +882,8 @@ def build(data_root: str, openclaw_root: str, dry_run=False, claude_root=DEFAULT
             "forensic": "Normalized event types and source references; never hidden chain-of-thought",
         },
         "sessions": sessions,
+        "modelRoles": read_json(ROLES, []),
+        "modelHealth": read_json(os.path.join(derived_root, HEALTH), {}),
     }
     if not dry_run:
         activity.rebuild(data_root)

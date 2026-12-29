@@ -61,8 +61,61 @@ async function load() {
     const source = DATA.sources?.[0] || {};
     $('source').textContent = `${source.label || 'Session ledger'} · ${fmtNum(source.events || 0)} events`;
     render();
+    renderModels(DATA);
     if (selected && !$('drawer').classList.contains('open')) openDrawer(selected); else if (selected) renderDrawer();
   } catch (err) { $('updated').textContent = `feed unavailable · ${err.message}`; }
+}
+let version;
+const panel = $('models');
+if (new URLSearchParams(location.search).has('models')) panel.open = true;
+
+function prepareChange() {
+  const edits = [...$('routes').querySelectorAll('select')].filter(s => s.selectedIndex > 0)
+    .map(s => s.name + ': ' + s.options[0].value + ' → ' + s.value);
+  $('change').textContent = edits.length ? 'Change Helm defaults: ' + edits.join('; ') +
+    '. Keep the old primary as first backup. Review, deploy without restart and verify.' : '';
+  $('copyChange').disabled = !edits.length;
+  $('copyChange').textContent = 'Copy change request';
+}
+$('routes').onchange = prepareChange;
+$('copyChange').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('change').textContent);
+    $('copyChange').textContent = 'Copied · paste in Slack';
+  } catch { $('copyChange').textContent = 'Select the request below to copy'; }
+};
+
+function renderModels({modelRoles = [], modelHealth = {}}) {
+  const minute = Math.floor(Date.now() / 60000);
+  const key = JSON.stringify([modelRoles, modelHealth, Math.floor(minute / 5)]);
+  if (key === version) return;
+  const retained = new Map([...$('routes').querySelectorAll('select')].map(s => [s.name, [s.options[0].value, s.value]]));
+  const problems = new Set();
+  const rows = modelRoles.map(({name,choices,fixed}) => {
+    const agent = name.split('.')[0];
+    const options = [], checks = [];
+    choices.forEach(({id,model,thinking}, i) => {
+      const target = agent + ':' + model;
+      const sample = modelHealth[target];
+      const elapsed = sample ? Date.now()/1000 - sample.at : Infinity;
+      const status = fixed || name === 'default' ? 'configuration only' : !sample ? 'unchecked' :
+        elapsed < 0 || elapsed >= 43200 ? 'stale' : sample.status;
+      if (!['ok','configuration only'].includes(status)) problems.add(target);
+      const old = retained.get(name);
+      const selected = i && status === 'ok' && old?.[0] === choices[0].id && old[1] === id;
+      options.push('<option value="' + esc(id) + '"' + (selected ? ' selected' : '') +
+        (i && status !== 'ok' ? ' disabled' : '') + '>' + esc(model.split('/').pop()) + ' · ' + esc(thinking || 'default') + '</option>');
+      const detail = sample ? (sample.actual && sample.actual !== model ? ' via ' + sample.actual : '') +
+        ' · ' + age(new Date(sample.at*1000).toISOString()) + ' ago' : '';
+      checks.push('<div><b>' + esc(model) + '</b> · ' + esc(status + detail) + '</div>');
+    });
+    return '<div class="route"><label>' + esc(name) + '<select name="' + esc(name) + '" aria-describedby="changeHelp"' +
+      (fixed || choices.length < 2 || name === 'default' ? ' disabled' : '') + '>' + options.join('') + '</select></label><div>' + checks.join('') + '</div></div>';
+  });
+  $('routeState').textContent = !rows.length ? 'Unavailable' : problems.size ? problems.size + ' checks need attention' : 'Checks current';
+  $('routes').innerHTML = rows.join('');
+  prepareChange();
+  version = key;
 }
 load();
 setInterval(load, 5000);

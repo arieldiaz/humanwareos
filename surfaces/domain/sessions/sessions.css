@@ -29,3 +29,15 @@ select{color:var(--os-ink);background:var(--os-panel);border:1px solid var(--os-
 .timeline a{color:var(--blue)}.timeline p{font-size:12px}.timeline .muted{color:var(--os-muted)}
 .timeline dl{display:grid;grid-template-columns:150px 1fr;font-size:12px;line-height:1.6;margin:8px 0}.timeline dt{color:var(--os-muted)}.timeline dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:850px){.summary{grid-template-columns:repeat(2,1fr)}.session{grid-template-columns:1fr auto 18px}.session .last,.session .age{display:none}.timeline dl{grid-template-columns:1fr}.timeline dd{margin-bottom:8px}}
+
+.routes{padding:14px;border:1px solid var(--os-line);border-radius:12px;font-size:13px}
+.routes summary{cursor:pointer;font-weight:650}
+.routes summary span{margin-left:8px}
+.routes p,.route>div{color:var(--os-muted);line-height:1.6}
+.route{display:flex;align-items:center;gap:12px 24px;flex-wrap:wrap;border-top:1px solid var(--os-line);padding:12px 0;overflow-wrap:anywhere}
+.route label{display:grid;gap:5px;min-width:min(245px,100%);font-weight:600}
+.route select{width:100%;font-weight:400}
+.route b{font-weight:500;color:var(--os-ink)}
+.routes button{padding:7px 10px;border:1px solid var(--os-line);border-radius:7px;background:var(--os-panel);color:inherit;cursor:pointer}
+.routes button:disabled{opacity:.55;cursor:default}
+.routes output:not(:empty){display:block;margin-top:10px;line-height:1.5;overflow-wrap:anywhere}

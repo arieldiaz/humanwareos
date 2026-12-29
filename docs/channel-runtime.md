@@ -34,7 +34,7 @@ An execution profile binds:
 
 Profiles are supported pairs, not an unrestricted model-by-harness matrix. Cursor can expose the models Cursor supports; Codex can expose its supported OpenAI models; native OpenClaw can use configured providers; Pi can expose the models its adapter supports. Both Liv and Max can select any enabled profile.
 
-Each identity’s `defaultProfile` and `workerProfile` select root and worker roles; `fallbackProfiles` and `workerFallbackProfiles` order alternatives with equivalent privacy, permissions and workspace requirements. Unpinned isolated automations use the worker route. See [orchestration.md](orchestration.md).
+Per identity, `defaultProfile`, `workerProfile` and optional `smallProfile` select root, worker and lightweight roles with ordered, scope-compatible backups. Unpinned isolated automations use workers. Gateway fallback handles runs; standalone [role dispatch](ops/session-console/README.md) skips fresh failed checks before starting. Sessions proposes changes; only reviewed instance policy sets defaults. See [orchestration.md](orchestration.md).
 
 Removing, replacing, or simplifying dispatch infrastructure does not authorize a profile-policy change. Preserve each identity's default, escalation, and worker profiles unless the human approves those values as a separate decision. Encode the approved tuple in the catalog, reference template, renderer tests, instance configuration, and deployment verification.
 
