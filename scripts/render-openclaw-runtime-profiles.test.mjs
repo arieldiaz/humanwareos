@@ -301,3 +301,17 @@ test("role alternatives are ordered, independently replaceable and scoped", () =
     assert.throws(() => applyRuntimeProfiles(source, policy), /fallback|repeats model/);
   }
 });
+
+test("omitting worker policy leaves child selection to the gateway", () => {
+  const policy = loadProfilePolicy(templatePath);
+  for (const entry of Object.values(policy.agents)) {
+    delete entry.workerProfile;
+    delete entry.workerFallbackProfiles;
+  }
+  const {agents} = applyRuntimeProfiles(source, policy);
+  for (const agent of agents.list) {
+    assert.equal(agent.subagents?.model, undefined);
+    assert.equal(agent.subagents?.thinking, undefined);
+    assert.equal(agent.model.primary, policy.profiles[policy.agents[agent.id].defaultProfile].model);
+  }
+});

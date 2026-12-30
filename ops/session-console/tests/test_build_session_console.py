@@ -20,6 +20,15 @@ import openclaw_sessions  # noqa: E402  (the builder put ops/lib on sys.path)
 
 
 class SessionConsoleTest(unittest.TestCase):
+    def test_defaults_exclude_gateway_worker_and_account_details(self):
+        agents = {"defaults": {"model": "global"}, "entries": {
+            "one": {"model": {"primary": "p/main@p:account", "fallbacks": ["p/other"]},
+                    "subagents": {"model": "p/worker"}},
+            "two": {"model": "p/second"}}}
+        self.assertEqual(MODULE.agent_models({"agents": agents}),
+                         {"one": ["p/main", "p/other"], "two": ["p/second"]})
+        self.assertEqual(MODULE.agent_models({}), {})
+
     def test_session_bound_never_drops_open_threads(self):
         sessions = [
             {"id": "new-completed", "status": "completed"},
