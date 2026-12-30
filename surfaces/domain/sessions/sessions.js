@@ -85,35 +85,18 @@ $('copyChange').onclick = async () => {
   } catch { $('copyChange').textContent = 'Select the request below to copy'; }
 };
 
-function renderModels({modelRoles = [], modelHealth = {}}) {
-  const minute = Math.floor(Date.now() / 60000);
-  const key = JSON.stringify([modelRoles, modelHealth, Math.floor(minute / 5)]);
+function renderModels({agentModels = {}}) {
+  const key = JSON.stringify(agentModels);
   if (key === version) return;
-  const retained = new Map([...$('routes').querySelectorAll('select')].map(s => [s.name, [s.options[0].value, s.value]]));
-  const problems = new Set();
-  const rows = modelRoles.map(({name,choices,fixed}) => {
-    const agent = name.split('.')[0];
-    const options = [], checks = [];
-    choices.forEach(({id,model,thinking}, i) => {
-      const target = agent + ':' + model;
-      const sample = modelHealth[target];
-      const elapsed = sample ? Date.now()/1000 - sample.at : Infinity;
-      const status = fixed || name === 'default' ? 'configuration only' : !sample ? 'unchecked' :
-        elapsed < 0 || elapsed >= 43200 ? 'stale' : sample.status;
-      if (!['ok','configuration only'].includes(status)) problems.add(target);
-      const old = retained.get(name);
-      const selected = i && status === 'ok' && old?.[0] === choices[0].id && old[1] === id;
-      options.push('<option value="' + esc(id) + '"' + (selected ? ' selected' : '') +
-        (i && status !== 'ok' ? ' disabled' : '') + '>' + esc(model.split('/').pop()) + ' · ' + esc(thinking || 'default') + '</option>');
-      const detail = sample ? (sample.actual && sample.actual !== model ? ' via ' + sample.actual : '') +
-        ' · ' + age(new Date(sample.at*1000).toISOString()) + ' ago' : '';
-      checks.push('<div><b>' + esc(model) + '</b> · ' + esc(status + detail) + '</div>');
-    });
-    return '<div class="route"><label>' + esc(name) + '<select name="' + esc(name) + '" aria-describedby="changeHelp"' +
-      (fixed || choices.length < 2 || name === 'default' ? ' disabled' : '') + '>' + options.join('') + '</select></label><div>' + checks.join('') + '</div></div>';
+  const rows = Object.entries(agentModels).map(([name, models]) => {
+    const options = models.map(model => '<option>' + esc(model) + '</option>').join('');
+    const backup = models.slice(1).map(esc).join(', ') || 'None';
+    return '<div class="route"><label>' + esc(name[0].toUpperCase() + name.slice(1)) +
+      '<select name="' + esc(name) + '" aria-describedby="changeHelp"' +
+      (models.length < 2 ? ' disabled' : '') + '>' + options +
+      '</select></label><div>Default: <b>' + esc(models[0]) + '</b><br>Backup: ' + backup + '</div></div>';
   });
-  $('routeState').textContent = !rows.length ? 'Unavailable' : problems.size ? problems.size + ' checks need attention' : 'Checks current';
-  $('routes').innerHTML = rows.join('');
+  $('routes').innerHTML = rows.join('') || 'Defaults unavailable';
   prepareChange();
   version = key;
 }
