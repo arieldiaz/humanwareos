@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Workouts · Helm</title>
+<link rel="stylesheet" href="/os-shell.css">
+<link rel="stylesheet" href="/dashboard/dashboard.css">
+<link rel="stylesheet" href="workouts.css">
+</head>
+<body class="d-app">
+<main>
+<header class="d-head"><h1>Workouts</h1><a href="#health">Health</a><span class="d-status" id="status" role="status"></span></header>
+<div class="d-root" id="history">
+  <p class="d-note" id="sync"></p>
+  <section>
+    <div class="tools"><h2>Workout comparison</h2><select id="sport" aria-label="Compare sport"></select></div>
+    <div class="tools"><select id="session" aria-label="Compare all or inspect one session"></select></div>
+    <div id="plot"></div>
+    <div id="pulse"></div>
+  </section>
+  <section>
+    <div class="tools"><h2>Daily minutes</h2><select id="filter" aria-label="Filter days and workouts"></select></div>
+    <div id="daily"></div>
+    <h2 id="sessions">Workout history</h2>
+    <div id="log"></div>
+  </section>
+  <section id="health">
+    <div class="tools"><h2>Health</h2><select id="metric" aria-label="Measurement"></select></div>
+    <div id="readings"></div>
+  </section>
+</div>
+</main>
+<script type="module" src="workouts.js"></script>
+<script src="/os-shell.js"></script>
+</body>
+</html>

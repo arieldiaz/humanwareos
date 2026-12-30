@@ -74,6 +74,20 @@ MODELS=$(build models code1 '.models.providers.openai.models = [{id: "m2"}] | .a
 for key in models.providers.openai.models.0.id agents.defaults.models.openai/m2.agentRuntime.id agents.defaults.modelPolicy.allow.0 agents.entries.liv.model.primary agents.entries.liv.model.fallbacks.0 agents.entries.liv.models.openai/m2.agentRuntime.id; do
   classify "$OLD" "$MODELS" | grep -Fqx "config key $key changes"
 done
+# Default and worker routing includes worker strings, structured selections and cleared fallbacks.
+ROUTES=$(build routes code1 '.agents.defaults.model = {primary: "a/b", fallbacks: ["a/c"]} | .agents.entries.max.subagents = {model: "a/b", thinking: "low"}')
+NEXT=$(build next code1 '.agents.defaults.model = {primary: "a/c", fallbacks: []} | .agents.entries.max.subagents = {model: {primary: "a/c", fallbacks: ["a/b"]}, thinking: "high"}')
+[ "$(classify "$ROUTES" "$NEXT" | head -1)" = reload ]
+for key in agents.defaults.model.primary agents.defaults.model.fallbacks agents.defaults.model.fallbacks.0 agents.entries.max.subagents.model agents.entries.max.subagents.model.primary agents.entries.max.subagents.model.fallbacks.0 agents.entries.max.subagents.thinking; do
+  grep -Fqx "config key $key changes" "$TEST_ROOT/classified"
+done
+WORKER=$(build worker code1 '.agents.entries.liv.subagents.model = {primary: "a/b", fallbacks: []}')
+[ "$(classify "$OLD" "$WORKER" | head -1)" = reload ]
+# No broader model, default or worker settings, even alongside a live change.
+for setting in 'defaults.model.extra = true' 'defaults.model.fallbacks.named = "a/c"' 'defaults.subagents.model = "a/b"' 'entries.max.subagents.allowAgents = ["liv"]' 'entries.max.subagents.model.extra = true'; do
+  OTHER=$(build other code1 ".agents.defaults.model.primary = \"a/c\" | .agents.$setting")
+  [ "$(classify "$OLD" "$OTHER" | head -1)" = restart ]
+done
 # The rest of a provider or an agent is not: its endpoint, or its workspace.
 ENDPOINT=$(build endpoint code1 '.models.providers.openai.baseUrl = "https://example.invalid"')
 [ "$(classify "$OLD" "$ENDPOINT" | head -1)" = restart ]

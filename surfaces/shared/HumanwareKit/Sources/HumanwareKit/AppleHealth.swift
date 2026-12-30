@@ -133,6 +133,12 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
         public var durationSeconds: Double
         public var activeKcal: Double?
         public var meters: Double?
+        public var elapsedSeconds: Double?
+        public var averageBpm: Double?
+        /// End of interval in seconds from start, cumulative meters, optional interval bpm.
+        public var track: [[Double]]?
+        /// Every observation in this workout, including pauses: elapsed seconds, BPM.
+        public var heartRates: [[Double]]?
         public var via: String
 
         public init(id: String, at: String, activity: String, durationSeconds: Double, activeKcal: Double? = nil, meters: Double? = nil, via: String) {
@@ -201,12 +207,18 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
         }
     }
 
-    /// The document cut at a day so that each part fits `maxBytes`: the days (those of `days`, `metrics` and `categories`)
-    /// are halved until every part fits, or is one day. Only a document made by `HealthReading.readHistory` has days alone,
-    /// so only those are split; the other fields stay with the first part.
+    /// Split history at local day boundaries, keeping workouts with their start day.
     public func split(maxBytes: Int) throws -> [AppleHealthDocument] {
         if try encoded().count <= maxBytes { return [self] }
-        let all = Set(days.map(\.day) + metrics.map(\.day) + categories.map(\.day)).sorted()
+        let parser = ISO8601DateFormatter()
+        let local = DateFormatter()
+        local.locale = Locale(identifier: "en_US_POSIX")
+        local.timeZone = TimeZone(identifier: timeZone)
+        local.dateFormat = "yyyy-MM-dd"
+        let starts = workouts.map { workout in
+            parser.date(from: workout.at).map { local.string(from: $0) } ?? String(workout.at.prefix(10))
+        }
+        let all = Set(days.map(\.day) + metrics.map(\.day) + categories.map(\.day) + starts).sorted()
         guard all.count > 1 else { return [self] }
         let middle = all.count / 2
         func part(_ keep: ArraySlice<String>) -> AppleHealthDocument {
@@ -216,6 +228,7 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
             copy.toDay = keep.last ?? toDay
             copy.days = days.filter { wanted.contains($0.day) }
             copy.metrics = metrics.filter { wanted.contains($0.day) }
+            copy.workouts = zip(starts, workouts).compactMap { wanted.contains($0.0) ? $0.1 : nil }
             copy.categories = categories.filter { wanted.contains($0.day) }
             return copy
         }
@@ -234,6 +247,22 @@ public struct AppleHealthDocument: Codable, Sendable, Equatable {
         Set(metrics.map(\.type) + samples.map(\.type) + categories.map(\.type) + records.map(\.type)).count
             + (days.isEmpty ? 0 : 1) + (weights.isEmpty ? 0 : 1) + (bodyFat.isEmpty ? 0 : 1) + (bloodPressure.isEmpty ? 0 : 1)
             + (sleep.isEmpty ? 0 : 1) + (workouts.isEmpty ? 0 : 1)
+    }
+
+    /// Keep sparse data and sleep together. If detailed workouts push an ordinary
+    /// upload over the limit, send them separately using the history day splitter.
+    func captureFiles(limit: Int) throws -> [Data] {
+        let bytes = try encoded()
+        if bytes.count <= limit { return [bytes] }
+        guard !workouts.isEmpty else { throw HealthSyncError.tooLarge(bytes: bytes.count) }
+        var base = self
+        base.workouts = []
+        let sessions = AppleHealthDocument(generatedAt: generatedAt, timeZone: timeZone, fromDay: fromDay,
+                                           toDay: toDay, workouts: workouts)
+        var files = try sessions.split(maxBytes: limit).map { try $0.encoded() }
+        if base.sampleCount > 0 { files.insert(try base.encoded(), at: 0) }
+        if let large = files.first(where: { $0.count > limit }) { throw HealthSyncError.tooLarge(bytes: large.count) }
+        return files
     }
 
     /// The bytes that are queued: sorted keys, so the same read is the same file.
@@ -385,9 +414,9 @@ public protocol HealthReading: Sendable {
     /// Whether HealthKit would show its permission sheet now: true when a type has never been asked about, as after an update that reads more.
     func needsAccessRequest() async -> Bool
     func read(window: HealthWindow) async throws -> AppleHealthDocument
-    /// The oldest day any daily-row type has a sample on, or nil when Apple Health holds none.
+    /// The oldest day with a workout or daily reading, or nil when Apple Health holds none.
     func earliestSampleDate() async throws -> Date?
-    /// Only what a day holds (`days`, `metrics`, `categories`) for the days of the window, which may be any length and any time ago.
+    /// Workouts and daily measurements (`days`, `metrics`, `categories`) for the days of the window, which may be any length and any time ago.
     func readHistory(window: HealthWindow) async throws -> AppleHealthDocument
 }
 
@@ -472,10 +501,10 @@ public actor HealthSyncer {
             current.lastMetricCount = document.metricCount
             current.lastWeightCount = document.weights.count
             if count > 0 {
-                let bytes = try document.encoded()
-                guard bytes.count <= Self.maxBytes else { throw HealthSyncError.tooLarge(bytes: bytes.count) }
-                try await queue.enqueue(CaptureDraft(.file(bytes, fileName: AppleHealthDocument.fileName),
-                                                     context: AppleHealthDocument.context, capturedAt: started))
+                for bytes in try document.captureFiles(limit: Self.maxBytes) {
+                    try await queue.enqueue(CaptureDraft(.file(bytes, fileName: AppleHealthDocument.fileName),
+                                                         context: AppleHealthDocument.context, capturedAt: started))
+                }
                 current.lastSentAt = started
                 current.lastSampleCount = count
             }
@@ -496,7 +525,7 @@ public actor HealthSyncer {
     public static let historyChunkDays = 60
     public static let historyMaxBytes = 2_000_000
 
-    /// Sends every day Apple Health holds as daily rows (`days`, `metrics`, `categories`), oldest first, in documents of at most
+    /// Sends every day Apple Health holds as workouts and daily rows (`days`, `metrics`, `categories`), oldest first, in documents of at most
     /// `historyMaxBytes` through the same durable queue, and stops before today (the ordinary read has the last two weeks).
     /// It is resumable: the state keeps the last day queued, so a run that was cut off continues after it, and a day sent
     /// again changes nothing in the log. With `restart` it begins again from the first day, which is the only way to send
@@ -530,9 +559,11 @@ public actor HealthSyncer {
                 let window = HealthWindow(now: day(1, from: last).addingTimeInterval(-1), calendar: calendar,
                                           days: (calendar.dateComponents([.day], from: next, to: last).day ?? 0) + 1)
                 for part in try await reader.readHistory(window: window).split(maxBytes: Self.historyMaxBytes) where part.sampleCount > 0 {
-                    try await queue.enqueue(CaptureDraft(.file(try part.encoded(), fileName: AppleHealthDocument.fileName),
-                                                         context: AppleHealthDocument.context, capturedAt: started))
-                    queued += 1
+                    for bytes in try part.captureFiles(limit: Self.maxBytes) {
+                        try await queue.enqueue(CaptureDraft(.file(bytes, fileName: AppleHealthDocument.fileName),
+                                                             context: AppleHealthDocument.context, capturedAt: started))
+                        queued += 1
+                    }
                 }
                 current.historyThrough = last
                 try current.save(to: stateFile)

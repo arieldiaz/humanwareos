@@ -24,13 +24,16 @@ cat > "$TEST_ROOT/launchctl" <<'FAKE'
 #!/bin/sh
 [ ! -f "$LOADED.fail" ] || exit 1
 case "$1" in
+  bootout) echo "$2" >> "$LOADED.unloaded" ;;
   list)
     printf 'PID Status Label\n42 0 test.loaded\n43 0 test.user\n'
+    printf '%s\n' '- 0 com.humanwareos.deploy.0123456789abcdef0123456789abcdef' '- 0 com.humanwareos.deploy.0123456789abcdef0123456789abcdef.verify'
     if [ -f "$LOADED.vanish" ]; then echo '44 0 test.vanished'; rm "$LOADED.vanish"; fi
     if [ -f "$LOADED.unreadable" ]; then echo '45 0 test.unreadable'; fi
     ;;
   print)
     case "$2" in
+      gui/"$(id -u)"/com.humanwareos.deploy.*) echo 'state = not running' ;;
       gui/"$(id -u)"/test.loaded) cat "$LOADED" ;;
       user/"$(id -u)"/test.user) echo 'program = /usr/bin/true' ;;
       *) exit 113 ;;
@@ -42,12 +45,14 @@ chmod +x "$TEST_ROOT/launchctl"
 export LOADED="$TEST_ROOT/loaded"
 : > "$LOADED"
 export LAUNCHCTL="$TEST_ROOT/launchctl"
+export PATH="$TEST_ROOT:$PATH"
 # A short-lived job vanishes between enumeration and inspection.
 touch "$LOADED.vanish"
 HOME="$TEST_ROOT/home" "$RUNTIME_SCRIPT" prune "$RUNTIME_ROOT" "$DATA" 3
 
 test "$(ls "$RUNTIME_ROOT/runtime" | sort | tr '\n' ' ')" = "20261001T000000Z-build 20261002T000000Z-build 20261004T000000Z-build 20261005T000000Z-build 20261006T000000Z-build "
 test "$(ls "$DATA/operations/deploy-transactions" | sort | tr '\n' ' ')" = "openclaw-20261004T000000Z-build openclaw-20261005T000000Z-build openclaw-20261006T000000Z-build unrelated "
+test ! -e "$LOADED.unloaded"
 test -f "$PENDING/fresh.json"
 test ! -e "$PENDING/expired.json"
 test -L "$RUNTIME_ROOT/current"

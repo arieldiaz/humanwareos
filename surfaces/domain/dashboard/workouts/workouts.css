@@ -1,0 +1,45 @@
+.d-head, .tools { flex-wrap: wrap; }
+#history { font-variant-numeric: tabular-nums; }
+#plot {
+  --cool: color-mix(in srgb, var(--sport) 60%, var(--bg));
+  --mid: color-mix(in srgb, var(--sport) 80%, var(--bg));
+  --warm: var(--sport);
+  --hot: color-mix(in srgb, var(--sport) 68%, var(--ink));
+}
+#history .sport { border-left:5px solid var(--sport); padding-left:6px; }
+#history #sport, #history #filter { border-left:6px solid var(--sport, var(--line)); }
+#sync[data-stale] { color:var(--warning); font-weight:600; }
+#plot .key .missing { border-top-style:dashed; }
+#history .stack { display:flex; flex-direction:column-reverse; margin:4px auto; width:75%; border-radius:3px 3px 0 0; overflow:hidden; }
+.days i { background:var(--sport); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ink) 20%,transparent); }
+#history section { padding: 20px 0; border-bottom: 1px solid var(--line); }
+#history h2 { font: 680 16px var(--os-font); margin: 0; }
+#history #sessions { margin: 26px 0 8px; }
+.tools, .key { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 12px; }
+#history :is(button,select) { color:var(--ink); font: 600 14px var(--os-font); padding:6px 9px; border:1px solid var(--line); border-radius:7px; background:var(--bg); max-width:100%; cursor:pointer; }
+#history button:disabled { opacity:.45; cursor:default; }
+#history :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.key { flex-wrap:wrap; justify-content:flex-start; gap:6px 15px; font-size:13px; }
+.key i { display:inline-block; width:15px; border-top:4px solid; margin:0 5px 3px 0; }
+#plot svg { display:block; width:100%; height:278px; touch-action:pan-y; }
+#pulse { margin-top:12px; }
+#pulse svg { display:block; width:100%; height:190px; touch-action:pan-y; }
+#pulse output { display:block; min-height:1.6em; font-size:14px; }
+#pulse .scroll { max-height:38vh; }
+#plot text, #pulse text { fill:var(--muted); font:12px var(--os-font); }
+#plot output { display:block; min-height:2.8em; font-size:14px; }
+#plot .trace { cursor:pointer; }
+#plot svg:has(.trace:hover) .trace:not(:hover) { opacity:.16; }
+.scroll { overflow:auto; margin-bottom:10px; max-height:65vh; }
+#history table { margin:0; border-collapse:collapse; white-space:nowrap; width:100%; font-size:14px; }
+#history :is(th,td) { text-align:right; padding:8px; border-bottom:1px solid var(--line); }
+#history :is(th,td):first-child { text-align:left; padding-left:0; position:sticky; left:0; background:var(--bg); }
+#history th { position:sticky; top:0; background:var(--bg); z-index:1; font-size:12px; color:var(--muted); }
+#history th:first-child { z-index:2; }
+#history summary { cursor:pointer; }
+#history .tools span { font-size:13px; }
+.days { display:grid; grid-template-columns:repeat(14,minmax(0,1fr)); gap:3px; align-items:end; font-size:12px; text-align:center; }
+.days b { display:block; font-weight:600; }
+.days small { font:inherit; color:var(--muted); }
+.days span { display:block; font-size:16px; line-height:1.3; overflow-wrap:anywhere; }
+@media(max-width:620px) { .days { grid-template-columns:repeat(7,minmax(0,1fr)); row-gap:16px; } }

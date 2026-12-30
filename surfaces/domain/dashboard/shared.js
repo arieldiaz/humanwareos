@@ -66,7 +66,7 @@ export function mountTabs(current) {
 
 // Loads the data now, every minute, and when the page comes back into view; calls `render(data)` on each
 // good load, and keeps the status line honest: current, stale, or unavailable.
-export function startFeed(root, status, render) {
+export function startFeed(root, status, render, url = DATA_URL) {
   let data = null;
   const report = (problem) => {
     if (problem) {
@@ -82,7 +82,7 @@ export function startFeed(root, status, render) {
   };
   const load = async () => {
     try {
-      const response = await fetch(DATA_URL, {cache: 'no-store'});
+      const response = await fetch(url, {cache: 'no-store'});
       if (!response.ok) throw new Error(`The data file answered ${response.status}.`);
       const next = await response.json();
       if (next.schemaVersion !== 1) throw new Error(`Unknown data version ${next.schemaVersion}.`);

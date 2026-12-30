@@ -61,8 +61,44 @@ async function load() {
     const source = DATA.sources?.[0] || {};
     $('source').textContent = `${source.label || 'Session ledger'} · ${fmtNum(source.events || 0)} events`;
     render();
+    renderModels(DATA);
     if (selected && !$('drawer').classList.contains('open')) openDrawer(selected); else if (selected) renderDrawer();
   } catch (err) { $('updated').textContent = `feed unavailable · ${err.message}`; }
+}
+let version;
+const panel = $('models');
+if (new URLSearchParams(location.search).has('models')) panel.open = true;
+
+function prepareChange() {
+  const edits = [...$('routes').querySelectorAll('select')].filter(s => s.selectedIndex > 0)
+    .map(s => s.name + ': ' + s.options[0].value + ' → ' + s.value);
+  $('change').textContent = edits.length ? 'Change Helm defaults: ' + edits.join('; ') +
+    '. Keep the old primary as first backup. Review, deploy without restart and verify.' : '';
+  $('copyChange').disabled = !edits.length;
+  $('copyChange').textContent = 'Copy change request';
+}
+$('routes').onchange = prepareChange;
+$('copyChange').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('change').textContent);
+    $('copyChange').textContent = 'Copied · paste in Slack';
+  } catch { $('copyChange').textContent = 'Select the request below to copy'; }
+};
+
+function renderModels({agentModels = {}}) {
+  const key = JSON.stringify(agentModels);
+  if (key === version) return;
+  const rows = Object.entries(agentModels).map(([name, models]) => {
+    const options = models.map(model => '<option>' + esc(model) + '</option>').join('');
+    const backup = models.slice(1).map(esc).join(', ') || 'None';
+    return '<div class="route"><label>' + esc(name[0].toUpperCase() + name.slice(1)) +
+      '<select name="' + esc(name) + '" aria-describedby="changeHelp"' +
+      (models.length < 2 ? ' disabled' : '') + '>' + options +
+      '</select></label><div>Default: <b>' + esc(models[0]) + '</b><br>Backup: ' + backup + '</div></div>';
+  });
+  $('routes').innerHTML = rows.join('') || 'Defaults unavailable';
+  prepareChange();
+  version = key;
 }
 load();
 setInterval(load, 5000);

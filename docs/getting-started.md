@@ -39,7 +39,7 @@ Validate the configuration and build a new runtime:
 
 Doppler is the reference provider. The instance stores provider and key identifiers only. A background service may keep one mode-600 bootstrap token outside Git and use it to hydrate its environment at launch. Never put real values in `.env`, JSON configuration, instructions, logs, memory, commits, or chat.
 
-Prove both access and isolation: each intended consumer can read the key names it needs, and cannot read another trust domain.
+Follow [the secrets runbook](infra/secrets/runbook.md), then prove the runtime's read-only token can read the key names it needs.
 
 ## 5. Install the runtime controller
 

@@ -15,15 +15,19 @@ NODE_BIN=${NODE_BIN:-/opt/homebrew/opt/node/bin/node}
 OPENCLAW_BIN=${OPENCLAW_BIN:-/opt/homebrew/bin/openclaw}
 PACKAGE_TARGET=${OPENCLAW_PACKAGE_ROOT:-/opt/homebrew/lib/node_modules/openclaw}
 LAUNCHCTL=${LAUNCHCTL:-/bin/launchctl}
+PS=${PS:-/bin/ps}
 CURL=${CURL:-/usr/bin/curl}
 
 # Builds and deploy transactions are rebuildable. Keep the newest KEEP of each
 # plus whatever `current` points at, so a rollback target always survives.
 # A build the live OpenClaw config still references (its secret provider) also
 # survives: a prepared but unactivated deploy must not strand the gateway.
+# No build is deleted while a declared job's process predates the `current`
+# link: it runs an earlier build, and nothing says which.
+KEEP=3
 prune() {
   [ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage
-  local runtime_root=$1 data=$2 keep=${3:-3} current="" name live_config="$HOME/.openclaw/openclaw.json"
+  local runtime_root=$1 data=$2 keep=${3:-$KEEP} current="" name live_config="$HOME/.openclaw/openclaw.json"
   [ ! -L "$runtime_root/current" ] || current=$(basename "$(readlink "$runtime_root/current")")
   # Snapshot loaded jobs as well as installed plists: editing a plist does not
   # update launchd's loaded definition. Fail closed if either inventory fails.
@@ -54,7 +58,17 @@ $job"
 $(/usr/bin/plutil -convert xml1 -o - "$plist")" || return 1
     done
   done
-  if [ -d "$runtime_root/runtime" ]; then
+  local managed since pid stale=""
+  if [ -f "$runtime_root/runtime/$current/config/services/services.json" ]; then
+    managed=$(managed_jobs "$runtime_root/runtime/$current") || return 1
+    since=$(link_age "$runtime_root/current")
+    while IFS='|' read -r label _ _ _ pid; do
+      [ -z "$pid" ] || ! predates "$pid" "$since" || stale="$stale $label"
+    done <<< "$managed"
+  fi
+  if [ -n "$stale" ]; then
+    echo "retained every runtime: these jobs started before the current build was activated:$stale" >&2
+  elif [ -d "$runtime_root/runtime" ]; then
     ls -1 "$runtime_root/runtime" | grep -vx -- "$current" | sort -r | tail -n +"$((keep + 1))" | while IFS= read -r name; do
       [ -f "$live_config" ] && grep -qF -- "$runtime_root/runtime/$name/" "$live_config" && continue
       if printf '%s\n' "$references" | grep -F -- "$runtime_root/runtime/$name" >/dev/null; then
@@ -84,12 +98,7 @@ $(/usr/bin/plutil -convert xml1 -o - "$plist")" || return 1
   if [ -d "$data/operations/control/restart-approvals/pending" ]; then
     find "$data/operations/control/restart-approvals/pending" -name '*.json' -mmin +31 -delete
   fi
-  # Finished one-shot deploy jobs stay registered in launchd until something boots them out.
-  if command -v launchctl >/dev/null 2>&1; then
-    launchctl list 2>/dev/null | awk '$3 ~ /^com\.humanwareos\.deploy\./ && $1 == "-" {print $3}' | while IFS= read -r label; do
-      launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
-    done
-  fi
+  # The verifier owns both jobs. Idle does not mean finished: it sleeps between checks.
 }
 
 # The shared state database and every agent database: the files whose schema an OpenClaw build owns.
@@ -124,27 +133,57 @@ migrations() {
 # between the two builds; a scheduled job picks the build up on its next run.
 # The runtime carries the declared job list (services.json); each job's real
 # definition is the installed LaunchAgent launchd reports, whose arguments name
-# the service directory under `<runtime root>/current`.
+# a path under `<runtime root>/current`.
+#
+# An unchanged service keeps running the build it started from, which prune
+# will not delete from under it. So once more builds wait to be pruned than
+# prune keeps, restart every running keepalive job that predates this switch:
+# all then run the current build and the next prune can delete the rest.
 same_tree() { { [ ! -e "$1" ] && [ ! -e "$2" ]; } || /usr/bin/diff -rq "$1" "$2" >/dev/null 2>&1; }
-services() {
-  [ "$#" -eq 2 ] || usage
-  local previous=$1 runtime=$2 domain declared root label state plist definition program dir arg examined=0 failed=0
+# The declared jobs of RUNTIME that launchd has loaded from a definition naming
+# a path under `current`, one `label|service directory|plist|program|pid` line
+# each. The directory is empty for a job outside the two service trees and the
+# pid for one without a process.
+managed_jobs() {
+  local runtime=$1 domain root labels label state plist definition dir arg
   domain="gui/$(id -u)"
-  declared="$runtime/config/services/services.json"
   root=$(dirname "$(dirname "$runtime")")/current
-  [ -f "$declared" ] || { echo "no services declaration in $runtime; examined 0 candidate jobs"; return 0; }
+  labels=$("$JQ" -r '.labelPrefix as $p | .services[].name | "\($p).\(.)"' "$runtime/config/services/services.json" | sort) || return 1
   while IFS= read -r label; do
     state=$("$LAUNCHCTL" print "$domain/$label" 2>/dev/null) || continue
     plist=$(printf '%s\n' "$state" | sed -n 's/^[[:space:]]*path = //p' | head -1)
     definition=$(/usr/bin/plutil -extract ProgramArguments json -o - "$plist" 2>/dev/null | "$JQ" -r '.[]' 2>/dev/null) || continue
+    case "$definition" in *"$root/"*) ;; *) continue ;; esac
     dir=""
     while IFS= read -r arg; do
       case "$arg" in "$root"/config/services/*/*|"$root"/framework/services/*/*) dir=${arg#"$root"/*/services/}; dir=${dir%%/*}; break ;; esac
     done <<< "$definition"
-    [ -n "$dir" ] || continue
+    printf '%s|%s|%s|%s|%s\n' "$label" "$dir" "$plist" \
+      "$(printf '%s\n' "$state" | sed -n 's/^[[:space:]]*program = //p' | head -1)" \
+      "$(printf '%s\n' "$state" | sed -n 's/^[[:space:]]*pid = //p' | head -1)"
+  done <<< "$labels"
+}
+# Seconds since the `current` link last moved, and whether process PID is at
+# least that old. Ages are whole seconds, so two are allowed for rounding, and
+# an unreadable age counts as old: a wrongly spared process is the defect.
+link_age() { echo "$(($(/bin/date +%s) - $(/usr/bin/stat -f %m "$1")))"; }
+predates() {
+  local age
+  age=$("$PS" -o etime= -p "$1" 2>/dev/null | /usr/bin/awk -F'[-:]' '{ s = $NF + 60 * $(NF - 1); if (NF > 2) s += 3600 * $(NF - 2); if (NF > 3) s += 86400 * $(NF - 3); print s }') || age=""
+  [ -z "$age" ] || [ "$age" -ge "$(($2 - 2))" ]
+}
+services() {
+  [ "$#" -eq 2 ] || usage
+  local previous=$1 runtime=$2 domain managed since crowded=0 label dir plist program pid examined=0 failed=0
+  domain="gui/$(id -u)"
+  [ -f "$runtime/config/services/services.json" ] || { echo "no services declaration in $runtime; examined 0 candidate jobs"; return 0; }
+  managed=$(managed_jobs "$runtime") || { echo "cannot read the services declaration in $runtime" >&2; return 1; }
+  since=$(link_age "$(dirname "$(dirname "$runtime")")/current")
+  [ "$(ls -1 "$(dirname "$runtime")" | grep -cvx -- "$(basename "$runtime")")" -le "$((2 * KEEP))" ] || crowded=1
+  while IFS='|' read -r label dir plist program pid; do
+    [ -n "$label" ] || continue
     examined=$((examined + 1))
     [ "$(/usr/bin/plutil -extract KeepAlive raw -o - "$plist" 2>/dev/null)" = true ] || continue
-    program=$(printf '%s\n' "$state" | sed -n 's/^[[:space:]]*program = //p' | head -1)
     # Validate even unchanged or crashed jobs; otherwise a broken definition
     # disappears behind the restart-selection filters.
     if [ ! -x "$program" ]; then
@@ -152,18 +191,18 @@ services() {
       failed=1
       continue
     fi
-    if same_tree "$previous/config/services/$dir" "$runtime/config/services/$dir" &&
-      same_tree "$previous/framework/services/$dir" "$runtime/framework/services/$dir"; then
-      continue
+    [ -n "$pid" ] || continue
+    if [ -z "$dir" ] || { same_tree "$previous/config/services/$dir" "$runtime/config/services/$dir" &&
+      same_tree "$previous/framework/services/$dir" "$runtime/framework/services/$dir"; }; then
+      [ "$crowded" -eq 1 ] && predates "$pid" "$since" || continue
     fi
-    printf '%s\n' "$state" | grep -q '^[[:space:]]*pid = ' || continue
     if "$LAUNCHCTL" kickstart -k "$domain/$label"; then
       echo "restarted $label"
     else
       echo "restart failed: $label" >&2
       failed=1
     fi
-  done < <("$JQ" -er '.labelPrefix as $p | .services[].name | "\($p).\(.)"' "$declared" | sort)
+  done <<< "$managed"
   echo "examined $examined candidate jobs"
   return "$failed"
 }
@@ -176,10 +215,9 @@ services() {
 # The live settings are the ones proven on an isolated gateway: a new load path for the same
 # plugin replaces that plugin, an exec secrets provider's command is read on each use, and the
 # media retention window is read by each hourly sweep. Model routing (a provider's model list, the
-# model catalog and allowlist, and an agent's model selection) is applied by the gateway's model
-# runtime without replacing the process. Every
-# other changed key restarts under approval, because hybrid reload restarts the gateway by itself
-# for a key it cannot apply hot.
+# model catalog and allowlist, default and per-agent model selection, and worker models and
+# thinking) applies without replacing the process. Other keys require approval because hybrid
+# reload can restart the gateway for a key it cannot apply hot.
 deploy_path() {
   [ "$#" -eq 6 ] || usage
   local previous=$1 runtime=$2 live_config=$3 package=$4 version=$5 migrations=$6 installed keys kind key reasons="" live=""
@@ -201,12 +239,18 @@ deploy_path() {
     def leaf: (type != "object" and type != "array") or length == 0;
     def leaves: [paths(leaf) as $p | [$p, getpath($p)]];
     def plugin: tostring | split("/") | last;
+    # Empty fallback arrays are leaves themselves; populated arrays have numeric index leaves.
+    def model_field: . == ["primary"] or . == ["fallbacks"]
+      or (length == 2 and .[0] == "fallbacks" and (.[1] | type == "number"));
     ($live[0].plugins.load.paths // []) as $loaded | ($candidate[0].plugins.load.paths // []) as $wanted
     | def applies_live: (.[0:3] == ["plugins", "load", "paths"] and length == 4 and ($loaded[.[3]] | plugin) == ($wanted[.[3]] | plugin))
       or (.[0:2] == ["secrets", "providers"] and length >= 4 and (.[3] == "command" or .[3] == "trustedDirs"))
       or . == ["attachments", "ttlHours"]
       or . == ["tools", "sessions", "allowThreadTargets"]
       or .[0:3] == ["agents", "defaults", "models"]
+      or (.[0:3] == ["agents", "defaults", "model"] and (.[3:] | model_field))
+      or (.[0:2] == ["agents", "entries"] and .[3] == "subagents" and
+          (.[4:] == ["thinking"] or .[4:] == ["model"] or (.[4] == "model" and (.[5:] | model_field))))
       or .[0:4] == ["agents", "defaults", "modelPolicy", "allow"]
       or (.[0:2] == ["agents", "entries"] and length >= 4 and (.[3] == "model" or .[3] == "models"))
       or (.[0:2] == ["models", "providers"] and length >= 4 and .[3] == "models");

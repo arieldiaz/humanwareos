@@ -4,9 +4,11 @@
   "title": "HumanwareOS execution profiles",
   "type": "object",
   "required": ["schemaVersion", "defaultProfile", "agents", "profiles"],
+  "$defs": {"alternatives": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}},
   "properties": {
     "schemaVersion": {"const": 2},
     "defaultProfile": {"type": "string"},
+    "fallbackProfiles": {"$ref": "#/$defs/alternatives"},
     "agents": {
       "type": "object",
       "minProperties": 1,
@@ -17,6 +19,8 @@
           "defaultProfile": {"type": "string", "minLength": 1},
           "escalationProfile": {"type": "string", "minLength": 1},
           "workerProfile": {"type": "string", "minLength": 1},
+          "fallbackProfiles": {"$ref": "#/$defs/alternatives"},
+          "workerFallbackProfiles": {"$ref": "#/$defs/alternatives"},
           "channelDefaults": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}
         },
         "additionalProperties": false

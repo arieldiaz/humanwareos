@@ -34,6 +34,7 @@ SLACK_WORKSPACE_DOMAIN = os.environ.get("HUMANWARE_SLACK_WORKSPACE_DOMAIN", "")
 MAX_SESSIONS = 150
 MAX_EVENTS_PER_SESSION = 100
 # The OpenClaw plugin rewrites this file at every run end and lifecycle change; launchd starts a build when it changes.
+CONFIG = pathlib.Path(__file__).resolve().parents[3] / "config" / "openclaw" / "openclaw.json"
 CHANGE_MARKER = os.path.join("generated", "sessions", ".changed")
 SESSION_RECORDS = pathlib.Path(__file__).resolve().parents[1] / "session-records" / "session_records.py"
 
@@ -65,6 +66,21 @@ def read_json(path, default):
             return json.load(handle)
     except (OSError, json.JSONDecodeError):
         return default
+
+
+def agent_models(config):
+    """Project model names only, never auth suffixes or other gateway settings."""
+    result = {}
+    agents = config.get("agents", {})
+    entries = agents.get("entries") or {a["id"]: a for a in agents.get("list", [])}
+    for name, agent in entries.items():
+        model = agent.get("model")
+        if isinstance(model, str):
+            model = {"primary": model}
+        if model and model.get("primary"):
+            choices = [model["primary"], *model.get("fallbacks", [])]
+            result[name] = [choice.partition("@")[0] for choice in choices]
+    return result
 
 
 def each_jsonl(path):
@@ -535,6 +551,7 @@ def input_fingerprint(data_root: str, openclaw_root: str) -> str:
                 os.path.join(openclaw_root, "*", "sessions", "*.trajectory.jsonl"),
                 os.path.join(data_root, "evidence", "sessions", "events", "*.jsonl"), os.path.join(data_root, "evidence", "sessions", "raw", "openclaw", "*.jsonl"),
                 os.path.join(data_root, "evidence", "memory", "events", "**", "*.json*")]
+    patterns.append(str(CONFIG))
     digest = hashlib.sha256()
     for path in sorted({path for pattern in patterns for path in glob(pattern, recursive=True)}):
         try:
@@ -879,6 +896,7 @@ def build(data_root: str, openclaw_root: str, dry_run=False, claude_root=DEFAULT
             "forensic": "Normalized event types and source references; never hidden chain-of-thought",
         },
         "sessions": sessions,
+        "agentModels": agent_models(read_json(CONFIG, {})),
     }
     if not dry_run:
         activity.rebuild(data_root)

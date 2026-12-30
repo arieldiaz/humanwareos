@@ -154,6 +154,15 @@ class Dashboard(unittest.TestCase):
             "omron": ("OMRON", "live", ["blood pressure"], "Apple Health"),
             "zwift": ("Zwift", "live", ["workouts"], "Apple Health")})
         self.assertEqual(rows["apple_watch"]["lastAt"], "2026-03-04T17:00:00-08:00")
+
+    def test_a_writer_outside_the_known_list_is_listed_only_while_it_still_writes(self):
+        self.log("workout", "session", "2026-01-20T17:00:00-08:00", {"activity": "running", "durationSeconds": 900, "via": "Runkeeper"}, "apple_health")
+        self.log("workout", "session", "2026-02-20T17:00:00-08:00", {"activity": "cycling", "durationSeconds": 900, "via": "Zwift"}, "apple_health")
+        self.log("blood_pressure", "reading", "2026-01-10T07:00:00-08:00", {"systolic": 118, "diastolic": 76, "via": "OMRON connect"}, "apple_health")
+        rows = self.integrations()
+        self.assertNotIn("runkeeper", rows, "last wrote 43 days ago")
+        self.assertEqual(rows["zwift"]["state"], "live", "wrote 12 days ago")
+        self.assertEqual((rows["omron"]["state"], rows["omron"]["lastAt"]), ("live", "2026-01-10T07:00:00-08:00"), "a known integration stays, with its date")
         self.assertNotIn("sources", self.build())
 
     def test_every_other_apple_health_measurement_is_a_supply_and_a_private_one_is_not_in_the_file_at_all(self):
@@ -224,7 +233,28 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue()), {"written": str(path), "today": "2026-03-04", "meals": 1, "unreadableLines": 0})
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads(path.read_text())["schemaVersion"], 1)
-        self.assertEqual([p.name for p in path.parent.iterdir()], ["current.json"])
+        self.assertNotIn("history", json.loads(path.read_text()))
+        history = path.parent / "history.json"
+        self.assertEqual(history.stat().st_mode & 0o777, 0o600)
+        self.assertIsNone(json.loads(history.read_text())["appleHealthAt"])
+        state = self.root / "operations/state/health/apple_health.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"lastImportAt": "2026-03-01T12:00:00-08:00"}))
+        dashboard.write(self.root, self.build())
+        self.assertEqual(json.loads(history.read_text())["appleHealthAt"], "2026-03-01T12:00:00-08:00")
+
+    def test_history_includes_old_sessions_but_not_private_data_or_notes(self):
+        stamp = "2024-03-04T08:00:00-08:00"
+        self.log("workout", "swimming", stamp, {"distanceMeters": 200, "heartRates": [[20.125, 111.5]], "track": [[30, 100, 120], [60, 200]], "note": "secret"})
+        self.log("weight", "scale", stamp, {"weightKg": 80})
+        with health.Log(self.root, ZONE, WEDNESDAY) as log:
+            log.add({"domain": "workout", "type": "secret", "occurredAt": stamp, "source": "agent",
+                     "payload": {"durationSeconds": 150, "heartRates": [[15, 99]]}, "privacy": "private"})
+        history = self.build()["history"]
+        self.assertEqual([w["heartRates"] for w in history["workouts"]], [[[20.125, 111.5]]])
+        self.assertEqual(history["workouts"][0]["track"][0], [30, 100, 120])
+        self.assertEqual(history["readings"][0]["values"], {"weightKg": 80})
+        self.assertNotIn("secret", json.dumps(history))
 
 
 if __name__ == "__main__":

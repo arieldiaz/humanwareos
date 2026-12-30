@@ -93,6 +93,26 @@ export function applyRuntimeProfiles(sourceConfig, catalog) {
     providerRuntimes[provider] ??= {runtime, profileId};
   }
 
+  // Resolve alternatives by profile, never by a second provider/model list.
+  // The role keeps its own reasoning level. [] deliberately clears inherited routes.
+  function alternatives(primary, ids, role) {
+    if (ids === undefined) return {};
+    if (!Array.isArray(ids) || !primary || primary.runtime === "acp") fail(`${role} needs an embedded primary and an array of fallback profiles`);
+    const seen = new Set([primary.model]);
+    const fallbacks = ids.map(id => {
+      const next = typeof id === "string" && Object.hasOwn(profiles, id) && profiles[id];
+      if (!next || next.enabled === false || next.runtime === "acp" || next.authProfile || primary.authProfile)
+        fail(`${role} cannot use fallback profile ${id}`);
+      for (const field of ["dataScope", "permissions", "workspace", "executionMode"]) {
+        if (!primary[field] || primary[field] !== next[field]) fail(`${role} fallback ${id} changes ${field}`);
+      }
+      if (seen.has(next.model)) fail(`${role} repeats model ${next.model}`);
+      seen.add(next.model);
+      return next.model;
+    });
+    return {fallbacks};
+  }
+
   const renderedAgents = entries.map(([id, agent]) => {
     const policy = requireObject(agentPolicies[id], `agent policy ${id}`);
     const selectable = (profileId, role) => {
@@ -109,8 +129,11 @@ export function applyRuntimeProfiles(sourceConfig, catalog) {
     // model; an explicit sessions_spawn model still wins.
     const workerProfileId = String(policy.workerProfile ?? "").trim();
     const worker = workerProfileId ? selectable(workerProfileId, "delegate to") : null;
+    const primaryRoutes = alternatives(profile, policy.fallbackProfiles, id);
+    const workerRoutes = alternatives(worker, policy.workerFallbackProfiles, `${id} worker`);
+    const workerModel = workerRoutes.fallbacks ? {primary: worker.model, ...workerRoutes} : worker?.model;
     const subagents = worker
-      ? {subagents: {...(agent.subagents ?? {}), model: String(worker.model), ...(worker.reasoning ? {thinking: String(worker.reasoning)} : {})}}
+      ? {subagents: {...(agent.subagents ?? {}), model: workerModel, ...(worker.reasoning ? {thinking: String(worker.reasoning)} : {})}}
       : {};
     const defaults = profileDefaults(profile);
     if (["native", "cli", "app-server"].includes(profile.runtime)) {
@@ -124,7 +147,7 @@ export function applyRuntimeProfiles(sourceConfig, catalog) {
       if (profile.authProfile !== undefined && !/^[a-z0-9-]+:[^\s@]+$/.test(authProfile)) fail(`profile ${profileId} has an invalid authProfile`);
       return {
         ...agent,
-        model: {...priorModel, primary: authProfile ? `${model}@${authProfile}` : model},
+        model: {...priorModel, ...primaryRoutes, primary: authProfile ? `${model}@${authProfile}` : model},
         ...defaults,
         ...subagents,
         runtime: {type: "embedded"},
@@ -168,7 +191,7 @@ export function applyRuntimeProfiles(sourceConfig, catalog) {
     if (instanceDefault.enabled === false) fail(`default profile ${catalog.defaultProfile} is disabled`);
     if (instanceDefault.runtime !== "acp") {
       const prior = source.agents.defaults?.model && typeof source.agents.defaults.model === "object" ? source.agents.defaults.model : {};
-      defaultModel = {model: {...prior, primary: String(instanceDefault.model)}};
+      defaultModel = {model: {...prior, primary: String(instanceDefault.model), ...alternatives(instanceDefault, catalog.fallbackProfiles, "gateway")}};
     }
   }
 

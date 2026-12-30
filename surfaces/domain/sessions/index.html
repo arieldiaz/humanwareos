@@ -12,6 +12,14 @@
 <main>
   <div class="topbar"><div><strong>Live agent work</strong><div class="meta" id="source">Loading session ledger…</div></div><div class="live"><i class="pulse"></i><span id="updated">connecting</span><a href="/activity/">Activity</a></div></div>
   <section class="summary" id="summary"></section>
+  <details class="routes" id="models">
+    <summary>Agent defaults</summary>
+    <p>Each agent can choose a different model for a task. See actual runs below or <a href="/openclaw/">open OpenClaw</a> for failures, fallback attempts and recoveries.</p>
+    <div id="routes"></div>
+    <p id="changeHelp">To change a default, choose a backup and send the copied request to your agent. Selecting alone changes nothing.</p>
+    <button type="button" id="copyChange" disabled>Copy change request</button>
+    <output id="change" aria-live="polite"></output>
+  </details>
   <div class="controls"><div class="segments" id="statusFilters" aria-label="Session status filters"></div><div class="meta" id="count"></div></div>
   <section class="session-list" id="sessions"></section>
 </main>
