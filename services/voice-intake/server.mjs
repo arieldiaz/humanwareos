@@ -27,7 +27,10 @@ const MESSAGES = {
   bad_signature: 'Not sent: this device is not paired', body_mismatch: 'Not sent: upload damaged', busy: 'Busy: it will retry',
 };
 
+// A failure after a response has started can only end that response; writing a
+// second status would throw and take the whole service down.
 function send(response, status, value) {
+  if (response.headersSent) return response.destroy();
   response.writeHead(status, {...HEADERS, 'content-type': 'application/json; charset=utf-8'});
   response.end(JSON.stringify(value));
 }
@@ -266,7 +269,7 @@ export function audioHandler(intake, {devices, privateOrigin, captureUrl, device
     }
     response.writeHead(range ? 206 : 200, {...HEADERS, 'content-type': row.media_type, 'accept-ranges': 'bytes', 'content-length': end - start + 1,
       'content-disposition': `inline; filename="${id}.${row.evidence_path.split('.').pop()}"`, ...(range ? {'content-range': `bytes ${start}-${end}/${row.bytes}`} : {})});
-    createReadStream(row.evidence_path, {start, end}).pipe(response);
+    createReadStream(row.evidence_path, {start, end}).on('error', () => response.destroy()).pipe(response);
   };
 }
 
@@ -277,13 +280,17 @@ export function audioHandler(intake, {devices, privateOrigin, captureUrl, device
 // origin (Origin header and JSON body, which a page elsewhere cannot send
 // without a preflight this listener never answers). Pairing itself comes from
 // the app, which holds the one-time ticket and proves it holds the key.
+// The page's files are read once, when the handler is made: a later request never
+// reads the build's directory, which a deploy may have removed from under a running service.
 const PAGE = join(import.meta.dirname, 'devices');
 const ASSETS = {'/devices/': ['index.html', 'text/html; charset=utf-8'], '/devices/devices.js': ['devices.js', 'text/javascript; charset=utf-8'],
   '/devices/view.js': ['view.js', 'text/javascript; charset=utf-8'], '/devices/qr.js': ['qr.js', 'text/javascript; charset=utf-8'], '/devices/devices.css': ['devices.css', 'text/css; charset=utf-8']};
+const loadPage = (directory) => Object.fromEntries(Object.entries(ASSETS).map(([url, [file, type]]) => [url, {type, body: readFileSync(join(directory, file))}]));
 const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 
-export function devicesHandler(devices, {privateOrigin, captureUrl, notify, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
+export function devicesHandler(devices, {privateOrigin, captureUrl, notify, page = PAGE, log = (entry) => console.error(JSON.stringify(entry))} = {}) {
   const origin = privateOrigin ? new URL(privateOrigin).origin : null;
+  const assets = loadPage(page);
   const json = async (request) => {
     if (!/^application\/json\s*(;|$)/i.test(request.headers['content-type'] ?? '')) throw reject(415, 'json_required');
     let size = 0; const chunks = [];
@@ -297,10 +304,9 @@ export function devicesHandler(devices, {privateOrigin, captureUrl, notify, log 
     const {method, url} = request;
     try {
       if (method === 'GET' && url === '/devices') { response.writeHead(308, {...HEADERS, location: 'devices/'}); return response.end(); }
-      if (method === 'GET' && ASSETS[url]) {
-        const [file, type] = ASSETS[url];
-        response.writeHead(200, {...HEADERS, 'content-type': type, 'content-security-policy': PAGE_POLICY, 'x-frame-options': 'DENY'});
-        return response.end(await readFile(join(PAGE, file)));
+      if (method === 'GET' && assets[url]) {
+        response.writeHead(200, {...HEADERS, 'content-type': assets[url].type, 'content-security-policy': PAGE_POLICY, 'x-frame-options': 'DENY'});
+        return response.end(assets[url].body);
       }
       if (method === 'GET' && url === '/devices/list') return send(response, 200, {devices: devices.list(), pairing: Boolean(notify)});
       if (method !== 'POST') return send(response, 404, {error: 'not_found'});
