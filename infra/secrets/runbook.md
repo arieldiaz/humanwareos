@@ -13,11 +13,7 @@ Whatever manager you choose, the layer must give you:
 
 1. **One source of truth outside git.** Adding, changing, or rotating a
    secret happens in the manager; nothing else is authoritative.
-2. **Read-only credentials per consumer, scoped tight.** The app gets a
-   token that reads only the app's secrets; each agent gets a token that
-   reads only its own. An agent's credential must *fail* to read another
-   agent's project — and you verify that failure, you don't assume it
-   (`verify-agents.sh`).
+2. **One read-only credential for the runtime.** The runtime holds one token that reads the instance's one scope and cannot write. Agents share it: an agent's own keys are told apart by an uppercase agent-name prefix, which is naming, not a security boundary.
 3. **Hydrate at launch, run on plain env vars.** Daemons fetch secrets once
    at startup and exec the real process; dev commands run under a wrapper
    (`doppler run -- <cmd>`). Nothing fetches the manager per request.
@@ -56,43 +52,21 @@ a starting point.
 
 ## Layout
 
-One project per trust domain, configs `dev` and `prd`:
+One scope, `config`, backed by one project, `<prefix>-config`, with configs `dev` and `prd`. A secret reference id is `config/<KEY>`. The prefix defaults to `humanware`; set `HUMANWARE_SECRETS_PREFIX` when your Doppler workplace is shared with other projects.
 
-| Project | Holds | Read by |
-|---------|-------|---------|
-| `<prefix>-core` | Shared infra: model API keys, DNS tokens, PATs | The app/runtime |
-| `<prefix>-agents` | Shared agent-facing services (single-app era) | The app/runtime |
-| `<prefix>-<agent>`, one per agent in `humanware.instance.json` (for example `humanware-liv`, `humanware-max`) | Per-agent credentials (per-agent Slack/Notion) | That agent only |
-
-The prefix defaults to `humanware`; set `HUMANWARE_SECRETS_PREFIX` when your
-Doppler workplace is shared with other projects.
-
-Key naming: `SCREAMING_SNAKE`, prefixed by service (`SLACK_BOT_TOKEN`,
-`NOTION_TOKEN`). The secret name always matches what the code reads.
+Key naming: `SCREAMING_SNAKE`, prefixed by service (`NOTION_TOKEN`). An agent's own key adds the uppercase agent name in front (`<AGENT>_SLACK_BOT_TOKEN`). A launcher names the variable each key fills (`SLACK_BOT_TOKEN=config/<AGENT>_SLACK_BOT_TOKEN`).
 
 ## How each surface gets secrets
 
 - **Local dev:** `doppler run -- <cmd>` under a personal `doppler login`.
-- **Daemons (launchd):** a hydration wrapper reads the per-project
-  read-only service tokens from `~/.config/humanwareos/doppler.env`, exports
-  the secrets, and execs the service.
-- **Agents:** each agent's runtime resolves keys with that agent's own
-  token. Cross-agent reads must fail.
+- **Daemons (launchd) and agents:** a hydration wrapper reads the read-only service token from `~/.config/humanwareos/doppler.env`, exports the secrets, and execs the service.
 - **Cloud deploys / CI:** Doppler's native integrations (Vercel sync,
   `DopplerHQ/secrets-fetch-action`), one config per environment.
 
 ## Tooling in this directory
 
-Both scripts take the instance directory as their argument and read the
-agent list from its `humanware.instance.json`.
-
-- `setup-doppler.sh <instance-dir>` — idempotent: creates the projects and
-  issues one read-only `prd` service token per consumer into
-  `~/.config/humanwareos/doppler.env` (mode 600). Needs `doppler login`.
-- `verify-agents.sh <instance-dir>` — the isolation smoke test: each token
-  must read its own project and fail to read the others; optional per-agent
-  Slack/Notion liveness checks. Run it after any token or project change. It
-  must always pass.
+- `setup-doppler.sh` — idempotent: creates the project and issues its read-only `prd` service token, `DOPPLER_TOKEN_CONFIG`, into `~/.config/humanwareos/doppler.env` (mode 600). Needs `doppler login`.
+- `verify-agents.sh <instance-dir>` — the smoke test: the token must read the project, and each agent in the instance's `humanware.instance.json` gets optional Slack/Notion liveness checks with its prefixed keys. Run it after any token or project change. It must always pass.
 
 ## Governance
 

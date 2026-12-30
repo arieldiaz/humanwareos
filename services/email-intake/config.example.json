@@ -21,7 +21,7 @@
     "max@bot.example.test"
   ],
   "queue": {
-    "tokenSecretId": "agents/CLOUDFLARE_AGENT_EMAIL_TOKEN",
+    "tokenSecretId": "config/CLOUDFLARE_AGENT_EMAIL_TOKEN",
     "accountId": "00000000000000000000000000000000",
     "ingressId": "11111111111111111111111111111111",
     "deadLetterId": "22222222222222222222222222222222"

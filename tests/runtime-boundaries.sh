@@ -164,7 +164,7 @@ rm -r "$INSTANCE/skills/review"
 
 # A declared secrets plan holds SecretRefs, never a literal value.
 cp "$INSTANCE/humanware.instance.json" "$TEST_ROOT/instance.json"
-printf '%s\n' '{"version":1,"protocolVersion":1,"targets":[{"type":"auth-profiles.token.token","path":"profiles.vendor:unattended.token","agentId":"liv","ref":{"source":"exec","provider":"vault","id":"agents/TOKEN"}}]}' > "$INSTANCE/openclaw/token-plan.json"
+printf '%s\n' '{"version":1,"protocolVersion":1,"targets":[{"type":"auth-profiles.token.token","path":"profiles.vendor:unattended.token","agentId":"liv","ref":{"source":"exec","provider":"vault","id":"config/TOKEN"}}]}' > "$INSTANCE/openclaw/token-plan.json"
 "$JQ" '.openclaw.secretsPlans = ["openclaw/token-plan.json"]' "$TEST_ROOT/instance.json" > "$INSTANCE/humanware.instance.json"
 "$FRAMEWORK/scripts/validate-instance.sh" "$FRAMEWORK" "$INSTANCE" >/dev/null
 "$JQ" '.targets[0].value = "literal"' "$INSTANCE/openclaw/token-plan.json" > "$TEST_ROOT/plan.json"
