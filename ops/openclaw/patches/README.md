@@ -30,10 +30,11 @@ Each patch test runs against the published stock packages, never a fixture writt
 
 ## Prompt boilerplate
 
-`patch-2026.12.9-prompt-boilerplate.mjs` rewrites two per-turn prompt injections that contradict the instance's layer-2 specs and win by proximity:
+`patch-2026.12.9-prompt-boilerplate.mjs` rewrites three per-turn prompt injections that contradict the instance's layer-2 specs and win by proximity:
 
 - the core group-chat context in `buildGroupChatContext`: "mostly lurk … add clear value" becomes an explicit rule (unprompted speech is governed by the operator's channel rules; an explicit mention always gets a response), and "not document-style spacing" is removed because reply structure is owned by `docs/reply-shape.md`;
-- the Slack plugin's `response_format` hint, which says Markdown is converted to Slack mrkdwn and requires presentation table blocks, while this instance renders Markdown as rich_text blocks and `docs/slack-style.md` uses fenced text for small tables.
+- the Slack plugin's `response_format` hint, which says Markdown is converted to Slack mrkdwn and requires presentation table blocks, while this instance renders Markdown as rich_text blocks and `docs/slack-style.md` uses fenced text for small tables;
+- the reply-delivery guidance in `buildHarnessVisibleReplyGuidance`, which invites a `final=false` send "for progress" in both its automatic-delivery and message-tool-owned variants, so agents post twice in one turn; it becomes "only for something the human must do while this run continues; never for progress", as `docs/reply-shape.md` requires, with the delivery mechanics around it unchanged.
 
 Plugin hooks cannot do this: `before_prompt_build` never sees the assembled text, so surgical removal is impossible.
 

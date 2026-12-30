@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {SUPPORTED_VERSION, resolveSlackPluginDist} from "./slack-plugin-root.mjs";
 
-// Two per-turn prompt injections contradict the instance's layer-2 specs
+// Three per-turn prompt injections contradict the instance's layer-2 specs
 // (docs/slack-style.md, docs/reply-shape.md) and win by proximity unless the
 // specs spend words overriding them every turn:
 //
@@ -17,6 +17,13 @@ import {SUPPORTED_VERSION, resolveSlackPluginDist} from "./slack-plugin-root.mjs
 //      blocks. This instance renders Markdown into Block Kit rich_text via
 //      patch-2026.12.9-slack-rich-text.mjs and wants small tables as fenced
 //      text, so the hint states the house render chain instead.
+//
+//   3. The reply-delivery guidance (buildHarnessVisibleReplyGuidance) invites
+//      a `final=false` send "for progress", in both its automatic-delivery
+//      and message-tool-owned variants, so agents post twice in one turn.
+//      docs/reply-shape.md allows a mid-run send only for something the human
+//      must do while the run continues. Only that invitation is replaced; the
+//      delivery mechanics around it are untouched.
 //
 // Plugin hooks cannot fix this: before_prompt_build never sees the assembled
 // text, so surgical removal is impossible.
@@ -43,6 +50,11 @@ const lurkBefore = "o.push(`Be a good group participant: mostly lurk and follow 
 const lurkAfter = "o.push(`Reply when directly addressed. Whether to speak unprompted is governed by the operator's channel rules, not by your own judgment of added value. An explicit mention always gets a response. Emoji reactions are welcome when available.`);";
 const humanPattern = /o\.push\(`Write like a human\.\$\{l\}[^`]*`\);/g;
 const humanAfter = "o.push(`Follow the operator's reply-style rules for formatting and structure where they exist; otherwise write like a human with normal chat conventions.${l}`);";
+
+const progressRewrites = [
+  ["Use \\`message\\` with \\`final=false\\` for progress.", "Send with \\`message\\` and \\`final=false\\` only for something the human must do while this run continues; never for progress."],
+  ["For progress, set \\`final=false\\`.", "Set \\`final=false\\` only for something the human must do while this run continues; never for progress."],
+];
 
 const hintsBefore = [
   "inboundFormattingHints: () => ({",
@@ -77,6 +89,11 @@ const result = {
     if (source.includes(hintsAfter)) return source;
     if (source.split(hintsBefore).length !== 2) throw new Error("inboundFormattingHints block has an unexpected shape; review the installed version.");
     return source.replace(hintsBefore, () => hintsAfter);
+  }),
+  delivery: patchOne(coreDist, "function buildHarnessVisibleReplyGuidance", "reply-delivery guidance", (source) => {
+    if (progressRewrites.every(([, after]) => source.includes(after))) return source;
+    if (progressRewrites.some(([before]) => source.split(before).length !== 2)) throw new Error("Reply-delivery progress lines changed; review the installed version.");
+    return progressRewrites.reduce((text, [before, after]) => text.replace(before, () => after), source);
   }),
 };
 console.log(JSON.stringify(result));
