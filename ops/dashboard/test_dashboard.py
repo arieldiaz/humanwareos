@@ -154,6 +154,15 @@ class Dashboard(unittest.TestCase):
             "omron": ("OMRON", "live", ["blood pressure"], "Apple Health"),
             "zwift": ("Zwift", "live", ["workouts"], "Apple Health")})
         self.assertEqual(rows["apple_watch"]["lastAt"], "2026-03-04T17:00:00-08:00")
+
+    def test_a_writer_outside_the_known_list_is_listed_only_while_it_still_writes(self):
+        self.log("workout", "session", "2026-01-20T17:00:00-08:00", {"activity": "running", "durationSeconds": 900, "via": "Runkeeper"}, "apple_health")
+        self.log("workout", "session", "2026-02-20T17:00:00-08:00", {"activity": "cycling", "durationSeconds": 900, "via": "Zwift"}, "apple_health")
+        self.log("blood_pressure", "reading", "2026-01-10T07:00:00-08:00", {"systolic": 118, "diastolic": 76, "via": "OMRON connect"}, "apple_health")
+        rows = self.integrations()
+        self.assertNotIn("runkeeper", rows, "last wrote 43 days ago")
+        self.assertEqual(rows["zwift"]["state"], "live", "wrote 12 days ago")
+        self.assertEqual((rows["omron"]["state"], rows["omron"]["lastAt"]), ("live", "2026-01-10T07:00:00-08:00"), "a known integration stays, with its date")
         self.assertNotIn("sources", self.build())
 
     def test_every_other_apple_health_measurement_is_a_supply_and_a_private_one_is_not_in_the_file_at_all(self):
