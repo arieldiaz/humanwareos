@@ -15,15 +15,19 @@ NODE_BIN=${NODE_BIN:-/opt/homebrew/opt/node/bin/node}
 OPENCLAW_BIN=${OPENCLAW_BIN:-/opt/homebrew/bin/openclaw}
 PACKAGE_TARGET=${OPENCLAW_PACKAGE_ROOT:-/opt/homebrew/lib/node_modules/openclaw}
 LAUNCHCTL=${LAUNCHCTL:-/bin/launchctl}
+PS=${PS:-/bin/ps}
 CURL=${CURL:-/usr/bin/curl}
 
 # Builds and deploy transactions are rebuildable. Keep the newest KEEP of each
 # plus whatever `current` points at, so a rollback target always survives.
 # A build the live OpenClaw config still references (its secret provider) also
 # survives: a prepared but unactivated deploy must not strand the gateway.
+# No build is deleted while a declared job's process predates the `current`
+# link: it runs an earlier build, and nothing says which.
+KEEP=3
 prune() {
   [ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage
-  local runtime_root=$1 data=$2 keep=${3:-3} current="" name live_config="$HOME/.openclaw/openclaw.json"
+  local runtime_root=$1 data=$2 keep=${3:-$KEEP} current="" name live_config="$HOME/.openclaw/openclaw.json"
   [ ! -L "$runtime_root/current" ] || current=$(basename "$(readlink "$runtime_root/current")")
   # Snapshot loaded jobs as well as installed plists: editing a plist does not
   # update launchd's loaded definition. Fail closed if either inventory fails.
@@ -54,7 +58,17 @@ $job"
 $(/usr/bin/plutil -convert xml1 -o - "$plist")" || return 1
     done
   done
-  if [ -d "$runtime_root/runtime" ]; then
+  local managed since pid stale=""
+  if [ -f "$runtime_root/runtime/$current/config/services/services.json" ]; then
+    managed=$(managed_jobs "$runtime_root/runtime/$current") || return 1
+    since=$(link_age "$runtime_root/current")
+    while IFS='|' read -r label _ _ _ pid; do
+      [ -z "$pid" ] || ! predates "$pid" "$since" || stale="$stale $label"
+    done <<< "$managed"
+  fi
+  if [ -n "$stale" ]; then
+    echo "retained every runtime: these jobs started before the current build was activated:$stale" >&2
+  elif [ -d "$runtime_root/runtime" ]; then
     ls -1 "$runtime_root/runtime" | grep -vx -- "$current" | sort -r | tail -n +"$((keep + 1))" | while IFS= read -r name; do
       [ -f "$live_config" ] && grep -qF -- "$runtime_root/runtime/$name/" "$live_config" && continue
       if printf '%s\n' "$references" | grep -F -- "$runtime_root/runtime/$name" >/dev/null; then
@@ -119,27 +133,57 @@ migrations() {
 # between the two builds; a scheduled job picks the build up on its next run.
 # The runtime carries the declared job list (services.json); each job's real
 # definition is the installed LaunchAgent launchd reports, whose arguments name
-# the service directory under `<runtime root>/current`.
+# a path under `<runtime root>/current`.
+#
+# An unchanged service keeps running the build it started from, which prune
+# will not delete from under it. So once more builds wait to be pruned than
+# prune keeps, restart every running keepalive job that predates this switch:
+# all then run the current build and the next prune can delete the rest.
 same_tree() { { [ ! -e "$1" ] && [ ! -e "$2" ]; } || /usr/bin/diff -rq "$1" "$2" >/dev/null 2>&1; }
-services() {
-  [ "$#" -eq 2 ] || usage
-  local previous=$1 runtime=$2 domain declared root label state plist definition program dir arg examined=0 failed=0
+# The declared jobs of RUNTIME that launchd has loaded from a definition naming
+# a path under `current`, one `label|service directory|plist|program|pid` line
+# each. The directory is empty for a job outside the two service trees and the
+# pid for one without a process.
+managed_jobs() {
+  local runtime=$1 domain root labels label state plist definition dir arg
   domain="gui/$(id -u)"
-  declared="$runtime/config/services/services.json"
   root=$(dirname "$(dirname "$runtime")")/current
-  [ -f "$declared" ] || { echo "no services declaration in $runtime; examined 0 candidate jobs"; return 0; }
+  labels=$("$JQ" -r '.labelPrefix as $p | .services[].name | "\($p).\(.)"' "$runtime/config/services/services.json" | sort) || return 1
   while IFS= read -r label; do
     state=$("$LAUNCHCTL" print "$domain/$label" 2>/dev/null) || continue
     plist=$(printf '%s\n' "$state" | sed -n 's/^[[:space:]]*path = //p' | head -1)
     definition=$(/usr/bin/plutil -extract ProgramArguments json -o - "$plist" 2>/dev/null | "$JQ" -r '.[]' 2>/dev/null) || continue
+    case "$definition" in *"$root/"*) ;; *) continue ;; esac
     dir=""
     while IFS= read -r arg; do
       case "$arg" in "$root"/config/services/*/*|"$root"/framework/services/*/*) dir=${arg#"$root"/*/services/}; dir=${dir%%/*}; break ;; esac
     done <<< "$definition"
-    [ -n "$dir" ] || continue
+    printf '%s|%s|%s|%s|%s\n' "$label" "$dir" "$plist" \
+      "$(printf '%s\n' "$state" | sed -n 's/^[[:space:]]*program = //p' | head -1)" \
+      "$(printf '%s\n' "$state" | sed -n 's/^[[:space:]]*pid = //p' | head -1)"
+  done <<< "$labels"
+}
+# Seconds since the `current` link last moved, and whether process PID is at
+# least that old. Ages are whole seconds, so two are allowed for rounding, and
+# an unreadable age counts as old: a wrongly spared process is the defect.
+link_age() { echo "$(($(/bin/date +%s) - $(/usr/bin/stat -f %m "$1")))"; }
+predates() {
+  local age
+  age=$("$PS" -o etime= -p "$1" 2>/dev/null | /usr/bin/awk -F'[-:]' '{ s = $NF + 60 * $(NF - 1); if (NF > 2) s += 3600 * $(NF - 2); if (NF > 3) s += 86400 * $(NF - 3); print s }') || age=""
+  [ -z "$age" ] || [ "$age" -ge "$(($2 - 2))" ]
+}
+services() {
+  [ "$#" -eq 2 ] || usage
+  local previous=$1 runtime=$2 domain managed since crowded=0 label dir plist program pid examined=0 failed=0
+  domain="gui/$(id -u)"
+  [ -f "$runtime/config/services/services.json" ] || { echo "no services declaration in $runtime; examined 0 candidate jobs"; return 0; }
+  managed=$(managed_jobs "$runtime") || { echo "cannot read the services declaration in $runtime" >&2; return 1; }
+  since=$(link_age "$(dirname "$(dirname "$runtime")")/current")
+  [ "$(ls -1 "$(dirname "$runtime")" | grep -cvx -- "$(basename "$runtime")")" -le "$((2 * KEEP))" ] || crowded=1
+  while IFS='|' read -r label dir plist program pid; do
+    [ -n "$label" ] || continue
     examined=$((examined + 1))
     [ "$(/usr/bin/plutil -extract KeepAlive raw -o - "$plist" 2>/dev/null)" = true ] || continue
-    program=$(printf '%s\n' "$state" | sed -n 's/^[[:space:]]*program = //p' | head -1)
     # Validate even unchanged or crashed jobs; otherwise a broken definition
     # disappears behind the restart-selection filters.
     if [ ! -x "$program" ]; then
@@ -147,18 +191,18 @@ services() {
       failed=1
       continue
     fi
-    if same_tree "$previous/config/services/$dir" "$runtime/config/services/$dir" &&
-      same_tree "$previous/framework/services/$dir" "$runtime/framework/services/$dir"; then
-      continue
+    [ -n "$pid" ] || continue
+    if [ -z "$dir" ] || { same_tree "$previous/config/services/$dir" "$runtime/config/services/$dir" &&
+      same_tree "$previous/framework/services/$dir" "$runtime/framework/services/$dir"; }; then
+      [ "$crowded" -eq 1 ] && predates "$pid" "$since" || continue
     fi
-    printf '%s\n' "$state" | grep -q '^[[:space:]]*pid = ' || continue
     if "$LAUNCHCTL" kickstart -k "$domain/$label"; then
       echo "restarted $label"
     else
       echo "restart failed: $label" >&2
       failed=1
     fi
-  done < <("$JQ" -er '.labelPrefix as $p | .services[].name | "\($p).\(.)"' "$declared" | sort)
+  done <<< "$managed"
   echo "examined $examined candidate jobs"
   return "$failed"
 }
