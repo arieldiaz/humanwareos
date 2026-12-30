@@ -42,6 +42,9 @@ SUPPLIES = {"sleep": "sleep", "readiness": "readiness", "activity": "calories bu
 # Resting energy is recorded only while a watch is worn. A day whose resting energy is under this share of the
 # owner's typical day is a day the watch came off, and takes the typical figure.
 RESTING_COMPLETE = 0.9
+# A writer outside the known list is an integration only while it still writes: an app or a phone from years ago,
+# found in imported history, is not one.
+RECENT_DAYS = 30
 RESTING_DAYS = 28
 
 class DashboardError(Exception):
@@ -192,8 +195,9 @@ def explore_row(entry: dict, zone: ZoneInfo) -> dict:
             "items": [{k: item[k] for k in fields if k in item} for item in meal["items"]]}
 
 
-def integration_rows(entries: list[dict], root: Path) -> list[dict]:
-    """One row for each integration: Apple Health, the apps and devices known to write through it, and any other found.
+def integration_rows(entries: list[dict], root: Path, today: str) -> list[dict]:
+    """One row for each integration: Apple Health, the apps and devices known to write through it, and any other that
+    wrote in the last thirty days.
 
     Apple Health is `connected` once its importer has run, and `lastAt` is that run. The others are `live` when
     the log holds data from them, with the latest of it and what they supply, else `no_data` with what they are for.
@@ -230,7 +234,8 @@ def integration_rows(entries: list[dict], root: Path) -> list[dict]:
         rows.append({"id": key, "name": name, "state": "live" if found else "no_data", "lastAt": found["lastAt"] if found else None,
                      "supplies": supplies(key) if found else list(expects), "through": found["through"] if found else "Apple Health"})
     listed = {APPLE_HEALTH, *(key for key, *_ in INTEGRATIONS)}
-    for key in sorted(k for k in seen if k not in listed):
+    recent = (date.fromisoformat(today) - timedelta(days=RECENT_DAYS)).isoformat()
+    for key in sorted(k for k in seen if k not in listed and seen[k]["lastAt"][:10] >= recent):
         rows.append({"id": re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_") or "other", "name": key, "state": "live",
                      "lastAt": seen[key]["lastAt"], "supplies": supplies(key), "through": seen[key]["through"]})
     return rows
@@ -262,7 +267,7 @@ def build(root: Path, zone: ZoneInfo, now: datetime, targets_path: Path | None =
             "history": history(entries, zone),
             "mealHistory": [explore_row(e, zone) for e in entries if e["domain"] == "food"],
             "meals": meals, "timeline": timeline, "review": read_review(reviews_root, week_id(today_date)),
-            "integrations": integration_rows(entries, root), "unreadableLines": unreadable}
+            "integrations": integration_rows(entries, root, today), "unreadableLines": unreadable}
 
 
 def history(entries: list[dict], zone: ZoneInfo) -> dict:
