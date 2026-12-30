@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import {existsSync, mkdtempSync, readdirSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {audioHandler, captureHandler, clearSpool, parseForm} from './server.mjs';
+import {audioHandler, captureHandler, clearSpool, devicesHandler, parseForm} from './server.mjs';
 import {M4A, captureForm, fixture} from './fixture.mjs';
 
 async function serve(handler, run) {
@@ -235,4 +235,31 @@ test('the private listener cuts a request that outlasts the whole-request limit,
     assert.equal(await slowPut(base, `/device/video/${'a'.repeat(32)}/takes/1`, {pieces: 12, gap: 40}), 200, 'a movie takes as long as it takes');
     assert.equal(await slowPut(base, '/device/capture', {pieces: 2, gap: 10}), 200, 'a capture inside the limit is untouched');
   });
+});
+
+test('the Devices page is still served after a deploy removes the build directory under the running service', async () => {
+  const page = mkdtempSync(join(tmpdir(), 'devices-page-'));
+  cpSync(new URL('./devices/', import.meta.url), page, {recursive: true});
+  const handler = devicesHandler({list: () => []}, {page});
+  rmSync(page, {recursive: true});
+  await serve(handler, async (base) => {
+    for (const path of ['/devices/', '/devices/devices.js', '/devices/devices.css']) {
+      const answer = await fetch(base + path);
+      assert.equal(answer.status, 200, path);
+      assert.ok((await answer.arrayBuffer()).byteLength > 0, path);
+    }
+  });
+});
+
+test('a failure after a response has started ends that response and the service keeps answering', async () => {
+  const {intake} = fixture();
+  const {captureId} = await intake.accept(captureForm());
+  rmSync(intake.store.get(captureId).evidence_path);
+  await serve(audioHandler(intake), async (base) => {
+    await assert.rejects(fetch(`${base}/audio/${captureId}`).then(answer => answer.arrayBuffer()), 'the original is gone, so the response is cut');
+    assert.equal((await fetch(`${base}/audio/${'0'.repeat(32)}`)).status, 404, 'the listener is still up');
+  });
+  const started = {headersSent: true, destroyed: false, destroy() { this.destroyed = true; }, writeHead() { throw new Error('headers already sent'); }};
+  await devicesHandler({list: () => { throw new Error('boom'); }}, {page: new URL('./devices/', import.meta.url).pathname})({method: 'GET', url: '/devices/list', headers: {}}, started);
+  assert.equal(started.destroyed, true, 'no second status is written');
 });
