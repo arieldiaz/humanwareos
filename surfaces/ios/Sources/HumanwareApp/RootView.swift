@@ -17,6 +17,7 @@ public struct RootView: View {
     /// An action that arrived while Settings was open, done once it has closed.
     @State private var deferred: CaptureAction?
     @State private var showingSettings = false
+    @State private var fromKeyboard: CaptureAction?
     @Environment(\.scenePhase) private var phase
     private let helm: URL
 
@@ -68,9 +69,18 @@ public struct RootView: View {
         .onOpenURL { link in
             if let action = CaptureAction(link: link) { center.open(action) }
         }
+        .confirmationDialog("Continue keyboard capture?", isPresented: Binding(
+            get: { fromKeyboard != nil }, set: { if !$0 { fromKeyboard = nil } }
+        ), titleVisibility: .visible, presenting: fromKeyboard) { item in
+            Button(item.title) { center.open(item) }
+            Button("Cancel", role: .cancel) {}
+        }
         .onChange(of: phase, initial: true) { _, phase in
             // Coming forward: hand over recordings, and send now what waits, including retries in their backoff.
             guard phase == .active else { return }
+            #if os(iOS)
+            Task { fromKeyboard = await center.keyboardHandoff() }
+            #endif
             center.handOverRecordings(now: true)
             Task { await dashboard.load() }
             // Apple Health, when the permission was asked and the last read is over half an hour old.

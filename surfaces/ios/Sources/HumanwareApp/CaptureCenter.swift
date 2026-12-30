@@ -118,6 +118,39 @@ public final class CaptureCenter {
 
     // MARK: - Recording
 
+    #if os(iOS)
+    @ObservationIgnored private let keyboardSpeech = KeyboardSpeech()
+    @ObservationIgnored private var importingKeyboard = false
+
+    func keyboardHandoff() async -> CaptureAction? {
+        guard !importingKeyboard, let bridge = KeyboardBridge.current else { return nil }
+        importingKeyboard = true
+        defer { importingKeyboard = false }
+        do {
+            try bridge.cleanExpired()
+            for (file, note) in try bridge.pendingNotes() {
+                guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { continue }
+                try await environment.queue.enqueue(CaptureDraft(.note(note.text), context: context, capturedAt: note.date), id: id)
+                try FileManager.default.removeItem(at: file)
+                send()
+            }
+            guard let request = try bridge.available(), request.action != .dictate else { return nil }
+            try bridge.signal(request.id, cancel: true)
+            return CaptureAction(rawValue: request.action.rawValue)
+        } catch {
+            notice = "Keyboard handoff failed. Reopen the app to retry."
+            return nil
+        }
+    }
+
+    public func startKeyboard() throws {
+        guard !starting, !recorder.isRecording, !video.isRecording else {
+            throw CaptureIntentError("Stop recording first.")
+        }
+        try keyboardSpeech.start()
+    }
+    #endif
+
     /// Starts recording from the app's button. Throws with a message for the
     /// owner when the microphone or storage refuses; nothing shows as
     /// recording then.
@@ -167,6 +200,9 @@ public final class CaptureCenter {
         // Siri asked to start while a recording ran: Siri interrupted that
         // one to listen, and it ends as interrupted before the new one starts.
         if recorder.isWaitingForStop, !starting { await recorder.endWait() }
+        #if os(iOS)
+        guard !keyboardSpeech.active else { throw CaptureIntentError("Finish keyboard dictation first.") }
+        #endif
         guard !recorder.isRecording, !starting else { return false }
         // The microphone is the camera's while a video session records.
         if video.isRecording { throw CaptureIntentError("A video session is recording. Stop it first.") }
@@ -271,6 +307,9 @@ public final class CaptureCenter {
 
     /// Stop means saved on this device; delivery starts after (see `init`).
     public func stopRecording() async {
+        #if os(iOS)
+        if keyboardSpeech.active { keyboardSpeech.cancel(); return }
+        #endif
         if starting {
             stopAsked = true
             late?.cancel()

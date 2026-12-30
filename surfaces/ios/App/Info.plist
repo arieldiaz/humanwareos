@@ -10,6 +10,7 @@
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>KeyboardGroup</key><string>$(HW_APP_GROUP).keyboard</string>
 	<key>Humanware</key>
 	<dict>
 		<key>CaptureHost</key><string>$(HW_CAPTURE_HOST)</string>
@@ -27,7 +28,7 @@
 	<key>NSHealthShareUsageDescription</key><string>Reads all the health data Apple Health holds (activity, heart, sleep, weight and body measurements, blood pressure, glucose, cycle tracking, symptoms, mental health, electrocardiograms and the rest) and sends it only to your own system, never to anyone else. Nothing is written to Apple Health.</string>
 	<key>NSLocationWhenInUseUsageDescription</key><string>Adds where you were to a capture.</string>
 	<key>NSSupportsLiveActivities</key><true/>
-	<key>NSMicrophoneUsageDescription</key><string>Record a voice note to send to your inbox, dictate a note for a photo, or record the sound of a video session.</string>
+	<key>NSMicrophoneUsageDescription</key><string>Dictate privately into the keyboard, record a voice note to send to your inbox, dictate a note for a photo, or record the sound of a video session.</string>
 	<key>NSSpeechRecognitionUsageDescription</key><string>Turns a spoken note for a photo into text on this device. The audio is not kept or sent.</string>
 	<key>UIBackgroundModes</key><array><string>audio</string></array>
 	<key>UILaunchScreen</key><dict/>

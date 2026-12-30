@@ -39,6 +39,9 @@ struct SettingsView: View {
                 } footer: {
                     Text("The charts load on your private network. Off it, the last copy is shown with its time. Apple Health is read on this phone and sent with your other captures; iOS does not say whether you allowed it, so this shows only that it asked and what it last sent.")
                 }
+                #if os(iOS)
+                KeyboardSettings()
+                #endif
                 Section("Sending") {
                     LabeledContent("Status", value: status)
                     ForEach(center.refusedNotes) { item in

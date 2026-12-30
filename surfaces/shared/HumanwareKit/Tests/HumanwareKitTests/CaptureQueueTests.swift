@@ -7,6 +7,17 @@ import Testing
 /// open, including a queue's lock, which would only delay these tests. The app
 /// never spawns processes; this only keeps the timing independent.
 @Suite(.serialized) struct CaptureQueueTests {
+    @Test func repeatedNoteHandoffKeepsOneRecord() async throws {
+        let dir = TempDir(); defer { dir.cleanup() }
+        let id = UUID()
+        let draft = CaptureDraft(.note("One note"), capturedAt: baseDate)
+        let first = try await makeQueue(dir).enqueue(draft, id: id)
+        let reopened = makeQueue(dir)
+        let retried = try await reopened.enqueue(draft, id: id)
+        #expect(first.sequenceKey == retried.sequenceKey)
+        #expect(try await reopened.pending().count == 1)
+    }
+
     @Test func enqueueIsDurableWithPrivatePermissions() async throws {
         let dir = TempDir(); defer { dir.cleanup() }
         let queue = makeQueue(dir)

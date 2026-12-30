@@ -96,6 +96,9 @@ public struct HandsFreeRequest: Sendable {
     /// `CaptureIntentError` for a failure it knows before it returns; returns
     /// false if a recording was already running or starting.
     func startHandsFree(_ request: HandsFreeRequest) async throws -> Bool
+    #if os(iOS)
+    func startKeyboard() throws
+    #endif
     func stopRecording() async
     /// Brings the Capture screen forward already doing this.
     func open(_ action: CaptureAction)
@@ -113,6 +116,17 @@ public struct CaptureIntentError: Error, CustomLocalizedStringResourceConvertibl
 }
 
 #if os(iOS)
+public struct KeyboardDictationIntent: AudioRecordingIntent, LiveActivityIntent {
+    public static let title: LocalizedStringResource = "Dictate"
+    public static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+    public init() {}
+    @MainActor public func perform() async throws -> some IntentResult {
+        guard let target = CaptureIntentTarget.current else { throw CaptureIntentError("Open the app first.") }
+        try target.startKeyboard()
+        return .result()
+    }
+}
+
 /// Starts a voice capture without opening the app. This is what the Action
 /// button, the Lock Screen and Control Center control, Siri, and Shortcuts all
 /// run. Recording goes through the same recorder and store as the app's
